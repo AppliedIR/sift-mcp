@@ -182,6 +182,9 @@ def sync_examiner_store(
     udir = user_dir(data_dir)
     result = SyncResult()
     committed = is_committed(data_dir)
+    meta = read_json(udir / "metadata.json")
+    if committed and (meta.get("model"), meta.get("hnsw:space")) != (model_name, space):
+        committed = False  # embedded unlike the shipped store: build it again
     scan = scan_knowledge_folder(knowledge_dir)
     files = examiner_files(knowledge_dir, scan)
     blind = [p for p, _ in scan.unlistable]
@@ -211,12 +214,6 @@ def sync_examiner_store(
     client = chromadb.PersistentClient(path=str(udir / "chroma"))
     try:
         collection = None
-        meta = read_json(udir / "metadata.json")
-        if committed and (meta.get("model"), meta.get("hnsw:space")) != (
-            model_name,
-            space,
-        ):
-            committed = False  # embedded unlike the shipped store: build it again
         if committed:
             try:
                 collection = client.get_collection(USER_COLLECTION)
