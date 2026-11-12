@@ -57,29 +57,36 @@ EMPTY_MATCH = (
     "No record in the knowledge base matches all of these filters together: {}. Remove a filter "
     "or change its value to widen the search; list_knowledge_sources lists the sources to filter on."
 )
+KNOWLEDGE_INDEX_DOC = (
+    'The "Knowledge index" section of the Valhuntir updating guide '
+    "(docs/updating.md) gives the examiner the steps."
+)
+
 FALLBACK = (
     "These filtered results may be incomplete: the knowledge base could not apply the filters, which "
-    "happens while an update is being written to it. Search again once the update finishes; if this "
-    "warning stays after that, the update did not complete and the knowledge base must be refreshed "
-    "again. get_knowledge_stats shows whether its record count is still changing."
+    "happens while an update is being written to it. Use what is returned and search again once the "
+    "update finishes; get_knowledge_stats shows whether its record count is still changing. If this "
+    "warning stays after that, the update did not complete: tell the examiner once that filtered "
+    f"knowledge search may be incomplete. {KNOWLEDGE_INDEX_DOC}"
 )
 BACKSTOP = (
     "Fewer records came back than match these filters, so these results are incomplete: some matching "
-    "records could not be read or returned. Search again; if the shortfall repeats, the knowledge base "
-    "must be refreshed. get_knowledge_stats shows how many records it holds."
+    "records could not be read or returned. Use what is returned and search again; get_knowledge_stats "
+    "shows how many records it holds. If the shortfall repeats, tell the examiner once that filtered "
+    f"knowledge search is incomplete. {KNOWLEDGE_INDEX_DOC}"
 )
 STORE_MISSING = {
     "shipped": (
-        "The shipped index could not be searched ({}), so its matching records are missing from these "
-        "results. Search again. If this warning repeats and its error says the database in {} is damaged "
-        "or is not a database, a refresh does not repair it: the knowledge index must be rebuilt, which "
-        "replaces that folder and keeps your documents' store."
+        "The shipped forensic sources could not be searched ({}), so their matching records are missing "
+        "from these results. Use what is returned and search again. If this warning repeats, the index in "
+        "{} may be damaged: tell the examiner once that knowledge search lacks its forensic sources. "
+        + KNOWLEDGE_INDEX_DOC
     ),
     "user": (
-        "Your documents' store could not be searched ({}), so its matching records are missing from "
-        "these results. Search again. If this warning repeats and its error says the database in {} is "
-        "damaged or is not a database, a refresh does not repair it in place: move that folder aside, "
-        "then refresh the knowledge base, which rebuilds the store from your knowledge folder."
+        "The examiner's knowledge-folder documents could not be searched ({}), so their matching records "
+        "are missing from these results. Use what is returned and search again. If this warning repeats, "
+        "their store in {} may be damaged: tell the examiner once that their documents are missing from "
+        "search. " + KNOWLEDGE_INDEX_DOC
     ),
 }
 FILTER_FIELDS = ("source", "mitre_techniques", "platform")
@@ -94,6 +101,30 @@ DEFAULT_LOW_SCORE_THRESHOLD = 0.50  # Queries with top scores below this need at
 DEFAULT_WEAK_MITRE_THRESHOLD = (
     0.60  # MITRE queries scoring below this may have missing data
 )
+
+
+NOT_INSTALLED = (
+    "The forensic knowledge index is missing or can't be opened, so knowledge "
+    "search is unavailable. Tell the examiner; installing or restoring the index "
+    f"is the examiner's step, not yours. {KNOWLEDGE_INDEX_DOC}"
+)
+
+NO_SHIPPED = (
+    "The shipped forensic sources are missing from the knowledge index, so results "
+    "come only from the examiner's own documents, if any. Use what is returned, and "
+    "tell the examiner once that knowledge search lacks its forensic sources. "
+    f"{KNOWLEDGE_INDEX_DOC}"
+)
+
+
+def _left_out(cause: str, may: bool = False) -> str:
+    """What search lacks when the examiner store is out, what to do, and where."""
+    verb = "may be" if may else "are"
+    return (
+        f"The examiner's knowledge-folder documents {verb} missing from knowledge "
+        f"search: {cause}. Use the results it returns, and tell the examiner once "
+        f"that their documents {verb} missing from search. {KNOWLEDGE_INDEX_DOC}"
+    )
 
 
 class RAGIndex:
@@ -133,14 +164,13 @@ class RAGIndex:
         # download by another process changes metadata.json, and the next
         # call closes and reopens it (the lock keeps searches out meanwhile)
         self._client: Any | None = None
-        self._marker: tuple[int | None, int | None] | None = None
+        self._marker: tuple[int | None, ...] | None = None
         self._lock = threading.RLock()
         # The examiner's store, merged into search only when committed and
         # embedded like the shipped store
         self._user_client: Any | None = None
         self._user_collection: Any | None = None
         self._user_meta: dict[str, Any] = {}
-        self._store_notice: str | None = None
         self._store_warning: str | None = None
         self._values: dict[
             str, tuple[Any, tuple, dict[str, set[str]], list]
@@ -169,10 +199,11 @@ class RAGIndex:
             self._open_stores()
             self._loaded = True
 
-    def _metadata_marker(self) -> tuple[int | None, int | None]:
+    def _metadata_marker(self) -> tuple[int | None, ...]:
         """Both stores' metadata.json ctimes: every write and every extraction
         changes them (an extracted file keeps the archive's mtime), and the
-        examiner's appears when its store is committed."""
+        examiner's appears when its store is committed; and the examiner
+        folder's, which changes when an update creates the folder."""
 
         def ctime(path: Path) -> int | None:
             try:
@@ -183,6 +214,7 @@ class RAGIndex:
         return (
             ctime(self.index_dir / "metadata.json"),
             ctime(user_dir(self.index_dir) / "metadata.json"),
+            ctime(user_dir(self.index_dir)),
         )
 
     def _store_signal(self, origin: str) -> tuple:
@@ -229,13 +261,13 @@ class RAGIndex:
         """Open the examiner store when it is committed and comparable."""
         self._user_client = self._user_collection = None
         self._user_meta = {}
-        self._store_notice = self._store_warning = None
-        refresh = "python -m rag_mcp.refresh --skip-online"
+        self._store_warning = None
         if not is_committed(self.index_dir):
-            self._store_notice = (
-                "Your knowledge-folder documents aren't in their own store yet; "
-                f"run `{refresh}` once."
-            )
+            # legacy: the examiner's records are in the shipped store
+            if layout(self.index_dir) == "uncommitted":
+                self._store_warning = _left_out(
+                    "the last update of their store didn't finish", may=True
+                )
             return
         meta = read_json(user_dir(self.index_dir) / "metadata.json")
         shipped_model = (
@@ -249,11 +281,9 @@ class RAGIndex:
             shipped_model,
             shipped_space,
         ):
-            self._store_warning = (
-                f"Your documents' store ({meta.get('model')}, "
-                f"{meta.get('hnsw:space')}) doesn't match the shipped index "
-                f"({shipped_model}, {shipped_space}), so it is left out of "
-                f"search. Run `{refresh}`."
+            self._store_warning = _left_out(
+                "their store was embedded with a different model or distance "
+                "setting than the shipped sources"
             )
             return
         try:
@@ -264,10 +294,8 @@ class RAGIndex:
             self._user_client = client
             self._user_meta = meta
         except Exception as e:
-            self._store_warning = (
-                f"Your documents' store can't be opened ({e}), so it is left "
-                f"out of search. Run `{refresh}`."
-            )
+            logger.warning(f"Examiner store can't be opened: {e}")
+            self._store_warning = _left_out("their store can't be opened")
 
     def _open_stores(self) -> None:
         """Open the index and its per-index lookups. The marker is read
@@ -279,14 +307,19 @@ class RAGIndex:
         if not chroma_path.exists():
             # Security: Log internal path but don't expose in exception
             logger.error(f"Index not found at: {chroma_path}")
-            raise FileNotFoundError(
-                "Index not found. Run `python -m rag_mcp.build` first "
-                "or check RAG_INDEX_DIR environment variable."
-            )
-
-        self._client = chromadb.PersistentClient(path=str(chroma_path))
-        self.collection = self._client.get_collection("ir_knowledge")
+            raise FileNotFoundError(NOT_INSTALLED)
+        try:
+            self._client = chromadb.PersistentClient(path=str(chroma_path))
+            self.collection = self._client.get_collection("ir_knowledge")
+        except Exception as e:
+            logger.error(f"Shipped store can't be opened: {e}")
+            self._close_stores()
+            raise FileNotFoundError(NOT_INSTALLED) from e
         self._open_user_store()
+        if self.collection.count() == 0:  # a partial build or download
+            self._store_warning = " | ".join(
+                filter(None, (NO_SHIPPED, self._store_warning))
+            )
 
         # Cache available sources
         self._load_available_sources()
@@ -495,14 +528,18 @@ class RAGIndex:
     def _filter_text(source, source_ids, technique, platform) -> str:
         parts = []
         if source and not source_ids:
-            parts.append(f"source={source!r}")
+            parts.append(
+                f"a source whose name contains {source} or is part of it, ignoring case"
+            )
         if source_ids:
-            parts.append(f"source_ids={source_ids!r}")
+            parts.append(
+                f"the source{'s' if len(source_ids) > 1 else ''} {', '.join(source_ids)}"
+            )
         if technique:
-            parts.append(f"technique={technique!r}")
+            parts.append(f"the technique {technique}")
         if platform:
-            parts.append(f"platform={platform!r}")
-        return EMPTY_MATCH.format(", ".join(parts))
+            parts.append(f"the platform {platform}")
+        return EMPTY_MATCH.format("; ".join(parts))
 
     @staticmethod
     def _readable(doc, meta) -> bool:
@@ -776,8 +813,6 @@ class RAGIndex:
             "source_ids": list(source_ids_set) if source_ids_set else None,
             "matched_sources": matched_sources if source_filter else None,
         }
-        if self._store_notice:
-            response["notice"] = self._store_notice
         warn = notes + ([self._store_warning] if self._store_warning else [])
         if warn:
             response["warning"] = " | ".join(warn)
@@ -1000,5 +1035,6 @@ class RAGIndex:
             "source_count": len(self.available_sources),
             "sources": self.available_sources,
             "model": self.model_name,
+            **({"warning": self._store_warning} if self._store_warning else {}),
             # Note: index_dir intentionally omitted to avoid path disclosure
         }

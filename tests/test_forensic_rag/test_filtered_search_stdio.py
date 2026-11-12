@@ -91,13 +91,13 @@ def touch(data: Path) -> None:
     [
         (
             {"source_ids": ["sigma", "elastic"], "platform": "windows"},
-            "source_ids=['sigma', 'elastic'], platform='windows'",
+            "the sources sigma, elastic; the platform windows",
         ),
-        ({"source_ids": ["nosuchsource"]}, "source_ids=['nosuchsource']"),
-        ({"source": "nosuchsource", "source_ids": ["nosuch"]}, "source_ids=['nosuch']"),
+        ({"source_ids": ["nosuchsource"]}, "the source nosuchsource"),
+        ({"source": "nosuchsource", "source_ids": ["nosuch"]}, "the source nosuch"),
         (
             {"source": "sigma", "source_ids": ["nosuch"], "platform": "windows"},
-            "source_ids=['nosuch'], platform='windows'",
+            "the source nosuch; the platform windows",
         ),
     ],
     ids=[
@@ -158,7 +158,7 @@ def test_source_ids_match_a_source_exactly(data):
             for wrong in ("SIGMA", "Sigma"):
                 reply = await search(query=Q, source_ids=[wrong])
                 assert reply["results"] == []
-                assert reply["warning"] == EMPTY_MATCH.format(f"source_ids=[{wrong!r}]")
+                assert reply["warning"] == EMPTY_MATCH.format(f"the source {wrong}")
 
     run(scenario)
 
@@ -211,7 +211,7 @@ def test_a_value_whose_last_record_a_refresh_deletes_matches_nothing(data):
                 reply = await search(**args)
                 assert "error" not in reply, reply
                 assert reply["results"] == []
-                assert reply["warning"] == EMPTY_MATCH.format("technique='T9877'")
+                assert reply["warning"] == EMPTY_MATCH.format("the technique T9877")
 
     run(scenario)
 
@@ -235,7 +235,7 @@ def test_a_record_added_mid_update_is_never_reported_absent(data, before):
                 assert found or reply.get("warning") == FALLBACK, reply
                 assert BACKSTOP not in reply.get("warning", ""), reply
             reply = await search(query=Q, technique="T9999")
-            assert reply["warning"] == EMPTY_MATCH.format("technique='T9999'")
+            assert reply["warning"] == EMPTY_MATCH.format("the technique T9999")
             touch(data)
             for args in (near, far):
                 reply = await search(**args)

@@ -235,9 +235,7 @@ class RAGServer:
                 logger.exception(f"Tool {name} internal error")
                 # Surface the actual error so LLMs can diagnose
                 msg = str(exc)
-                if isinstance(exc, FileNotFoundError):
-                    msg = f"Index not found: {exc}. Run 'python -m rag_mcp.build' to build the knowledge index."
-                elif isinstance(exc, ImportError):
+                if isinstance(exc, ImportError):
                     msg = f"Missing dependency: {exc}"
                 error_result = {
                     "error": "internal_error",
@@ -324,8 +322,6 @@ class RAGServer:
             warnings.append(search_result["warning"])
         if warnings:
             response["warning"] = " | ".join(warnings)
-        if search_result.get("notice"):
-            response["notice"] = search_result["notice"]
 
         return response
 
@@ -339,6 +335,7 @@ class RAGServer:
             "sources": sources,
             "count": len(sources),
             "user_sources": stats["user_sources"],
+            **({"warning": stats["warning"]} if stats.get("warning") else {}),
         }
 
     async def _get_stats(self) -> dict[str, Any]:

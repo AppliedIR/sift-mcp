@@ -499,6 +499,13 @@ def process_document(path: Path, source_prefix: str = "user") -> IngestResult:
         return IngestResult(path=str(path), status="error", message=str(e))
 
 
+def _advise_bundled(e: OSError, path: Path) -> None:
+    """Give a bundled file's failed read the stop advice, naming the file."""
+    if _is_in_bundled_dir(path, Path(path.anchor)):
+        e.strerror = f"Knowledge-base update stopped: a bundled file can't be read ({e.strerror}). Until the update runs to the end, knowledge search may miss records, even ones status lists, or be unavailable if no index was built. Fix the file's access, or repair or reinstall the package if the file is damaged, then run the update again. File"
+        e.filename = str(path)
+
+
 def get_document_records(path: Path, source_prefix: str = "user") -> list[dict]:
     """
     Get the actual records from a document (for adding to ChromaDB).
@@ -513,11 +520,20 @@ def get_document_records(path: Path, source_prefix: str = "user") -> list[dict]:
     Security:
         - Validates file format
         - Enforces file size limits
+
+    A read that fails raises (a bundled file's with the stop advice): it is
+    an error, not a document with no records.
     """
-    records, why = read_document_records(path, source_prefix)
-    if why and validate_format(path)[0]:
-        logger.warning(f"File validation failed for {path.name}: {why}")
-    return records
+    if not validate_format(path)[0]:
+        return []
+    try:
+        return _document_records(path, source_prefix)
+    except OSError as e:
+        _advise_bundled(e, path)
+        raise
+    except Exception as e:
+        logger.warning(f"File validation failed for {path.name}: {_unread_reason(e)}")
+        return []
 
 
 def read_document_records(
@@ -529,26 +545,37 @@ def read_document_records(
     ok, message = validate_format(path)
     if not ok:
         return [], message
-
     try:
-        # Security: Check file size before reading
-        _validate_file_size(path)
-
-        ext = path.suffix.lower()
-
-        if ext == ".jsonl":
-            return process_jsonl_file(path, source_prefix), ""
-        elif ext == ".json":
-            return process_json_file(path, source_prefix), ""
-        else:
-            with open(path, encoding="utf-8") as f:
-                text = f.read()
-            return chunk_text(text, str(path), source_prefix), ""
-
-    except UnicodeDecodeError as e:
-        return [], f"not valid UTF-8 ({e.reason} at byte {e.start})"
+        return _document_records(path, source_prefix), ""
+    except OSError as e:
+        _advise_bundled(e, path)  # a bundled file's reason carries the advice
+        return [], _unread_reason(e)
     except Exception as e:
-        return [], str(e) or type(e).__name__
+        return [], _unread_reason(e)
+
+
+def _document_records(path: Path, source_prefix: str) -> list[dict]:
+    """A validated document's records; raises when it can't be read."""
+    # Security: Check file size before reading
+    _validate_file_size(path)
+
+    ext = path.suffix.lower()
+
+    if ext == ".jsonl":
+        return process_jsonl_file(path, source_prefix)
+    elif ext == ".json":
+        return process_json_file(path, source_prefix)
+    else:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        return chunk_text(text, str(path), source_prefix)
+
+
+def _unread_reason(e: Exception) -> str:
+    """Why a document couldn't be read, for the examiner."""
+    if isinstance(e, UnicodeDecodeError):
+        return f"not valid UTF-8 ({e.reason} at byte {e.start})"
+    return str(e) or type(e).__name__
 
 
 # =============================================================================
@@ -594,7 +621,11 @@ def check_for_changes(
             new.append(path)
         else:
             # Check if modified (hash changed)
-            current_hash = compute_file_hash(path)
+            try:
+                current_hash = compute_file_hash(path)
+            except OSError as e:
+                _advise_bundled(e, path)
+                raise
             if current_hash != files_state[rel_path].get("hash"):
                 modified.append(path)
 

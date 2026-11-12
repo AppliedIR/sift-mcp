@@ -35,36 +35,43 @@ EMPTY_MATCH = (
     "list_knowledge_sources lists the sources to filter on."
 )
 FALLBACK = (
-    "These filtered results may be incomplete: the knowledge base could not apply "
-    "the filters, which happens while an update is being written to it. Search "
-    "again once the update finishes; if this warning stays after that, the update "
-    "did not complete and the knowledge base must be refreshed again. "
-    "get_knowledge_stats shows whether its record count is still changing."
+    "These filtered results may be incomplete: the knowledge base could not apply the"
+    " filters, which happens while an update is being written to it. Use what is "
+    "returned and search again once the update finishes; get_knowledge_stats shows "
+    "whether its record count is still changing. If this warning stays after that, "
+    "the update did not complete: tell the examiner once that filtered knowledge "
+    'search may be incomplete. The "Knowledge index" section of the Valhuntir '
+    "updating guide (docs/updating.md) gives the examiner the steps."
 )
 BACKSTOP = (
     "Fewer records came back than match these filters, so these results are "
-    "incomplete: some matching records could not be read or returned. Search "
-    "again; if the shortfall repeats, the knowledge base must be refreshed. "
-    "get_knowledge_stats shows how many records it holds."
+    "incomplete: some matching records could not be read or returned. Use what is "
+    "returned and search again; get_knowledge_stats shows how many records it holds. "
+    "If the shortfall repeats, tell the examiner once that filtered knowledge search "
+    'is incomplete. The "Knowledge index" section of the Valhuntir updating guide '
+    "(docs/updating.md) gives the examiner the steps."
 )
 USER_MISSING = (
-    "Your documents' store could not be searched ({}), so its matching records are "
-    "missing from these results. Search again. If this warning repeats and its error "
-    "says the database in {} is damaged or is not a database, a refresh does not repair "
-    "it in place: move that folder aside, then refresh the knowledge base, which "
-    "rebuilds the store from your knowledge folder."
+    "The examiner's knowledge-folder documents could not be searched ({}), so their "
+    "matching records are missing from these results. Use what is returned and search "
+    "again. If this warning repeats, their store in {} may be damaged: tell the "
+    'examiner once that their documents are missing from search. The "Knowledge '
+    'index" section of the Valhuntir updating guide (docs/updating.md) gives the '
+    "examiner the steps."
 )
 SHIPPED_MISSING = (
-    "The shipped index could not be searched ({}), so its matching records are missing "
-    "from these results. Search again. If this warning repeats and its error says the "
-    "database in {} is damaged or is not a database, a refresh does not repair it: the "
-    "knowledge index must be rebuilt, which replaces that folder and keeps your "
-    "documents' store."
+    "The shipped forensic sources could not be searched ({}), so their matching "
+    "records are missing from these results. Use what is returned and search again. "
+    "If this warning repeats, the index in {} may be damaged: tell the examiner once "
+    'that knowledge search lacks its forensic sources. The "Knowledge index" section '
+    "of the Valhuntir updating guide (docs/updating.md) gives the examiner the steps."
 )
 STORE_TEXT = (
-    f"Your documents' store ({fw.OTHER_MODEL}, cosine) doesn't match the shipped "
-    f"index ({fw.MODEL}, cosine), so it is left out of search. "
-    "Run `python -m rag_mcp.refresh --skip-online`."
+    "The examiner's knowledge-folder documents are missing from knowledge search: "
+    "their store was embedded with a different model or distance setting than the "
+    "shipped sources. Use the results it returns, and tell the examiner once that "
+    'their documents are missing from search. The "Knowledge index" section of the '
+    "Valhuntir updating guide (docs/updating.md) gives the examiner the steps."
 )
 GARBAGED = (
     "Database error: error returned from database: (code: 26) file is not a database"
@@ -74,7 +81,7 @@ C3 = {"query": fw.C3_QUERY, "source": "sigma"}
 F1 = {"query": Q, "source": "sigma"}
 F4 = {"query": Q, "source": "hayabusa"}
 F6 = {"query": Q, "source_ids": ["sigma", "elastic"], "platform": "windows"}
-F6_TEXT = EMPTY_MATCH.format("source_ids=['sigma', 'elastic'], platform='windows'")
+F6_TEXT = EMPTY_MATCH.format("the sources sigma, elastic; the platform windows")
 
 # What the search before this change returns for these calls in this knowledge base
 # (measured).
@@ -505,12 +512,13 @@ def test_results_equal_an_exact_search_over_the_matching_records(
     [
         (
             {"source": "Sigma", "technique": "t9999", "platform": "windows"},
-            "source='Sigma', technique='t9999', platform='windows'",
+            "a source whose name contains Sigma or is part of it, ignoring case; the technique t9999; "
+            "the platform windows",
         ),
-        ({"source": "", "technique": "T9999"}, "technique='T9999'"),
+        ({"source": "", "technique": "T9999"}, "the technique T9999"),
         (
             {"source_ids": [], "source": "sigma", "technique": "T9999"},
-            "source='sigma', technique='T9999'",
+            "a source whose name contains sigma or is part of it, ignoring case; the technique T9999",
         ),
     ],
     ids=["values-as-passed", "empty-source-left-out", "empty-source_ids-left-out"],
@@ -1148,7 +1156,7 @@ def test_a_typed_value_never_matches_its_text_form(kb):
     reply = call(kb("typed"), query=fw.ON_T, source="user_typed", technique="1003")
     assert reply["results"] == []
     assert reply["warning"] == EMPTY_MATCH.format(
-        "source='user_typed', technique='1003'"
+        "a source whose name contains user_typed or is part of it, ignoring case; the technique 1003"
     )
 
 
@@ -1183,8 +1191,11 @@ def test_a_typed_value_matches_nothing_and_no_store_is_queried(kb, spy, f, faili
     reply = call(world, query=fw.ON_T, technique="1003", **f)
     assert "error" not in reply, reply
     assert reply["results"] == []
-    shown = ", ".join(f"{k}={v!r}" for k, v in f.items())
-    assert reply["warning"] == EMPTY_MATCH.format(f"{shown}, technique='1003'")
+    shown = {
+        "source": "a source whose name contains user_typed or is part of it, ignoring case",
+        "source_ids": "the source user_typed",
+    }[next(iter(f))]
+    assert reply["warning"] == EMPTY_MATCH.format(f"{shown}; the technique 1003")
     assert [c for c in spy.calls if restricted(USER)(c)] == []
 
 
@@ -1195,7 +1206,7 @@ def test_a_missing_field_never_matches_the_text_none(kb, spy, failing):
         spy.fail(restricted(), InternalError("injected"))
     reply = call(world, query=fw.NOTE, technique="None")
     assert reply["results"] == []
-    assert reply["warning"] == EMPTY_MATCH.format("technique='None'")
+    assert reply["warning"] == EMPTY_MATCH.format("the technique None")
     assert [c for c in spy.calls if restricted()(c)] == []
 
 

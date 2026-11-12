@@ -211,12 +211,21 @@ def sync_examiner_store(
     client = chromadb.PersistentClient(path=str(udir / "chroma"))
     try:
         collection = None
+        meta = read_json(udir / "metadata.json")
+        if committed and (meta.get("model"), meta.get("hnsw:space")) != (
+            model_name,
+            space,
+        ):
+            committed = False  # embedded unlike the shipped store: build it again
         if committed:
             try:
                 collection = client.get_collection(USER_COLLECTION)
             except Exception:
                 committed = False  # its store is gone: build it again
         if not committed:
+            # The commit point goes before the store is emptied, so a rebuild that
+            # stops part way reads as uncommitted, in this process and the next
+            (udir / "metadata.json").unlink(missing_ok=True)
             try:
                 client.delete_collection(USER_COLLECTION)
             except Exception:
@@ -228,15 +237,20 @@ def sync_examiner_store(
         known = state["files"]
         have = set(collection.get(include=[])["ids"])
 
-        # Every changed file is read and encoded before anything is deleted,
-        # so a model that can't load, or any other encode failure, leaves the
-        # store and its state as they were.
+        # Every file is hashed, and every changed file read and encoded, before
+        # anything is deleted, so a failed read leaves a committed store as it
+        # was. A store reset above has no commit point until this run writes one.
         changes = []
         for rel, path in sorted(files.items()):
             entry = known.get(rel)
+            try:
+                digest, size = compute_file_hash(path), path.stat().st_size
+            except OSError as e:  # named as a failed read is: its records stay
+                result.unreadable.append((rel, str(e) or type(e).__name__))
+                continue
             if entry is None or not set(entry.get("record_ids") or []) <= have:
                 kind = result.new
-            elif compute_file_hash(path) != entry.get("hash"):
+            elif digest != entry.get("hash"):
                 kind = result.modified
             else:
                 continue
@@ -248,8 +262,13 @@ def sync_examiner_store(
             if records and encode is None:
                 raise RuntimeError("no embedding model to add examiner records")
             texts = [r["text"] for r in records]
-            changes.append((rel, path, entry, records, encode(texts) if texts else []))
+            vectors = encode(texts) if texts else []
+            changes.append((rel, path, entry, digest, size, records, vectors))
 
+        # The commit point goes before the first write, so an update that stops
+        # part way reads as uncommitted too, in this process and the next
+        if changes or any(gone(r) for r in known):
+            (udir / "metadata.json").unlink(missing_ok=True)
         for rel in sorted(known):
             if gone(rel):
                 ids = known.pop(rel).get("record_ids") or []
@@ -257,7 +276,7 @@ def sync_examiner_store(
                     collection.delete(ids=ids)
                     result.records_removed += len(ids)
                 result.deleted.append(rel)
-        for rel, path, entry, records, embeddings in changes:
+        for rel, path, entry, digest, size, records, embeddings in changes:
             stale = set((entry or {}).get("record_ids") or [])
             stem = re.compile(rf"^user_{re.escape(_sanitize_id(path.stem))}_\d+$")
             # Ids another file's entry owns stay: same-stem files share ids
@@ -286,19 +305,20 @@ def sync_examiner_store(
                 have |= set(ids)
                 result.records_added += len(ids)
             known[rel] = {  # a file with no records too, so it isn't re-read
-                "hash": compute_file_hash(path),
-                "size": path.stat().st_size,
+                "hash": digest,
+                "size": size,
                 "id_prefix": f"user_{path.stem}",
                 "records": len(ids),
                 "record_ids": ids,
                 "processed_at": datetime.now(timezone.utc).isoformat(),
             }
 
+        # A rebuilt store commits even when no document changed
         changed = bool(result.new or result.modified or result.deleted)
-        if changed:
+        if changed or not committed:
             atomic_write_json(udir / "user_state.json", state)
         result.record_count = collection.count()
-        if changed or not is_committed(data_dir):
+        if changed or not committed:
             sources = sorted(
                 {
                     (m or {}).get("source", "")
@@ -323,6 +343,19 @@ def sync_examiner_store(
         except Exception:
             pass
     return result
+
+
+def sync_failure_text(data_dir: Path, error: Exception) -> str:
+    """What a failed sync left behind, for the examiner."""
+    if is_committed(data_dir):
+        return f"Examiner store not updated: {error}"
+    return (
+        f"Updating your documents' store failed: {error}. The store may be "
+        "incomplete. Until a rebuild finishes, knowledge search reports that your "
+        "documents may be missing, or that search is unavailable if no index is "
+        'installed. Fix the cause, then rebuild it; the "Knowledge index" section '
+        "of the updating guide (docs/updating.md) gives the steps."
+    )
 
 
 # --- after the commit: the shipped store keeps only shipped records ----------
