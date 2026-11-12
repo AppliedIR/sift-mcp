@@ -641,7 +641,7 @@ def test_a_record_deleted_mid_update_is_left_out_without_a_warning(kb, query):
     assert_full(world, reply, args)
 
 
-def test_a_record_moved_to_another_source_mid_update_leaves_a_short_list_that_says_so(
+def test_a_record_moved_to_another_source_mid_update_is_left_out_and_the_rest_come_back(
     kb,
 ):
     world = kb()
@@ -649,10 +649,45 @@ def test_a_record_moved_to_another_source_mid_update_leaves_a_short_list_that_sa
     world.write([["readd", SHIPPED, "hayabusa_0", {"source": "hayabusa_moved"}]])
     args = {"query": Q, "source": "hayabusa", "top_k": 12}
     reply = call(world, **args)
-    assert "error" not in reply, reply
-    assert reply["warning"] == BACKSTOP
-    assert len(reply["results"]) == len(matching(world, filters_of(args))) == 11
-    assert_real(world, reply, filters_of(args))
+    assert "Hayabusa event detection lateral amber" not in titles(reply)
+    assert len(matching(world, filters_of(args))) == 11
+    assert_full(world, reply, args)
+
+
+def test_a_new_match_written_by_an_unfinished_refresh_is_never_left_out_silently(kb):
+    world = kb("seed1")
+    args = {"query": fw.NOTE, "technique": "T1003"}
+    call(world, **args)
+    world.write(
+        [
+            [
+                "add",
+                USER,
+                "user_note_0",
+                "user_cred",
+                {"mitre_techniques": "T1003.001, T1059.001"},
+                True,
+            ]
+        ]
+    )
+    reply = call(world, **args)
+    assert reply.get("warning") == FALLBACK, reply
+    world.write([["touch", USER]])
+    reply = call(world, **args)
+    assert "probe user_cred" in titles(reply), reply
+    assert_full(world, reply, args)
+
+
+def test_a_record_rewritten_with_a_new_match_at_the_same_count_is_found(kb):
+    world = kb()
+    args = {"query": KER, "technique": "T1003", "top_k": 8}
+    call(world, **args)
+    world.write(
+        [["readd", SHIPPED, "atomic_c0", {"mitre_techniques": "T1003.001, T1558.001"}]]
+    )
+    reply = call(world, **args)
+    assert "Atomic ticket test a0" in titles(reply), reply
+    assert_full(world, reply, args)
 
 
 # --- the filter can't be applied --------------------------------------------------
@@ -771,6 +806,28 @@ def test_a_reply_one_short_that_still_fills_top_k_says_nothing(kb, spy):
     spy.trim(restricted(SHIPPED), lambda got: got[:-1])
     reply = call(world, **F4)
     assert len(reply["results"]) == 5 and "warning" not in reply, reply
+
+
+COPIED = {
+    "query": f"{KER} atomic credential test a0",
+    "technique": "T1003",
+    "top_k": 10,
+}
+
+
+def test_a_record_in_both_stores_is_one_match(kb):
+    world = kb("copied")
+    reply = call(world, **COPIED)
+    assert titles(reply)[0] == "Atomic ticket test a0"
+    assert len(reply["results"]) == 8 and "warning" not in reply, reply
+
+
+def test_a_record_missing_beside_one_in_both_stores_still_says_so(kb, spy):
+    world = kb("copied")
+    spy.trim(restricted(SHIPPED), lambda got: got[:-1])
+    reply = call(world, **COPIED)
+    assert reply["warning"] == BACKSTOP
+    assert len(reply["results"]) == 7
 
 
 # --- how the stores are read -------------------------------------------------------

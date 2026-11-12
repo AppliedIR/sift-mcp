@@ -129,8 +129,8 @@ class RAGIndex:
         self._store_notice: str | None = None
         self._store_warning: str | None = None
         self._values: dict[
-            str, tuple[Any, dict[str, set[str]]]
-        ] = {}  # per store: FILTER_FIELDS' values
+            str, tuple[Any, tuple, dict[str, set[str]], list]
+        ] = {}  # per store: FILTER_FIELDS' values and its records, as of its signal
 
     @property
     def is_loaded(self) -> bool:
@@ -170,6 +170,22 @@ class RAGIndex:
             ctime(self.index_dir / "metadata.json"),
             ctime(user_dir(self.index_dir) / "metadata.json"),
         )
+
+    def _store_signal(self, origin: str) -> tuple:
+        """What changes when a store's records do: its database and write-ahead
+        log. A refresh that stops part way leaves metadata.json, and so the
+        marker, as it was. Opening a client changes it too, which costs only a
+        re-read."""
+        base = self.index_dir if origin == "shipped" else user_dir(self.index_dir)
+
+        def stat(name: str) -> tuple | None:
+            try:
+                s = (base / "chroma" / name).stat()
+            except OSError:
+                return None
+            return (s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+        return (stat("chroma.sqlite3"), stat("chroma.sqlite3-wal"))
 
     def _reload_if_changed(self) -> None:
         """Reopen the store when another process has changed it since loading.
@@ -507,21 +523,27 @@ class RAGIndex:
 
     def _where(self, origin, collection, rules):
         """The filter as one store's stored values; None when a filtered field has none there (no query)."""
+        # The signal is read first, so a write made during the read re-reads
+        signal = self._store_signal(origin)
         entry = self._values.get(origin)
-        if entry is None or entry[0] is not collection:
-            metas = collection.get(include=["metadatas"])["metadatas"]
-            entry = (collection, self._values_of(metas), metas)
+        if entry is None or entry[0] is not collection or entry[1] != signal:
+            got = collection.get(include=["documents", "metadatas"])
+            records = list(
+                zip(got["ids"], got["documents"], got["metadatas"], strict=True)
+            )
+            entry = (collection, signal, self._values_of(got["metadatas"]), records)
             self._values[origin] = entry
-        allowed = self._allowed(entry[1], **rules)
+        allowed = self._allowed(entry[2], **rules)
         if not all(allowed.values()):
             return None
-        self._n_match += sum(
-            all(
+        self._matches += [
+            (record_id, doc)
+            for record_id, doc, m in entry[3]
+            if all(
                 isinstance((m or {}).get(f), str) and m[f] in v
                 for f, v in allowed.items()
             )
-            for m in entry[2]
-        )
+        ]
         clauses = [{f: {"$in": sorted(v)}} for f, v in allowed.items()]
         return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
@@ -659,10 +681,10 @@ class RAGIndex:
         if rules is None:
             candidates = self._nearest(query_embedding, retrieve_k)
         else:
-            self._n_match = 0
+            self._matches = []  # (id, document) of each matching record, both stores
             try:
                 candidates = self._nearest(query_embedding, retrieve_k, rules)
-                if not self._n_match and not (source_filter and not matched_sources):
+                if not self._matches and not (source_filter and not matched_sources):
                     self._values = {}  # an empty match is rechecked against the stores as they are now
                     candidates = self._nearest(query_embedding, retrieve_k, rules)
             except ChromaError as e:
@@ -674,7 +696,7 @@ class RAGIndex:
                 )
                 notes.append(FALLBACK)
             else:
-                n_where = self._n_match
+                n_where = len(self._distinct(self._matches))
                 if not n_where and not (source_filter and not matched_sources):
                     notes.append(
                         self._filter_text(source, source_ids, technique, platform)
@@ -749,14 +771,24 @@ class RAGIndex:
             response["warning"] = " | ".join(warn)
         return response
 
+    @staticmethod
+    def _distinct(records: list) -> list:
+        """Each record once, by its leading (id, document). A record is a
+        duplicate only when its id **and** text match: an examiner file can
+        share a bundled file's stem, and so its ids."""
+        seen: set[tuple] = set()
+        kept = []
+        for record in records:
+            if record[:2] not in seen:
+                seen.add(record[:2])
+                kept.append(record)
+        return kept
+
     def _nearest(
         self, embedding: list[float], k: int, rules: dict | None = None
     ) -> list[tuple[str, dict, float, str]]:
-        """The k nearest records over both stores, by raw distance.
-
-        A record is a duplicate only when its id **and** text match: an
-        examiner file can share a bundled file's stem, and so its ids. With
-        rules, a store is asked only for the records the filter matches.
+        """The k nearest distinct records over both stores, by raw distance.
+        With rules, a store is asked only for the records the filter matches.
         """
         stores = [("shipped", self.collection)]
         if self._user_collection is not None:
@@ -776,22 +808,15 @@ class RAGIndex:
             for i, record_id in enumerate(got["ids"][0]):
                 found.append(
                     (
-                        got["distances"][0][i],
                         record_id,
                         got["documents"][0][i],
                         got["metadatas"][0][i],
+                        got["distances"][0][i],
                         origin,
                     )
                 )
-        found.sort(key=lambda r: r[0])
-        seen: set[tuple[str, str]] = set()
-        nearest = []
-        for distance, record_id, doc, meta, origin in found:
-            if (record_id, doc) in seen:
-                continue
-            seen.add((record_id, doc))
-            nearest.append((doc, meta, distance, origin))
-        return nearest[:k]
+        found.sort(key=lambda r: r[3])
+        return [r[1:] for r in self._distinct(found)][:k]
 
     def _log_query_metrics(
         self, original_query: str, augmented_query: str, results: list[dict[str, Any]]

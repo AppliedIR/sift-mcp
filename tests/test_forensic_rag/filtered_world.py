@@ -199,6 +199,9 @@ EXAMINER = {
         note_record("user_notech", title="probe notech"),
         note_record("user_nonestr", title="probe nonestr", mitre_techniques="None"),
     ],
+    "copied": lambda: (  # a shipped record also in the examiner's store, mid-migration
+        [note_record()] + [r for r in shipped_records() if r["id"] == "atomic_c0"]
+    ),
 }
 
 
