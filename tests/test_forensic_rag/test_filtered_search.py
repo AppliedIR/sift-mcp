@@ -707,6 +707,21 @@ def test_only_the_store_whose_filtered_query_fails_falls_back_to_its_matches(kb,
     assert shipped and all(c.get("where") is not None for c in shipped), shipped
 
 
+def test_a_failed_shipped_query_falls_back_and_the_examiner_store_keeps_its_matches(
+    kb, spy
+):
+    world = kb("seed1")
+    args = {"query": fw.NOTE, "technique": "T1003"}
+    world.write([["add", USER, "user_note_0", "user_cred", CRED, True]])
+    spy.fail(restricted(SHIPPED), InternalError("injected"))
+    reply = call(world, **args)
+    assert "error" not in reply and reply.get("warning") == FALLBACK, reply
+    assert_real(world, reply, filters_of(args))
+    assert "probe user_cred" in titles(reply), reply
+    user = spy.of(USER, "query")
+    assert user and all(c.get("where") is not None for c in user), user
+
+
 def test_a_record_rewritten_with_a_new_match_at_the_same_count_is_found(kb):
     world = kb()
     args = {"query": KER, "technique": "T1003", "top_k": 8}
