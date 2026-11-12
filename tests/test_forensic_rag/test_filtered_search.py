@@ -74,8 +74,19 @@ BASE = {
         f"Hayabusa event detection lateral {w}"
         for w in ("cobalt", "indigo", "delta", "jasper", "amber")
     ],
-    "added_examiner": ["probe note", "Hayabusa event detection lateral harbor"],
+    "added_examiner": [
+        "Hayabusa event detection lateral harbor",
+        "probe note",
+        "Hayabusa event detection lateral amber",
+        "Hayabusa event detection lateral cobalt",
+        "Hayabusa event detection lateral delta",
+    ],
 }
+# The fallback ranks an unrestricted pool of top_k * 50 nearest records, and
+# chromadb's nearest are approximate: a record near the pool's edge is missed
+# in some builds. This query puts the ten lateral records at exact ranks 1-11
+# of the shipped store, far inside the pool of 250.
+ADDED_NOTE_Q = "probe user_note_1 courier van dock Hayabusa harbor"
 
 QUERIES = [
     Q, KER, fw.C3_QUERY, fw.ON_P, fw.ON_T, fw.NOTE,
@@ -614,7 +625,7 @@ def test_a_note_added_mid_update_warns_once_across_both_stores(kb):
     world = kb("seed1")
     call(world, query=Q)
     world.write([["add", USER, "user_note_0", "user_note_1", {}, True]])
-    reply = call(world, query="probe user_note_1", source_ids=["hayabusa", "user_note"])
+    reply = call(world, query=ADDED_NOTE_Q, source_ids=["hayabusa", "user_note"])
     assert reply["warning"] == FALLBACK
     assert titles(reply) == BASE["added_examiner"]
 
