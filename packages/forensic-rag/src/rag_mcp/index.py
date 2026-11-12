@@ -548,15 +548,14 @@ class RAGIndex:
         return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
     def _kept(self, candidates, rules):
-        """The fallback pool's records whose values the filter matches."""
-        allowed = self._allowed(
-            self._values_of([m for _d, m, _x, _o in candidates]), **rules
-        )
+        """A store's unrestricted pool, (id, doc, meta, distance) each: the
+        records whose values the filter matches."""
+        allowed = self._allowed(self._values_of([c[2] for c in candidates]), **rules)
         return [
             c
             for c in candidates
             if all(
-                isinstance((c[1] or {}).get(f), str) and c[1][f] in v
+                isinstance((c[2] or {}).get(f), str) and c[2][f] in v
                 for f, v in allowed.items()
             )
         ]
@@ -682,18 +681,16 @@ class RAGIndex:
             candidates = self._nearest(query_embedding, retrieve_k)
         else:
             self._matches = []  # (id, document) of each matching record, both stores
-            try:
+            self._fell_back = False
+            candidates = self._nearest(query_embedding, retrieve_k, rules)
+            if (
+                not self._matches
+                and not self._fell_back
+                and not (source_filter and not matched_sources)
+            ):
+                self._values = {}  # an empty match is rechecked against the stores as they are now
                 candidates = self._nearest(query_embedding, retrieve_k, rules)
-                if not self._matches and not (source_filter and not matched_sources):
-                    self._values = {}  # an empty match is rechecked against the stores as they are now
-                    candidates = self._nearest(query_embedding, retrieve_k, rules)
-            except ChromaError as e:
-                logger.warning(
-                    f"Filtered retrieval failed ({e}); using the unrestricted pool"
-                )
-                candidates = self._kept(
-                    self._nearest(query_embedding, retrieve_k), rules
-                )
+            if self._fell_back:
                 notes.append(FALLBACK)
             else:
                 n_where = len(self._distinct(self._matches))
@@ -795,26 +792,40 @@ class RAGIndex:
             stores.append(("user", self._user_collection))
         found = []
         for origin, collection in stores:
-            n = k if origin == "shipped" else min(k, collection.count())
-            where = self._where(origin, collection, rules) if rules else None
-            if n < 1 or (rules and where is None):
-                continue
-            got = collection.query(
-                query_embeddings=[embedding],
-                n_results=n,
-                include=["documents", "metadatas", "distances"],
-                **({"where": where} if rules else {}),
-            )
-            for i, record_id in enumerate(got["ids"][0]):
-                found.append(
-                    (
-                        record_id,
-                        got["documents"][0][i],
-                        got["metadatas"][0][i],
-                        got["distances"][0][i],
-                        origin,
-                    )
+            ask = {"query_embeddings": [embedding]}
+            ask["include"] = ["documents", "metadatas", "distances"]
+            pool = False
+            try:
+                n = k if origin == "shipped" else min(k, collection.count())
+                where = self._where(origin, collection, rules) if rules else None
+                if n < 1 or (rules and where is None):
+                    continue
+                got = collection.query(
+                    **ask, n_results=n, **({"where": where} if rules else {})
                 )
+            except ChromaError as e:
+                if not rules:
+                    raise
+                logger.warning(
+                    f"Filtered retrieval failed ({e}); using this store's unrestricted pool"
+                )
+                self._fell_back = pool = True
+                n = k if origin == "shipped" else min(k, collection.count())
+                if n < 1:
+                    continue
+                got = collection.query(**ask, n_results=n)
+            rows = list(
+                zip(
+                    got["ids"][0],
+                    got["documents"][0],
+                    got["metadatas"][0],
+                    got["distances"][0],
+                    strict=True,
+                )
+            )
+            if pool:
+                rows = self._kept(rows, rules)
+            found += [(*r, origin) for r in rows]
         found.sort(key=lambda r: r[3])
         return [r[1:] for r in self._distinct(found)][:k]
 

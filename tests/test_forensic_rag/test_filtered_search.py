@@ -87,6 +87,8 @@ BASE = {
 # in some builds. This query puts the ten lateral records at exact ranks 1-11
 # of the shipped store, far inside the pool of 250.
 ADDED_NOTE_Q = "probe user_note_1 courier van dock Hayabusa harbor"
+# A note that newly matches technique T1003.
+CRED = {"mitre_techniques": "T1003.001, T1059.001"}
 
 QUERIES = [
     Q, KER, fw.C3_QUERY, fw.ON_P, fw.ON_T, fw.NOTE,
@@ -355,6 +357,16 @@ def assert_full(world: World, reply: dict, args: dict) -> None:
     f = filters_of(args)
     assert "error" not in reply, reply
     assert "warning" not in reply, reply["warning"]
+    want = min(args.get("top_k", 5), len(matching(world, f)))
+    assert len(reply["results"]) == want, (titles(reply), want)
+    assert_real(world, reply, f)
+
+
+def assert_fallback_full(world: World, reply: dict, args: dict) -> None:
+    """The unrestricted fallback: min(top_k, matching) real matching records."""
+    f = filters_of(args)
+    assert "error" not in reply, reply
+    assert reply.get("warning") == FALLBACK, reply
     want = min(args.get("top_k", 5), len(matching(world, f)))
     assert len(reply["results"]) == want, (titles(reply), want)
     assert_real(world, reply, f)
@@ -658,24 +670,41 @@ def test_a_new_match_written_by_an_unfinished_refresh_is_never_left_out_silently
     world = kb("seed1")
     args = {"query": fw.NOTE, "technique": "T1003"}
     call(world, **args)
-    world.write(
-        [
-            [
-                "add",
-                USER,
-                "user_note_0",
-                "user_cred",
-                {"mitre_techniques": "T1003.001, T1059.001"},
-                True,
-            ]
-        ]
-    )
-    reply = call(world, **args)
-    assert reply.get("warning") == FALLBACK, reply
+    world.write([["add", USER, "user_note_0", "user_cred", CRED, True]])
+    assert_fallback_full(world, call(world, **args), args)
     world.write([["touch", USER]])
     reply = call(world, **args)
     assert "probe user_cred" in titles(reply), reply
     assert_full(world, reply, args)
+
+
+def test_a_new_match_written_to_the_examiner_store_alone_is_never_left_out_silently(
+    kb,
+):
+    world = kb("seed1")
+    args = {"query": fw.NOTE, "technique": "T1003"}
+    call(world, **args)
+    add = ["add", USER, "user_note_0", "user_cred", CRED, True]
+    world.stores[USER] = fw.writer(world.data, [add, ["dump", USER]])[USER]
+    assert_fallback_full(world, call(world, **args), args)
+    fw.writer(world.data, [["touch", USER]])
+    reply = call(world, **args)
+    assert "probe user_cred" in titles(reply), reply
+    assert_full(world, reply, args)
+
+
+def test_only_the_store_whose_filtered_query_fails_falls_back_to_its_matches(kb, spy):
+    world = kb("seed1")
+    args = {"query": fw.NOTE, "technique": "T1003"}
+    world.write(
+        [["add", USER, "user_note_0", "user_cred", CRED, True], ["touch", USER]]
+    )
+    spy.fail(restricted(USER), InternalError("injected"))
+    reply = call(world, **args)
+    assert_fallback_full(world, reply, args)
+    assert "probe user_cred" in titles(reply), reply
+    shipped = spy.of(SHIPPED, "query")
+    assert shipped and all(c.get("where") is not None for c in shipped), shipped
 
 
 def test_a_record_rewritten_with_a_new_match_at_the_same_count_is_found(kb):
