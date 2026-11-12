@@ -186,6 +186,14 @@ EXAMINER = {
         note_record(),
         note_record("user_notech", title="probe notech"),
     ],
+    "mixedcase": lambda: [
+        note_record(
+            "user_mixed",
+            title="probe mixed case",
+            mitre_techniques="T1218.011, T1003.001",
+            platform="Windows",
+        ),
+    ],
     "nonestr": lambda: [
         note_record(),
         note_record("user_notech", title="probe notech"),

@@ -393,6 +393,23 @@ def test_broad_filters_fill_top_k(kb, f, top_k):
         assert_real(world, reply, f)
 
 
+@pytest.mark.parametrize(
+    "f",
+    [
+        {"technique": "t1003"},
+        {"platform": "windows"},
+        {"technique": "t1003", "platform": "windows"},
+    ],
+    ids=["technique", "platform", "both"],
+)
+def test_a_filter_matches_a_stored_value_in_another_case(kb, f):
+    world = kb("mixedcase")
+    args = {"query": fw.NOTE, **f}
+    reply = call(world, **args)
+    assert "probe mixed case" in titles(reply)
+    assert_full(world, reply, args)
+
+
 def _oracle(world: World, f: dict):
     """An exact nearest pool over the matching records, for the product's own scoring."""
     recs = matching(world, f)
