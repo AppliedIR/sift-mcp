@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import chromadb
+from chromadb.errors import ChromaError
 from sentence_transformers import SentenceTransformer
 
 from .stores import (
@@ -52,6 +53,22 @@ _attention_logger.propagate = False
 
 # Search constants
 MAX_TEXT_LENGTH = 1500  # Truncate results for display
+EMPTY_MATCH = (
+    "No record in the knowledge base matches all of these filters together: {}. Remove a filter "
+    "or change its value to widen the search; list_knowledge_sources lists the sources to filter on."
+)
+FALLBACK = (
+    "These filtered results may be incomplete: the knowledge base could not apply the filters, which "
+    "happens while an update is being written to it. Search again once the update finishes; if this "
+    "warning stays after that, the update did not complete and the knowledge base must be refreshed "
+    "again. get_knowledge_stats shows whether its record count is still changing."
+)
+BACKSTOP = (
+    "Fewer records came back than match these filters, so these results are incomplete: some matching "
+    "records could not be read or returned. Search again; if the shortfall repeats, the knowledge base "
+    "must be refreshed. get_knowledge_stats shows how many records it holds."
+)
+FILTER_FIELDS = ("source", "mitre_techniques", "platform")
 
 # Default values (can be overridden by tuning_config.json)
 # These are used if no config file exists
@@ -111,6 +128,9 @@ class RAGIndex:
         self._user_meta: dict[str, Any] = {}
         self._store_notice: str | None = None
         self._store_warning: str | None = None
+        self._values: dict[
+            str, tuple[Any, dict[str, set[str]]]
+        ] = {}  # per store: FILTER_FIELDS' values
 
     @property
     def is_loaded(self) -> bool:
@@ -173,6 +193,7 @@ class RAGIndex:
                     logger.warning(f"Closing an index client failed: {e}")
         self._client = self._user_client = None
         self.collection = self._user_collection = None
+        self._values = {}
 
     def _open_user_store(self) -> None:
         """Open the examiner store when it is committed and comparable."""
@@ -441,6 +462,84 @@ class RAGIndex:
         ]
 
     @staticmethod
+    def _filter_text(source, source_ids, technique, platform) -> str:
+        parts = []
+        if source and not source_ids:
+            parts.append(f"source={source!r}")
+        if source_ids:
+            parts.append(f"source_ids={source_ids!r}")
+        if technique:
+            parts.append(f"technique={technique!r}")
+        if platform:
+            parts.append(f"platform={platform!r}")
+        return EMPTY_MATCH.format(", ".join(parts))
+
+    @staticmethod
+    def _readable(doc, meta) -> bool:
+        """A string document, metadata, and string source/title/mitre_techniques/platform where present."""
+        if not isinstance(doc, str) or meta is None:
+            return False
+        return all(
+            isinstance(meta[f], str)
+            for f in ("source", "title", "mitre_techniques", "platform")
+            if f in meta
+        )
+
+    @staticmethod
+    def _values_of(metas) -> dict[str, set[str]]:
+        """Each filter field's distinct string values (a value of another type matches no filter)."""
+        return {
+            f: {m[f] for m in metas if m and isinstance(m.get(f), str)}
+            for f in FILTER_FIELDS
+        }
+
+    @staticmethod
+    def _allowed(values, sources, technique, platform) -> dict[str, set[str]]:
+        """The one place a filter is decided: per filtered field, the given values it matches."""
+        tests = {}
+        if sources is not None:
+            tests["source"] = sources.__contains__
+        if technique:
+            tests["mitre_techniques"] = lambda v: technique.upper() in v.upper()
+        if platform:
+            tests["platform"] = lambda v: platform.lower() in v.lower()
+        return {f: {v for v in values[f] if test(v)} for f, test in tests.items()}
+
+    def _where(self, origin, collection, rules):
+        """The filter as one store's stored values; None when a filtered field has none there (no query)."""
+        entry = self._values.get(origin)
+        if entry is None or entry[0] is not collection:
+            metas = collection.get(include=["metadatas"])["metadatas"]
+            entry = (collection, self._values_of(metas), metas)
+            self._values[origin] = entry
+        allowed = self._allowed(entry[1], **rules)
+        if not all(allowed.values()):
+            return None
+        self._n_match += sum(
+            all(
+                isinstance((m or {}).get(f), str) and m[f] in v
+                for f, v in allowed.items()
+            )
+            for m in entry[2]
+        )
+        clauses = [{f: {"$in": sorted(v)}} for f, v in allowed.items()]
+        return clauses[0] if len(clauses) == 1 else {"$and": clauses}
+
+    def _kept(self, candidates, rules):
+        """The fallback pool's records whose values the filter matches."""
+        allowed = self._allowed(
+            self._values_of([m for _d, m, _x, _o in candidates]), **rules
+        )
+        return [
+            c
+            for c in candidates
+            if all(
+                isinstance((c[1] or {}).get(f), str) and c[1][f] in v
+                for f, v in allowed.items()
+            )
+        ]
+
+    @staticmethod
     def _is_mitre_id(query: str) -> bool:
         """Check if query is a MITRE technique ID (T1003, TA0001, etc.)."""
         return bool(re.match(r"^T[AS]?\d{4}(\.\d{3})?$", query.strip().upper()))
@@ -537,8 +636,13 @@ class RAGIndex:
         )
 
         retrieve_k = top_k
+        rules = None  # the filter; _allowed decides it per store and the store's query applies it
         if source_filter or source_ids_set or technique or platform:
             retrieve_k = min(MAX_RETRIEVE, top_k * 50)
+            sources = source_ids_set or (
+                set(matched_sources) if source_filter else None
+            )
+            rules = {"sources": sources, "technique": technique, "platform": platform}
 
         # Augment query with MITRE technique names for better semantic matching
         augmented_query = self._augment_query(query)
@@ -550,12 +654,38 @@ class RAGIndex:
 
         # Embed query and search
         query_embedding = self.model.encode(augmented_query).tolist()
-        candidates = self._nearest(query_embedding, retrieve_k)
+        notes: list[str] = []
+        n_where = None
+        if rules is None:
+            candidates = self._nearest(query_embedding, retrieve_k)
+        else:
+            self._n_match = 0
+            try:
+                candidates = self._nearest(query_embedding, retrieve_k, rules)
+                if not self._n_match and not (source_filter and not matched_sources):
+                    self._values = {}  # an empty match is rechecked against the stores as they are now
+                    candidates = self._nearest(query_embedding, retrieve_k, rules)
+            except ChromaError as e:
+                logger.warning(
+                    f"Filtered retrieval failed ({e}); using the unrestricted pool"
+                )
+                candidates = self._kept(
+                    self._nearest(query_embedding, retrieve_k), rules
+                )
+                notes.append(FALLBACK)
+            else:
+                n_where = self._n_match
+                if not n_where and not (source_filter and not matched_sources):
+                    notes.append(
+                        self._filter_text(source, source_ids, technique, platform)
+                    )
         merged = self._user_collection is not None
 
         # Format and filter results
         formatted = []
         for doc, meta, distance, origin in candidates:
+            if rules and not self._readable(doc, meta):
+                continue
             meta = meta or {}
             score = 1 - distance
             raw_score = score
@@ -575,29 +705,6 @@ class RAGIndex:
 
             # Cap combined boost to prevent "fair" results appearing "excellent"
             score = min(score, raw_score * 1.20)
-
-            # Apply filters
-            # source_ids (exact match) takes precedence over source (substring)
-            if source_ids_set:
-                if result_source not in source_ids_set:
-                    continue
-            elif source_filter:
-                source_lower = result_source.lower()
-                if (
-                    source_filter not in source_lower
-                    and source_lower not in source_filter
-                ):
-                    continue
-
-            if technique:
-                techniques_str = meta.get("mitre_techniques", "")
-                if technique.upper() not in techniques_str.upper():
-                    continue
-
-            if platform:
-                platform_str = meta.get("platform", "")
-                if platform.lower() not in platform_str.lower():
-                    continue
 
             item = {
                 "rank": 0,  # Will be set after sorting
@@ -619,6 +726,8 @@ class RAGIndex:
         # Re-sort by score (descending) after all boosts and trim to top_k
         formatted.sort(key=lambda x: x["score"], reverse=True)
         formatted = formatted[:top_k]
+        if n_where and len(formatted) < min(top_k, n_where):
+            notes.append(BACKSTOP)
 
         # Update ranks after sorting
         for i, result in enumerate(formatted):
@@ -635,17 +744,19 @@ class RAGIndex:
         }
         if self._store_notice:
             response["notice"] = self._store_notice
-        if self._store_warning:
-            response["warning"] = self._store_warning
+        warn = notes + ([self._store_warning] if self._store_warning else [])
+        if warn:
+            response["warning"] = " | ".join(warn)
         return response
 
     def _nearest(
-        self, embedding: list[float], k: int
+        self, embedding: list[float], k: int, rules: dict | None = None
     ) -> list[tuple[str, dict, float, str]]:
         """The k nearest records over both stores, by raw distance.
 
         A record is a duplicate only when its id **and** text match: an
-        examiner file can share a bundled file's stem, and so its ids.
+        examiner file can share a bundled file's stem, and so its ids. With
+        rules, a store is asked only for the records the filter matches.
         """
         stores = [("shipped", self.collection)]
         if self._user_collection is not None:
@@ -653,12 +764,14 @@ class RAGIndex:
         found = []
         for origin, collection in stores:
             n = k if origin == "shipped" else min(k, collection.count())
-            if n < 1:
+            where = self._where(origin, collection, rules) if rules else None
+            if n < 1 or (rules and where is None):
                 continue
             got = collection.query(
                 query_embeddings=[embedding],
                 n_results=n,
                 include=["documents", "metadatas", "distances"],
+                **({"where": where} if rules else {}),
             )
             for i, record_id in enumerate(got["ids"][0]):
                 found.append(
