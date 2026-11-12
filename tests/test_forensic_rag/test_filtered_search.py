@@ -47,6 +47,19 @@ BACKSTOP = (
     "again; if the shortfall repeats, the knowledge base must be refreshed. "
     "get_knowledge_stats shows how many records it holds."
 )
+USER_MISSING = (
+    "Your documents' store could not be searched ({}), so its matching records are "
+    "missing from these results. Search again; if this warning repeats, the store in "
+    "{} is damaged and a refresh does not repair it in place: move that folder aside, "
+    "then refresh the knowledge base, which rebuilds the store from your knowledge "
+    "folder."
+)
+SHIPPED_MISSING = (
+    "The shipped index could not be searched ({}), so its matching records are missing "
+    "from these results. Search again; if this warning repeats, the index in {} is "
+    "damaged and a refresh does not repair it: the knowledge index must be rebuilt, "
+    "which replaces that folder and leaves your documents' store as it is."
+)
 STORE_TEXT = (
     f"Your documents' store ({fw.OTHER_MODEL}, cosine) doesn't match the shipped "
     f"index ({fw.MODEL}, cosine), so it is left out of search. "
@@ -722,6 +735,46 @@ def test_a_failed_shipped_query_falls_back_and_the_examiner_store_keeps_its_matc
     assert user and all(c.get("where") is not None for c in user), user
 
 
+def test_a_store_whose_fallback_fails_too_is_named_and_the_other_store_answers(kb, spy):
+    world = kb("seed1")
+    args = {"query": KER, "technique": "T1003", "top_k": 8}
+    spy.fail(
+        lambda c: c["store"] == USER and c["method"] == "count", InternalError("x")
+    )
+    reply = call(world, **args)
+    assert "error" not in reply, reply
+    assert (
+        reply.get("warning")
+        == f"{FALLBACK} | {USER_MISSING.format('x', world.data / 'user')}"
+    ), reply
+    f = filters_of(args)
+    want = min(args["top_k"], len(matching(world, f, SHIPPED)))
+    assert want and len(reply["results"]) == want, (titles(reply), want)
+    assert_real(world, reply, f)
+    assert {r["origin"] for r in reply["results"]} == {"shipped"}, reply
+    shipped = spy.of(SHIPPED, "query")
+    assert shipped and all(c.get("where") is not None for c in shipped), shipped
+
+
+def test_a_shipped_index_whose_fallback_fails_too_is_named_and_yours_answers(kb, spy):
+    world = kb("seed1")
+    args = {"query": fw.NOTE, "source_ids": ["user_note", "sigma"], "top_k": 8}
+    spy.fail(
+        lambda c: c["store"] == SHIPPED and c["method"] == "query", InternalError("x")
+    )
+    reply = call(world, **args)
+    assert "error" not in reply, reply
+    assert (
+        reply.get("warning")
+        == f"{FALLBACK} | {SHIPPED_MISSING.format('x', world.data / 'chroma')}"
+    ), reply
+    f = filters_of(args)
+    want = min(args["top_k"], len(matching(world, f, USER)))
+    assert want and len(reply["results"]) == want, (titles(reply), want)
+    assert_real(world, reply, f)
+    assert {r["origin"] for r in reply["results"]} == {"user"}, reply
+
+
 def test_a_record_rewritten_with_a_new_match_at_the_same_count_is_found(kb):
     world = kb()
     args = {"query": KER, "technique": "T1003", "top_k": 8}
@@ -901,7 +954,7 @@ def test_each_store_is_read_whole_once_and_only_for_filtered_searches(
 
 
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
-def test_a_garbaged_examiner_store_errors_as_before(kb, warm):
+def test_a_garbaged_examiner_store_is_named_and_the_shipped_matches_return(kb, warm):
     world = kb("seed1")
     call(world, query=Q)
     if warm:
@@ -910,8 +963,15 @@ def test_a_garbaged_examiner_store_errors_as_before(kb, warm):
         b"not a database" * 100
     )
     reply = call(world, **F1)
-    assert reply["error"] == "internal_error"
-    assert reply["message"] == GARBAGED
+    assert "error" not in reply, reply
+    assert (
+        reply.get("warning")
+        == f"{FALLBACK} | {USER_MISSING.format(GARBAGED, world.data / 'user')}"
+    )
+    f = filters_of(F1)
+    want = min(5, len(matching(world, f, SHIPPED)))
+    assert want and len(reply["results"]) == want, (titles(reply), want)
+    assert_real(world, reply, f)
 
 
 def test_a_store_with_no_matching_record_is_not_queried_but_still_counted(kb, spy):

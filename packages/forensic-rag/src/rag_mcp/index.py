@@ -68,6 +68,20 @@ BACKSTOP = (
     "records could not be read or returned. Search again; if the shortfall repeats, the knowledge base "
     "must be refreshed. get_knowledge_stats shows how many records it holds."
 )
+STORE_MISSING = {
+    "shipped": (
+        "The shipped index could not be searched ({}), so its matching records are missing from these "
+        "results. Search again; if this warning repeats, the index in {} is damaged and a refresh does "
+        "not repair it: the knowledge index must be rebuilt, which replaces that folder and leaves your "
+        "documents' store as it is."
+    ),
+    "user": (
+        "Your documents' store could not be searched ({}), so its matching records are missing from "
+        "these results. Search again; if this warning repeats, the store in {} is damaged and a refresh "
+        "does not repair it in place: move that folder aside, then refresh the knowledge base, which "
+        "rebuilds the store from your knowledge folder."
+    ),
+}
 FILTER_FIELDS = ("source", "mitre_techniques", "platform")
 
 # Default values (can be overridden by tuning_config.json)
@@ -681,7 +695,7 @@ class RAGIndex:
             candidates = self._nearest(query_embedding, retrieve_k)
         else:
             self._matches = []  # (id, document) of each matching record, both stores
-            self._fell_back = False
+            self._fell_back, self._failed = False, []
             candidates = self._nearest(query_embedding, retrieve_k, rules)
             if (
                 not self._matches
@@ -692,6 +706,7 @@ class RAGIndex:
                 candidates = self._nearest(query_embedding, retrieve_k, rules)
             if self._fell_back:
                 notes.append(FALLBACK)
+                notes += self._failed
             else:
                 n_where = len(self._distinct(self._matches))
                 if not n_where and not (source_filter and not matched_sources):
@@ -810,10 +825,22 @@ class RAGIndex:
                     f"Filtered retrieval failed ({e}); using this store's unrestricted pool"
                 )
                 self._fell_back = pool = True
-                n = k if origin == "shipped" else min(k, collection.count())
-                if n < 1:
+                try:
+                    n = k if origin == "shipped" else min(k, collection.count())
+                    if n < 1:
+                        continue
+                    got = collection.query(**ask, n_results=n)
+                except ChromaError as e:
+                    logger.warning(
+                        f"Unrestricted retrieval failed too ({e}); leaving this store out"
+                    )
+                    folder = (
+                        self.index_dir / "chroma"
+                        if origin == "shipped"
+                        else user_dir(self.index_dir)
+                    )
+                    self._failed.append(STORE_MISSING[origin].format(e, folder))
                     continue
-                got = collection.query(**ask, n_results=n)
             rows = list(
                 zip(
                     got["ids"][0],
