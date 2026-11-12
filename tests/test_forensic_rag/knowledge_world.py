@@ -135,7 +135,6 @@ def _modules():
     pkg = Path(os.environ["WORLD_PACKAGE_DIR"])
     for mod in (utils, stores):
         mod.PACKAGE_DATA_DIR = pkg
-    build.SOURCES_DIR = pkg / "sources"
     if os.environ.get("WORLD_FAULT"):
         _fault(*os.environ["WORLD_FAULT"].split(":"))
     return refresh
