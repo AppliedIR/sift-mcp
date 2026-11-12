@@ -754,10 +754,13 @@ def test_a_reply_one_short_that_still_fills_top_k_says_nothing(kb, spy):
     ids=["shipped", "two-stores"],
 )
 def test_each_store_is_read_whole_once_and_only_for_filtered_searches(
-    kb, spy, variant, stores
+    kb, spy, variant, stores, monkeypatch
 ):
-    world = kb(variant)
-    call(world, query=Q)
+    with monkeypatch.context() as held:
+        held.setattr(spy, "reset", lambda: None)
+        world = kb(variant)
+        call(world, query=Q)
+    assert [c["store"] for c in spy.calls if snapshot()(c)] == []
     spy.reset()
     call(world, **C3)
     call(world, **F4)
