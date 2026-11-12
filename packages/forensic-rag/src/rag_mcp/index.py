@@ -71,15 +71,15 @@ BACKSTOP = (
 STORE_MISSING = {
     "shipped": (
         "The shipped index could not be searched ({}), so its matching records are missing from these "
-        "results. Search again; if this warning repeats, the index in {} is damaged and a refresh does "
-        "not repair it: the knowledge index must be rebuilt, which replaces that folder and leaves your "
-        "documents' store as it is."
+        "results. Search again. If this warning repeats and its error says the database in {} is damaged "
+        "or is not a database, a refresh does not repair it: the knowledge index must be rebuilt, which "
+        "replaces that folder and keeps your documents' store."
     ),
     "user": (
         "Your documents' store could not be searched ({}), so its matching records are missing from "
-        "these results. Search again; if this warning repeats, the store in {} is damaged and a refresh "
-        "does not repair it in place: move that folder aside, then refresh the knowledge base, which "
-        "rebuilds the store from your knowledge folder."
+        "these results. Search again. If this warning repeats and its error says the database in {} is "
+        "damaged or is not a database, a refresh does not repair it in place: move that folder aside, "
+        "then refresh the knowledge base, which rebuilds the store from your knowledge folder."
     ),
 }
 FILTER_FIELDS = ("source", "mitre_techniques", "platform")

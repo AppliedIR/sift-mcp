@@ -49,16 +49,17 @@ BACKSTOP = (
 )
 USER_MISSING = (
     "Your documents' store could not be searched ({}), so its matching records are "
-    "missing from these results. Search again; if this warning repeats, the store in "
-    "{} is damaged and a refresh does not repair it in place: move that folder aside, "
-    "then refresh the knowledge base, which rebuilds the store from your knowledge "
-    "folder."
+    "missing from these results. Search again. If this warning repeats and its error "
+    "says the database in {} is damaged or is not a database, a refresh does not repair "
+    "it in place: move that folder aside, then refresh the knowledge base, which "
+    "rebuilds the store from your knowledge folder."
 )
 SHIPPED_MISSING = (
     "The shipped index could not be searched ({}), so its matching records are missing "
-    "from these results. Search again; if this warning repeats, the index in {} is "
-    "damaged and a refresh does not repair it: the knowledge index must be rebuilt, "
-    "which replaces that folder and leaves your documents' store as it is."
+    "from these results. Search again. If this warning repeats and its error says the "
+    "database in {} is damaged or is not a database, a refresh does not repair it: the "
+    "knowledge index must be rebuilt, which replaces that folder and keeps your "
+    "documents' store."
 )
 STORE_TEXT = (
     f"Your documents' store ({fw.OTHER_MODEL}, cosine) doesn't match the shipped "
@@ -773,6 +774,38 @@ def test_a_shipped_index_whose_fallback_fails_too_is_named_and_yours_answers(kb,
     assert want and len(reply["results"]) == want, (titles(reply), want)
     assert_real(world, reply, f)
     assert {r["origin"] for r in reply["results"]} == {"user"}, reply
+
+
+def test_both_stores_whose_fallbacks_fail_are_each_named(kb, spy):
+    world = kb("seed1")
+    spy.fail(lambda c: c["method"] == "query", InternalError("x"))
+    reply = call(world, query=fw.NOTE, source_ids=["user_note", "sigma"], top_k=8)
+    assert "error" not in reply and reply["results"] == [], reply
+    assert reply.get("warning") == " | ".join(
+        [
+            FALLBACK,
+            SHIPPED_MISSING.format("x", world.data / "chroma"),
+            USER_MISSING.format("x", world.data / "user"),
+        ]
+    ), reply
+
+
+def test_a_store_named_as_failed_is_not_named_again_when_its_fallback_answers(kb, spy):
+    world = kb("seed1")
+    args = {"query": fw.NOTE, "source_ids": ["user_note", "sigma"], "top_k": 8}
+    broken = [True]
+    spy.fail(
+        lambda c: broken[0] and c["store"] == USER and c["method"] == "count",
+        InternalError("x"),
+    )
+    assert USER_MISSING.format("x", world.data / "user") in call(world, **args).get(
+        "warning", ""
+    )
+    broken[0] = False
+    spy.fail(restricted(USER), InternalError("y"))
+    reply = call(world, **args)
+    assert reply.get("warning") == FALLBACK, reply
+    assert "probe note" in titles(reply), reply
 
 
 def test_a_record_rewritten_with_a_new_match_at_the_same_count_is_found(kb):
