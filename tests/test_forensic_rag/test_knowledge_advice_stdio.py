@@ -426,6 +426,17 @@ def test_a_rebuild_killed_part_way_reads_as_incomplete_until_rebuilt(
     _healthy(_probe_once(data))
 
 
+@pytest.mark.parametrize("point", ["reset", "add", "added"])
+def test_a_first_update_killed_part_way_is_seen_by_the_running_server(world, point):
+    """The update creates the examiner folder and stops before its commit point,
+    so no metadata.json changes; the running server still reads the new folder."""
+    data = world.build("legacy")
+    done, after, again = _fault_sequence(world, data, "refresh", point)
+    _stopped(done, "kill")
+    _warned(after, kw.UNFINISHED)
+    _warned(again, kw.UNFINISHED)
+
+
 @pytest.mark.parametrize("point", ["add", "added"])
 @pytest.mark.parametrize("how", ["kill", "raise"])
 def test_a_committed_store_stopped_while_written_reads_as_incomplete(world, point, how):

@@ -92,6 +92,14 @@ MAY_BE_INCOMPLETE = (
     "(docs/updating.md) gives the steps."
 )
 NOT_UPDATED = "Examiner store not updated: {}"
+# What an update prints when a bundled file can't be read, {} the OS error
+BUNDLED_STOPPED = (
+    "Knowledge-base update stopped: a bundled file can't be read ({}). Until the "
+    "update runs to the end, knowledge search may miss records, even ones status "
+    "lists, or be unavailable if no index was built. Fix the file's access, or "
+    "repair or reinstall the package if the file is damaged, then run the update "
+    "again. File"
+)
 NOTHING_DOWNLOADED = "Nothing was downloaded; fix the cause, then download again."
 
 
