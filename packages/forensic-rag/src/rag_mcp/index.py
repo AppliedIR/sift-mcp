@@ -529,6 +529,17 @@ class RAGIndex:
         clauses = [{f: {"$in": sorted(v)}} for f, v in allowed.items()]
         return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
+    @staticmethod
+    def _readable(doc, meta) -> bool:
+        """A string document, metadata, and string source/title/mitre_techniques/platform where present."""
+        if not isinstance(doc, str) or meta is None:
+            return False
+        return all(
+            isinstance(meta[f], str)
+            for f in ("source", "title", "mitre_techniques", "platform")
+            if f in meta
+        )
+
     def _kept(self, candidates, rules):
         """A store's unrestricted pool, (id, doc, meta, distance) each: the
         records whose values the filter matches."""
@@ -786,6 +797,9 @@ class RAGIndex:
                     strict=True,
                 )
             )
+            if rules:
+                # a filtered search leaves out a record it can't show, so it never breaks the reply
+                rows = [r for r in rows if self._readable(r[1], r[2])]
             if pool:
                 rows = self._kept(rows, rules)
             found += [(*r, origin) for r in rows]
