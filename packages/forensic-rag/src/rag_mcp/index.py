@@ -54,41 +54,9 @@ _attention_logger.propagate = False
 # Search constants
 MAX_TEXT_LENGTH = 1500  # Truncate results for display
 EMPTY_MATCH = (
-    "No record in the knowledge base matches all of these filters together: {}. Remove a filter "
-    "or change its value to widen the search; list_knowledge_sources lists the sources to filter on."
+    "No record in the knowledge base matches all of these filters together. Remove a filter or "
+    "change its value to widen the search; list_knowledge_sources lists the sources to filter on."
 )
-KNOWLEDGE_INDEX_DOC = (
-    'The "Knowledge index" section of the Valhuntir updating guide '
-    "(docs/updating.md) gives the examiner the steps."
-)
-
-FALLBACK = (
-    "These filtered results may be incomplete: the knowledge base could not apply the filters, which "
-    "happens while an update is being written to it. Use what is returned and search again once the "
-    "update finishes; get_knowledge_stats shows whether its record count is still changing. If this "
-    "warning stays after that, the update did not complete: tell the examiner once that filtered "
-    f"knowledge search may be incomplete. {KNOWLEDGE_INDEX_DOC}"
-)
-BACKSTOP = (
-    "Fewer records came back than match these filters, so these results are incomplete: some matching "
-    "records could not be read or returned. Use what is returned and search again; get_knowledge_stats "
-    "shows how many records it holds. If the shortfall repeats, tell the examiner once that filtered "
-    f"knowledge search is incomplete. {KNOWLEDGE_INDEX_DOC}"
-)
-STORE_MISSING = {
-    "shipped": (
-        "The shipped forensic sources could not be searched ({}), so their matching records are missing "
-        "from these results. Use what is returned and search again. If this warning repeats, the index in "
-        "{} may be damaged: tell the examiner once that knowledge search lacks its forensic sources. "
-        + KNOWLEDGE_INDEX_DOC
-    ),
-    "user": (
-        "The examiner's knowledge-folder documents could not be searched ({}), so their matching records "
-        "are missing from these results. Use what is returned and search again. If this warning repeats, "
-        "their store in {} may be damaged: tell the examiner once that their documents are missing from "
-        "search. " + KNOWLEDGE_INDEX_DOC
-    ),
-}
 FILTER_FIELDS = ("source", "mitre_techniques", "platform")
 
 # Default values (can be overridden by tuning_config.json)
@@ -103,27 +71,33 @@ DEFAULT_WEAK_MITRE_THRESHOLD = (
 )
 
 
-NOT_INSTALLED = (
-    "The forensic knowledge index is missing or can't be opened, so knowledge "
-    "search is unavailable. Tell the examiner; installing or restoring the index "
-    f"is the examiner's step, not yours. {KNOWLEDGE_INDEX_DOC}"
-)
+def _tell(fact: str) -> str:
+    """A fault only the examiner can fix, as the AI is told it: the fact, the
+    hand-off, and where the examiner's steps are."""
+    return (
+        f'{fact} Tell the examiner once; the "Knowledge index" section of the '
+        "Valhuntir updating guide (docs/updating.md) gives the examiner the steps."
+    )
 
-NO_SHIPPED = (
-    "The shipped forensic sources are missing from the knowledge index, so results "
-    "come only from the examiner's own documents, if any. Use what is returned, and "
-    "tell the examiner once that knowledge search lacks its forensic sources. "
-    f"{KNOWLEDGE_INDEX_DOC}"
+
+NOT_INSTALLED = _tell(
+    "The forensic knowledge index is missing or can't be opened, so knowledge "
+    "search is unavailable."
+)
+FALLBACK = _tell(
+    "These filtered results may be incomplete: the knowledge base could not apply the filters, which "
+    "happens while an update is being written to it. Use what is returned and search again once the "
+    "update finishes; get_knowledge_stats shows whether its record count is still changing. If this "
+    "warning stays after that, the update did not complete."
 )
 
 
 def _left_out(cause: str, may: bool = False) -> str:
-    """What search lacks when the examiner store is out, what to do, and where."""
+    """What search lacks when the examiner store is out."""
     verb = "may be" if may else "are"
-    return (
+    return _tell(
         f"The examiner's knowledge-folder documents {verb} missing from knowledge "
-        f"search: {cause}. Use the results it returns, and tell the examiner once "
-        f"that their documents {verb} missing from search. {KNOWLEDGE_INDEX_DOC}"
+        f"search: {cause}. Use the results it returns."
     )
 
 
@@ -173,8 +147,8 @@ class RAGIndex:
         self._user_meta: dict[str, Any] = {}
         self._store_warning: str | None = None
         self._values: dict[
-            str, tuple[Any, tuple, dict[str, set[str]], list]
-        ] = {}  # per store: FILTER_FIELDS' values and its records, as of its signal
+            str, tuple[Any, tuple, dict[str, set[str]]]
+        ] = {}  # per store: FILTER_FIELDS' values, as of its signal
 
     @property
     def is_loaded(self) -> bool:
@@ -316,10 +290,6 @@ class RAGIndex:
             self._close_stores()
             raise FileNotFoundError(NOT_INSTALLED) from e
         self._open_user_store()
-        if self.collection.count() == 0:  # a partial build or download
-            self._store_warning = " | ".join(
-                filter(None, (NO_SHIPPED, self._store_warning))
-            )
 
         # Cache available sources
         self._load_available_sources()
@@ -525,34 +495,6 @@ class RAGIndex:
         ]
 
     @staticmethod
-    def _filter_text(source, source_ids, technique, platform) -> str:
-        parts = []
-        if source and not source_ids:
-            parts.append(
-                f"a source whose name contains {source} or is part of it, ignoring case"
-            )
-        if source_ids:
-            parts.append(
-                f"the source{'s' if len(source_ids) > 1 else ''} {', '.join(source_ids)}"
-            )
-        if technique:
-            parts.append(f"the technique {technique}")
-        if platform:
-            parts.append(f"the platform {platform}")
-        return EMPTY_MATCH.format("; ".join(parts))
-
-    @staticmethod
-    def _readable(doc, meta) -> bool:
-        """A string document, metadata, and string source/title/mitre_techniques/platform where present."""
-        if not isinstance(doc, str) or meta is None:
-            return False
-        return all(
-            isinstance(meta[f], str)
-            for f in ("source", "title", "mitre_techniques", "platform")
-            if f in meta
-        )
-
-    @staticmethod
     def _values_of(metas) -> dict[str, set[str]]:
         """Each filter field's distinct string values (a value of another type matches no filter)."""
         return {
@@ -578,23 +520,12 @@ class RAGIndex:
         signal = self._store_signal(origin)
         entry = self._values.get(origin)
         if entry is None or entry[0] is not collection or entry[1] != signal:
-            got = collection.get(include=["documents", "metadatas"])
-            records = list(
-                zip(got["ids"], got["documents"], got["metadatas"], strict=True)
-            )
-            entry = (collection, signal, self._values_of(got["metadatas"]), records)
+            got = collection.get(include=["metadatas"])
+            entry = (collection, signal, self._values_of(got["metadatas"]))
             self._values[origin] = entry
         allowed = self._allowed(entry[2], **rules)
         if not all(allowed.values()):
             return None
-        self._matches += [
-            (record_id, doc)
-            for record_id, doc, m in entry[3]
-            if all(
-                isinstance((m or {}).get(f), str) and m[f] in v
-                for f, v in allowed.items()
-            )
-        ]
         clauses = [{f: {"$in": sorted(v)}} for f, v in allowed.items()]
         return clauses[0] if len(clauses) == 1 else {"$and": clauses}
 
@@ -727,36 +658,25 @@ class RAGIndex:
         # Embed query and search
         query_embedding = self.model.encode(augmented_query).tolist()
         notes: list[str] = []
-        n_where = None
         if rules is None:
             candidates = self._nearest(query_embedding, retrieve_k)
         else:
-            self._matches = []  # (id, document) of each matching record, both stores
-            self._fell_back, self._failed = False, []
+            self._fell_back = False
             candidates = self._nearest(query_embedding, retrieve_k, rules)
-            if (
-                not self._matches
-                and not self._fell_back
-                and not (source_filter and not matched_sources)
-            ):
+            # a source text naming no source has its own answer (matched_sources)
+            named = not (source_filter and not matched_sources)
+            if not candidates and not self._fell_back and named:
                 self._values = {}  # an empty match is rechecked against the stores as they are now
                 candidates = self._nearest(query_embedding, retrieve_k, rules)
             if self._fell_back:
                 notes.append(FALLBACK)
-                notes += self._failed
-            else:
-                n_where = len(self._distinct(self._matches))
-                if not n_where and not (source_filter and not matched_sources):
-                    notes.append(
-                        self._filter_text(source, source_ids, technique, platform)
-                    )
+            elif not candidates and named:
+                notes.append(EMPTY_MATCH)
         merged = self._user_collection is not None
 
         # Format and filter results
         formatted = []
         for doc, meta, distance, origin in candidates:
-            if rules and not self._readable(doc, meta):
-                continue
             meta = meta or {}
             score = 1 - distance
             raw_score = score
@@ -797,8 +717,6 @@ class RAGIndex:
         # Re-sort by score (descending) after all boosts and trim to top_k
         formatted.sort(key=lambda x: x["score"], reverse=True)
         formatted = formatted[:top_k]
-        if n_where and len(formatted) < min(top_k, n_where):
-            notes.append(BACKSTOP)
 
         # Update ranks after sorting
         for i, result in enumerate(formatted):
@@ -818,24 +736,14 @@ class RAGIndex:
             response["warning"] = " | ".join(warn)
         return response
 
-    @staticmethod
-    def _distinct(records: list) -> list:
-        """Each record once, by its leading (id, document). A record is a
-        duplicate only when its id **and** text match: an examiner file can
-        share a bundled file's stem, and so its ids."""
-        seen: set[tuple] = set()
-        kept = []
-        for record in records:
-            if record[:2] not in seen:
-                seen.add(record[:2])
-                kept.append(record)
-        return kept
-
     def _nearest(
         self, embedding: list[float], k: int, rules: dict | None = None
     ) -> list[tuple[str, dict, float, str]]:
-        """The k nearest distinct records over both stores, by raw distance.
-        With rules, a store is asked only for the records the filter matches.
+        """The k nearest records over both stores, by raw distance. With rules,
+        a store is asked only for the records the filter matches.
+
+        A record is a duplicate only when its id **and** text match: an
+        examiner file can share a bundled file's stem, and so its ids.
         """
         stores = [("shipped", self.collection)]
         if self._user_collection is not None:
@@ -865,17 +773,10 @@ class RAGIndex:
                     if n < 1:
                         continue
                     got = collection.query(**ask, n_results=n)
-                except ChromaError as e:
-                    logger.warning(
-                        f"Unrestricted retrieval failed too ({e}); leaving this store out"
-                    )
-                    folder = (
-                        self.index_dir / "chroma"
-                        if origin == "shipped"
-                        else user_dir(self.index_dir)
-                    )
-                    self._failed.append(STORE_MISSING[origin].format(e, folder))
-                    continue
+                except ChromaError as again:
+                    raise RuntimeError(
+                        _tell(f"The knowledge index can't be searched ({again}).")
+                    ) from again
             rows = list(
                 zip(
                     got["ids"][0],
@@ -889,7 +790,14 @@ class RAGIndex:
                 rows = self._kept(rows, rules)
             found += [(*r, origin) for r in rows]
         found.sort(key=lambda r: r[3])
-        return [r[1:] for r in self._distinct(found)][:k]
+        seen: set[tuple[str, str]] = set()
+        nearest = []
+        for record_id, doc, meta, distance, origin in found:
+            if (record_id, doc) in seen:
+                continue
+            seen.add((record_id, doc))
+            nearest.append((doc, meta, distance, origin))
+        return nearest[:k]
 
     def _log_query_metrics(
         self, original_query: str, augmented_query: str, results: list[dict[str, Any]]

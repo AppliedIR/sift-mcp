@@ -46,7 +46,6 @@ from .stores import (
     cleanup_shipped,
     guard_model,
     sync_examiner_store,
-    sync_failure_text,
     unread_lines,
 )
 from .utils import (
@@ -161,8 +160,8 @@ def refresh(
         )
     except Exception as e:
         result.status = "error"
-        result.errors.append(sync_failure_text(data_dir, e))
-        logger.error(f"  {result.errors[-1]}")
+        result.errors.append(f"Examiner store not updated: {e}")
+        logger.error(f"  Examiner store not updated: {e}")
         return result
     for label, rels in (
         ("NEW", sync.new),

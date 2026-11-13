@@ -226,8 +226,6 @@ def test_an_index_that_is_missing_or_can_t_be_opened_says_so(world, state):
 @pytest.mark.parametrize(
     "state, text",
     [
-        ("empty-shipped", kw.NO_SHIPPED),
-        ("empty-shipped-mismatch", f"{kw.NO_SHIPPED} | {kw.EMBEDDED_UNLIKE}"),
         ("uncommitted-a", kw.UNFINISHED),
         ("uncommitted-b", kw.UNFINISHED),
         ("mismatch-model", kw.EMBEDDED_UNLIKE),
@@ -279,14 +277,12 @@ def _same_process(world, state: str, fix: str, knowledge_empty: bool = False):
         ("mismatch-model", "refresh"),
         ("mismatch-space", "refresh"),
         ("mismatch-model", "download"),
-        ("empty-shipped-mismatch", "download"),
         ("uncommitted-a", "refresh"),
         ("uncommitted-b", "refresh"),
         ("unreadable-nocoll", "refresh"),
         ("legacy", "refresh"),
         ("no-index", "download"),
         ("no-collection", "download"),
-        ("empty-shipped", "download"),
     ],
 )
 def test_the_examiner_s_fix_clears_the_text_in_the_running_server(world, state, fix):
@@ -303,7 +299,6 @@ def test_the_examiner_s_fix_clears_the_text_in_the_running_server(world, state, 
         ("mismatch-model", "refresh"),
         ("mismatch-space", "refresh"),
         ("mismatch-model", "download"),
-        ("empty-shipped-mismatch", "download"),
     ],
 )
 def test_the_mismatch_fix_commits_with_no_document_in_the_folder(world, state, fix):
@@ -344,7 +339,7 @@ def test_after_the_guide_s_fix_and_a_restart_the_text_is_gone(world, state, fix)
 
 # --- a rebuild that stops part way ----------------------------------------------
 
-FAILURE_STARTS = ("Updating your documents", "Examiner store not", "Nothing was")
+FAILURE_STARTS = ("Examiner store not", "Your documents could not", "Nothing was")
 
 
 def _failure_lines(done: subprocess.CompletedProcess) -> list[str]:
@@ -394,11 +389,11 @@ def test_a_rebuild_that_fails_on_a_file_reads_as_incomplete(world, state, fix):
     bad = world.unreadable_file()
     done, after, again = _fault_sequence(world, data, fix)
     _stopped(done, "raise")
-    failed = kw.MAY_BE_INCOMPLETE.format(f"[Errno 13] Permission denied: '{bad}'")
+    error = f"[Errno 13] Permission denied: '{bad}'"
     if fix == "download":
-        assert _after_release(done) == [failed, kw.NOTHING_DOWNLOADED]
+        assert _after_release(done) == [ln.format(error) for ln in kw.NOT_DOWNLOADED]
     else:
-        assert _failure_lines(done) == [failed]
+        assert _failure_lines(done) == [kw.NOT_UPDATED.format(error)]
     _warned(after, kw.UNFINISHED)
     _warned(again, kw.UNFINISHED)
 
@@ -447,7 +442,7 @@ def test_a_committed_store_stopped_while_written_reads_as_incomplete(world, poin
     _stopped(done, how)
     if how == "raise":
         error = "[Errno 28] No space left on device"
-        assert _failure_lines(done) == [kw.MAY_BE_INCOMPLETE.format(error)]
+        assert _failure_lines(done) == [kw.NOT_UPDATED.format(error)]
     _warned(after, kw.UNFINISHED)
     _warned(again, kw.UNFINISHED)
     done = world.refresh(data)
@@ -461,7 +456,6 @@ def test_a_committed_store_stopped_while_written_reads_as_incomplete(world, poin
 def _committed_after(world, data: Path, done, after, again, error: str = ""):
     if error:
         assert _failure_lines(done)[0] == kw.NOT_UPDATED.format(error)
-        assert "incomplete" not in done.stdout
     assert (data / "user" / "metadata.json").exists()
     _healthy(after)
     _healthy(again)
@@ -475,11 +469,8 @@ def test_a_new_file_that_can_t_be_read_leaves_the_store_committed(world, fix):
     _stopped(done, "raise")
     error = f"[Errno 13] Permission denied: '{bad}'"
     if fix == "download":
-        assert _after_release(done) == [
-            kw.NOT_UPDATED.format(error),
-            kw.NOTHING_DOWNLOADED,
-        ]
-    _committed_after(world, data, done, after, again, error)
+        assert _after_release(done) == [ln.format(error) for ln in kw.NOT_DOWNLOADED]
+    _committed_after(world, data, done, after, again, error if fix == "refresh" else "")
 
 
 @pytest.mark.parametrize(

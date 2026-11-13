@@ -35,29 +35,19 @@ NOTE = "Lateral movement used PsExec from the jump host at 03:12."
 EDITED = "Lateral movement used WMI from the jump host at 03:53."
 REF = "Bundled reference: event 4624 logon types."
 GUIDE = (
-    'The "Knowledge index" section of the Valhuntir updating guide '
-    "(docs/updating.md) gives the examiner the steps."
+    'Tell the examiner once; the "Knowledge index" section of the Valhuntir '
+    "updating guide (docs/updating.md) gives the examiner the steps."
 )
 UNFINISHED = (
     "The examiner's knowledge-folder documents may be missing from knowledge "
     "search: the last update of their store didn't finish. Use the results it "
-    "returns, and tell the examiner once that their documents may be missing "
-    f"from search. {GUIDE}"
+    f"returns. {GUIDE}"
 )
 EMBEDDED_UNLIKE = (
     "The examiner's knowledge-folder documents are missing from knowledge search: "
     "their store was embedded with a different model or distance setting than the "
-    "shipped sources. Use the results it returns, and tell the examiner once that "
-    f"their documents are missing from search. {GUIDE}"
+    f"shipped sources. Use the results it returns. {GUIDE}"
 )
-MAY_BE_INCOMPLETE = (
-    "Updating your documents' store failed: {}. The store may be incomplete. "
-    "Until a rebuild finishes, knowledge search reports that your documents may "
-    "be missing, or that search is unavailable if no index is installed. Fix the "
-    'cause, then rebuild it; the "Knowledge index" section of the updating guide '
-    "(docs/updating.md) gives the steps."
-)
-NOTHING_DOWNLOADED = "Nothing was downloaded; fix the cause, then download again."
 
 
 def _vector(text: str) -> list[float]:
@@ -815,11 +805,8 @@ def test_a_download_whose_examiner_sync_fails_extracts_nothing(
 
     monkeypatch.setattr(rig.stores, "sync_examiner_store", fail)
     assert _download(rig, monkeypatch, _bundle(rig)) is False
-    out = capsys.readouterr().out.splitlines()
-    assert out[-2:] == [
-        MAY_BE_INCOMPLETE.format("the model can't load"),
-        NOTHING_DOWNLOADED,
-    ]
+    out = capsys.readouterr().out
+    assert "python -m rag_mcp.refresh --skip-online" in out
     after = _snapshot(rig)
     assert {k: v for k, v in after.items() if not k.startswith("user/")} == {
         k: v for k, v in before.items() if not k.startswith("user/")
@@ -846,10 +833,7 @@ def test_a_download_whose_model_can_t_load_keeps_every_record(
     st = pytest.importorskip("sentence_transformers")
     monkeypatch.setattr(st, "SentenceTransformer", _NoModel)
     assert _download(rig, monkeypatch, _bundle(rig)) is False
-    assert capsys.readouterr().out.splitlines()[-2:] == [
-        "Examiner store not updated: couldn't connect to load the files",
-        NOTHING_DOWNLOADED,
-    ]
+    assert "Nothing was downloaded or changed" in capsys.readouterr().out
     assert _user_unchanged(rig) == before
 
 

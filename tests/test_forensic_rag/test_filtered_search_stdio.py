@@ -16,7 +16,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from . import filtered_world as fw
-from .test_filtered_search import BACKSTOP, EMPTY_MATCH, FALLBACK
+from .test_filtered_search import EMPTY_MATCH, FALLBACK
 
 SHIPPED, Q, KER = fw.SHIPPED, fw.Q, fw.KER
 NO_SOURCES = (
@@ -87,18 +87,12 @@ def touch(data: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "args, shown",
+    "args",
     [
-        (
-            {"source_ids": ["sigma", "elastic"], "platform": "windows"},
-            "the sources sigma, elastic; the platform windows",
-        ),
-        ({"source_ids": ["nosuchsource"]}, "the source nosuchsource"),
-        ({"source": "nosuchsource", "source_ids": ["nosuch"]}, "the source nosuch"),
-        (
-            {"source": "sigma", "source_ids": ["nosuch"], "platform": "windows"},
-            "the source nosuch; the platform windows",
-        ),
+        {"source_ids": ["sigma", "elastic"], "platform": "windows"},
+        {"source_ids": ["nosuchsource"]},
+        {"source": "nosuchsource", "source_ids": ["nosuch"]},
+        {"source": "sigma", "source_ids": ["nosuch"], "platform": "windows"},
     ],
     ids=[
         "sources-and-platform",
@@ -107,12 +101,12 @@ def touch(data: Path) -> None:
         "source-left-out",
     ],
 )
-def test_a_call_matching_nothing_names_the_filters_it_was_given(data, args, shown):
+def test_a_call_matching_nothing_says_the_filters_matched_nothing(data, args):
     async def scenario():
         async with serving(data) as search:
             reply = await search(query=Q, **args)
             assert reply["results"] == []
-            assert reply["warning"] == EMPTY_MATCH.format(shown)
+            assert reply["warning"] == EMPTY_MATCH
 
     run(scenario)
 
@@ -158,7 +152,7 @@ def test_source_ids_match_a_source_exactly(data):
             for wrong in ("SIGMA", "Sigma"):
                 reply = await search(query=Q, source_ids=[wrong])
                 assert reply["results"] == []
-                assert reply["warning"] == EMPTY_MATCH.format(f"the source {wrong}")
+                assert reply["warning"] == EMPTY_MATCH
 
     run(scenario)
 
@@ -211,7 +205,7 @@ def test_a_value_whose_last_record_a_refresh_deletes_matches_nothing(data):
                 reply = await search(**args)
                 assert "error" not in reply, reply
                 assert reply["results"] == []
-                assert reply["warning"] == EMPTY_MATCH.format("the technique T9877")
+                assert reply["warning"] == EMPTY_MATCH
 
     run(scenario)
 
@@ -233,9 +227,8 @@ def test_a_record_added_mid_update_is_never_reported_absent(data, before):
                 assert "error" not in reply, reply
                 found = titles(reply) == ["probe stale"]
                 assert found or reply.get("warning") == FALLBACK, reply
-                assert BACKSTOP not in reply.get("warning", ""), reply
             reply = await search(query=Q, technique="T9999")
-            assert reply["warning"] == EMPTY_MATCH.format("the technique T9999")
+            assert reply["warning"] == EMPTY_MATCH
             touch(data)
             for args in (near, far):
                 reply = await search(**args)

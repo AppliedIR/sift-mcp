@@ -16,16 +16,12 @@ from rag_mcp import index, ingest, stores  # noqa: E402
 from . import knowledge_world as kw  # noqa: E402
 
 
-def test_the_location_sentence_names_the_guide_section():
-    assert index.KNOWLEDGE_INDEX_DOC == kw.GUIDE
+def test_a_fault_the_examiner_fixes_ends_with_the_hand_off_and_the_guide():
+    assert index._tell("A fact.") == f"A fact. {kw.GUIDE}"
 
 
 def test_an_index_that_is_missing_or_can_t_be_opened():
     assert index.NOT_INSTALLED == kw.NOT_INSTALLED
-
-
-def test_an_index_without_its_shipped_sources():
-    assert index.NO_SHIPPED == kw.NO_SHIPPED
 
 
 @pytest.mark.parametrize(
@@ -45,22 +41,6 @@ def test_the_examiner_s_documents_left_out_of_search(cause, may, text):
     assert index._left_out(cause, may=may) == text
 
 
-def _commit(data, committed: bool) -> None:
-    (data / "user").mkdir()
-    if committed:
-        (data / "user" / "metadata.json").write_text("{}")
-
-
-@pytest.mark.parametrize(
-    "committed, text",
-    [(True, kw.NOT_UPDATED), (False, kw.MAY_BE_INCOMPLETE)],
-)
-def test_a_failed_update_says_what_it_left(tmp_path, committed, text):
-    _commit(tmp_path, committed)
-    error = OSError(28, "No space left on device")
-    assert stores.sync_failure_text(tmp_path, error) == text.format(error)
-
-
 def _bundled_file(folder, bundled: bool):
     pack = folder / "pack"
     pack.mkdir(parents=True)
@@ -78,6 +58,34 @@ def test_a_bundled_file_that_can_t_be_read_stops_with_advice(tmp_path, bundled):
     reason = os.strerror(raised.value.errno)
     expected = kw.BUNDLED_STOPPED.format(reason) if bundled else reason
     assert (raised.value.strerror, raised.value.filename) == (expected, str(path))
+
+
+class _FailsOnRead:
+    """An opened file whose read fails, with an error that names no file."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, *args):
+        raise OSError(5, "Input/output error")
+
+
+@pytest.mark.parametrize("bundled", [True, False])
+def test_a_bundled_file_whose_read_fails_stops_naming_the_file(
+    tmp_path, monkeypatch, bundled
+):
+    path = _bundled_file(tmp_path, bundled)
+    path.write_text(kw.NOTE)
+    monkeypatch.setattr(ingest, "open", lambda *a, **k: _FailsOnRead(), raising=False)
+    with pytest.raises(OSError) as raised:
+        ingest.get_document_records(path)
+    reason = "Input/output error"
+    expected = kw.BUNDLED_STOPPED.format(reason) if bundled else reason
+    named = str(path) if bundled else None
+    assert (raised.value.strerror, raised.value.filename) == (expected, named)
 
 
 @pytest.mark.parametrize("bundled", [True, False])

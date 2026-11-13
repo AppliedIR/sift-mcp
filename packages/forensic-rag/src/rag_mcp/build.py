@@ -47,7 +47,6 @@ from .stores import (
     examiner_files,
     guard_model,
     sync_examiner_store,
-    sync_failure_text,
 )
 from .utils import (
     ALLOWED_MODELS,
@@ -469,7 +468,7 @@ def build(
     except Exception as e:
         result.status = "error"
         why = (
-            sync_failure_text(data_dir, e)
+            f"Examiner store not updated: {e}"
             if sync is None
             else cleanup_failed(sync, e)  # it committed: only the cleanup failed
         )

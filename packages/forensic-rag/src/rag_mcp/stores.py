@@ -342,19 +342,6 @@ def sync_examiner_store(
     return result
 
 
-def sync_failure_text(data_dir: Path, error: Exception) -> str:
-    """What a failed sync left behind, for the examiner."""
-    if is_committed(data_dir):
-        return f"Examiner store not updated: {error}"
-    return (
-        f"Updating your documents' store failed: {error}. The store may be "
-        "incomplete. Until a rebuild finishes, knowledge search reports that your "
-        "documents may be missing, or that search is unavailable if no index is "
-        'installed. Fix the cause, then rebuild it; the "Knowledge index" section '
-        "of the updating guide (docs/updating.md) gives the steps."
-    )
-
-
 # --- after the commit: the shipped store keeps only shipped records ----------
 
 

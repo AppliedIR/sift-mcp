@@ -37,8 +37,6 @@ STATES = (
     "no-index",
     "no-collection",
     "shipped-garbage",
-    "empty-shipped",
-    "empty-shipped-mismatch",
     "uncommitted-a",
     "uncommitted-b",
     "mismatch-model",
@@ -52,46 +50,36 @@ STATES = (
 
 # The texts each state's replies give, stated here rather than imported
 GUIDE = (
-    'The "Knowledge index" section of the Valhuntir updating guide '
-    "(docs/updating.md) gives the examiner the steps."
+    'Tell the examiner once; the "Knowledge index" section of the Valhuntir '
+    "updating guide (docs/updating.md) gives the examiner the steps."
 )
 NOT_INSTALLED = (
     "The forensic knowledge index is missing or can't be opened, so knowledge "
-    "search is unavailable. Tell the examiner; installing or restoring the index "
-    f"is the examiner's step, not yours. {GUIDE}"
-)
-NO_SHIPPED = (
-    "The shipped forensic sources are missing from the knowledge index, so results "
-    "come only from the examiner's own documents, if any. Use what is returned, and "
-    "tell the examiner once that knowledge search lacks its forensic sources. "
-    f"{GUIDE}"
+    f"search is unavailable. {GUIDE}"
 )
 UNFINISHED = (
     "The examiner's knowledge-folder documents may be missing from knowledge "
     "search: the last update of their store didn't finish. Use the results it "
-    "returns, and tell the examiner once that their documents may be missing "
-    f"from search. {GUIDE}"
+    f"returns. {GUIDE}"
 )
 EMBEDDED_UNLIKE = (
     "The examiner's knowledge-folder documents are missing from knowledge search: "
     "their store was embedded with a different model or distance setting than the "
-    "shipped sources. Use the results it returns, and tell the examiner once that "
-    f"their documents are missing from search. {GUIDE}"
+    f"shipped sources. Use the results it returns. {GUIDE}"
 )
 CANT_OPEN = (
     "The examiner's knowledge-folder documents are missing from knowledge search: "
-    "their store can't be opened. Use the results it returns, and tell the "
-    f"examiner once that their documents are missing from search. {GUIDE}"
+    f"their store can't be opened. Use the results it returns. {GUIDE}"
 )
-# What a failed refresh or download prints, {} the error
-MAY_BE_INCOMPLETE = (
-    "Updating your documents' store failed: {}. The store may be incomplete. "
-    "Until a rebuild finishes, knowledge search reports that your documents may "
-    "be missing, or that search is unavailable if no index is installed. Fix the "
-    'cause, then rebuild it; the "Knowledge index" section of the updating guide '
-    "(docs/updating.md) gives the steps."
-)
+# What a failed refresh prints, and the lines a failed download ends with,
+# {} the error
 NOT_UPDATED = "Examiner store not updated: {}"
+NOT_DOWNLOADED = (
+    "Your documents could not be put in their own store: {}",
+    "Nothing was downloaded or changed. Fix the cause, then run",
+    "  python -m rag_mcp.refresh --skip-online",
+    "and download again.",
+)
 # What an update prints when a bundled file can't be read, {} the OS error
 BUNDLED_STOPPED = (
     "Knowledge-base update stopped: a bundled file can't be read ({}). Until the "
@@ -100,7 +88,6 @@ BUNDLED_STOPPED = (
     "repair or reinstall the package if the file is damaged, then run the update "
     "again. File"
 )
-NOTHING_DOWNLOADED = "Nothing was downloaded; fix the cause, then download again."
 
 
 def vector(text: str) -> list[float]:
@@ -278,13 +265,6 @@ def _user_meta(data: Path, **changes) -> None:
     path.write_text(json.dumps(meta))
 
 
-def _empty_shipped(data: Path) -> None:
-    client = _client(data / "chroma")
-    col = client.get_collection("ir_knowledge")
-    col.delete(ids=col.get(include=[])["ids"])
-    client.close()
-
-
 def build_state(state: str, data: Path) -> None:
     _modules()
     if state == "no-index":
@@ -318,11 +298,6 @@ def build_state(state: str, data: Path) -> None:
         client.close()
     elif state == "unreadable-perm":
         (user / "chroma").chmod(0)
-    elif state == "empty-shipped":
-        _empty_shipped(data)
-    elif state == "empty-shipped-mismatch":
-        _empty_shipped(data)
-        _user_meta(data, model=OTHER_MODEL)
     elif state == "no-collection":
         client = _client(data / "chroma")
         client.delete_collection("ir_knowledge")

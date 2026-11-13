@@ -388,11 +388,10 @@ def download_index(dest_dir: str | Path, tag: str = "latest") -> bool:
     try:
         kept = _sync_examiner_store(dest)
     except Exception as e:
-        from ..stores import ModelMismatchError, sync_failure_text
-
-        # a refused model is refused before anything is written: say only that
-        print(e if isinstance(e, ModelMismatchError) else sync_failure_text(dest, e))
-        print("Nothing was downloaded; fix the cause, then download again.")
+        print(f"Your documents could not be put in their own store: {e}")
+        print("Nothing was downloaded or changed. Fix the cause, then run")
+        print("  python -m rag_mcp.refresh --skip-online")
+        print("and download again.")
         return False
 
     for attempt in range(1, MAX_ATTEMPTS + 1):

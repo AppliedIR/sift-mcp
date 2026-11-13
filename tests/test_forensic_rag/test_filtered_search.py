@@ -1,6 +1,6 @@
 """A filtered search ranks inside the records the filter matches, and its
-warning says so when it can't: no record matches, the filter couldn't be
-applied, or fewer records came back than match.
+warning says so when it can't: no record matches, or the filter couldn't be
+applied. A store that can't be searched at all is an error.
 
 Each test runs the real index and server on a small knowledge base built in
 scratch (filtered_world.py), with a spy on chromadb's collection calls that
@@ -30,48 +30,26 @@ from . import filtered_world as fw
 SHIPPED, USER, Q, KER = fw.SHIPPED, fw.USER, fw.Q, fw.KER
 
 EMPTY_MATCH = (
-    "No record in the knowledge base matches all of these filters together: {}. "
-    "Remove a filter or change its value to widen the search; "
-    "list_knowledge_sources lists the sources to filter on."
+    "No record in the knowledge base matches all of these filters together. Remove a "
+    "filter or change its value to widen the search; list_knowledge_sources lists the "
+    "sources to filter on."
+)
+GUIDE = (
+    'Tell the examiner once; the "Knowledge index" section of the Valhuntir '
+    "updating guide (docs/updating.md) gives the examiner the steps."
 )
 FALLBACK = (
     "These filtered results may be incomplete: the knowledge base could not apply the"
     " filters, which happens while an update is being written to it. Use what is "
     "returned and search again once the update finishes; get_knowledge_stats shows "
     "whether its record count is still changing. If this warning stays after that, "
-    "the update did not complete: tell the examiner once that filtered knowledge "
-    'search may be incomplete. The "Knowledge index" section of the Valhuntir '
-    "updating guide (docs/updating.md) gives the examiner the steps."
+    f"the update did not complete. {GUIDE}"
 )
-BACKSTOP = (
-    "Fewer records came back than match these filters, so these results are "
-    "incomplete: some matching records could not be read or returned. Use what is "
-    "returned and search again; get_knowledge_stats shows how many records it holds. "
-    "If the shortfall repeats, tell the examiner once that filtered knowledge search "
-    'is incomplete. The "Knowledge index" section of the Valhuntir updating guide '
-    "(docs/updating.md) gives the examiner the steps."
-)
-USER_MISSING = (
-    "The examiner's knowledge-folder documents could not be searched ({}), so their "
-    "matching records are missing from these results. Use what is returned and search "
-    "again. If this warning repeats, their store in {} may be damaged: tell the "
-    'examiner once that their documents are missing from search. The "Knowledge '
-    'index" section of the Valhuntir updating guide (docs/updating.md) gives the '
-    "examiner the steps."
-)
-SHIPPED_MISSING = (
-    "The shipped forensic sources could not be searched ({}), so their matching "
-    "records are missing from these results. Use what is returned and search again. "
-    "If this warning repeats, the index in {} may be damaged: tell the examiner once "
-    'that knowledge search lacks its forensic sources. The "Knowledge index" section '
-    "of the Valhuntir updating guide (docs/updating.md) gives the examiner the steps."
-)
+UNSEARCHABLE = "The knowledge index can't be searched ({}). " + GUIDE
 STORE_TEXT = (
     "The examiner's knowledge-folder documents are missing from knowledge search: "
     "their store was embedded with a different model or distance setting than the "
-    "shipped sources. Use the results it returns, and tell the examiner once that "
-    'their documents are missing from search. The "Knowledge index" section of the '
-    "Valhuntir updating guide (docs/updating.md) gives the examiner the steps."
+    f"shipped sources. Use the results it returns. {GUIDE}"
 )
 GARBAGED = (
     "Database error: error returned from database: (code: 26) file is not a database"
@@ -81,7 +59,6 @@ C3 = {"query": fw.C3_QUERY, "source": "sigma"}
 F1 = {"query": Q, "source": "sigma"}
 F4 = {"query": Q, "source": "hayabusa"}
 F6 = {"query": Q, "source_ids": ["sigma", "elastic"], "platform": "windows"}
-F6_TEXT = EMPTY_MATCH.format("the sources sigma, elastic; the platform windows")
 
 # What the search before this change returns for these calls in this knowledge base
 # (measured).
@@ -508,27 +485,18 @@ def test_results_equal_an_exact_search_over_the_matching_records(
 
 
 @pytest.mark.parametrize(
-    "args, shown",
+    "args",
     [
-        (
-            {"source": "Sigma", "technique": "t9999", "platform": "windows"},
-            "a source whose name contains Sigma or is part of it, ignoring case; the technique t9999; "
-            "the platform windows",
-        ),
-        ({"source": "", "technique": "T9999"}, "the technique T9999"),
-        (
-            {"source_ids": [], "source": "sigma", "technique": "T9999"},
-            "a source whose name contains sigma or is part of it, ignoring case; the technique T9999",
-        ),
+        {"source": "Sigma", "technique": "t9999", "platform": "windows"},
+        {"source": "", "technique": "T9999"},
+        {"source_ids": [], "source": "sigma", "technique": "T9999"},
     ],
     ids=["values-as-passed", "empty-source-left-out", "empty-source_ids-left-out"],
 )
-def test_no_matching_record_says_which_filters_together_matched_nothing(
-    kb, args, shown
-):
+def test_no_matching_record_says_the_filters_together_matched_nothing(kb, args):
     reply = call(kb(), query=Q, **args)
     assert reply["results"] == []
-    assert reply["warning"] == EMPTY_MATCH.format(shown)
+    assert reply["warning"] == EMPTY_MATCH
 
 
 # --- the examiner store ---------------------------------------------------------
@@ -744,61 +712,23 @@ def test_a_failed_shipped_query_falls_back_and_the_examiner_store_keeps_its_matc
     assert user and all(c.get("where") is not None for c in user), user
 
 
-def test_a_store_whose_fallback_fails_too_is_named_and_the_other_store_answers(kb, spy):
+FAILS_TWICE = {
+    "examiner-count": lambda c: c["store"] == USER and c["method"] == "count",
+    "shipped-query": lambda c: c["store"] == SHIPPED and c["method"] == "query",
+    "every-query": lambda c: c["method"] == "query",
+}
+
+
+@pytest.mark.parametrize("at", FAILS_TWICE)
+def test_a_store_whose_fallback_fails_too_is_an_error_naming_the_guide(kb, spy, at):
     world = kb("seed1")
-    args = {"query": KER, "technique": "T1003", "top_k": 8}
-    spy.fail(
-        lambda c: c["store"] == USER and c["method"] == "count", InternalError("x")
-    )
-    reply = call(world, **args)
-    assert "error" not in reply, reply
-    assert (
-        reply.get("warning")
-        == f"{FALLBACK} | {USER_MISSING.format('x', world.data / 'user')}"
-    ), reply
-    f = filters_of(args)
-    want = min(args["top_k"], len(matching(world, f, SHIPPED)))
-    assert want and len(reply["results"]) == want, (titles(reply), want)
-    assert_real(world, reply, f)
-    assert {r["origin"] for r in reply["results"]} == {"shipped"}, reply
-    shipped = spy.of(SHIPPED, "query")
-    assert shipped and all(c.get("where") is not None for c in shipped), shipped
-
-
-def test_a_shipped_index_whose_fallback_fails_too_is_named_and_yours_answers(kb, spy):
-    world = kb("seed1")
-    args = {"query": fw.NOTE, "source_ids": ["user_note", "sigma"], "top_k": 8}
-    spy.fail(
-        lambda c: c["store"] == SHIPPED and c["method"] == "query", InternalError("x")
-    )
-    reply = call(world, **args)
-    assert "error" not in reply, reply
-    assert (
-        reply.get("warning")
-        == f"{FALLBACK} | {SHIPPED_MISSING.format('x', world.data / 'chroma')}"
-    ), reply
-    f = filters_of(args)
-    want = min(args["top_k"], len(matching(world, f, USER)))
-    assert want and len(reply["results"]) == want, (titles(reply), want)
-    assert_real(world, reply, f)
-    assert {r["origin"] for r in reply["results"]} == {"user"}, reply
-
-
-def test_both_stores_whose_fallbacks_fail_are_each_named(kb, spy):
-    world = kb("seed1")
-    spy.fail(lambda c: c["method"] == "query", InternalError("x"))
+    spy.fail(FAILS_TWICE[at], InternalError("x"))
     reply = call(world, query=fw.NOTE, source_ids=["user_note", "sigma"], top_k=8)
-    assert "error" not in reply and reply["results"] == [], reply
-    assert reply.get("warning") == " | ".join(
-        [
-            FALLBACK,
-            SHIPPED_MISSING.format("x", world.data / "chroma"),
-            USER_MISSING.format("x", world.data / "user"),
-        ]
-    ), reply
+    assert reply["error"] == "internal_error", reply
+    assert reply["message"] == UNSEARCHABLE.format("x"), reply
 
 
-def test_a_store_named_as_failed_is_not_named_again_when_its_fallback_answers(kb, spy):
+def test_a_search_after_one_that_failed_answers_with_its_own_warning(kb, spy):
     world = kb("seed1")
     args = {"query": fw.NOTE, "source_ids": ["user_note", "sigma"], "top_k": 8}
     broken = [True]
@@ -806,9 +736,7 @@ def test_a_store_named_as_failed_is_not_named_again_when_its_fallback_answers(kb
         lambda c: broken[0] and c["store"] == USER and c["method"] == "count",
         InternalError("x"),
     )
-    assert USER_MISSING.format("x", world.data / "user") in call(world, **args).get(
-        "warning", ""
-    )
+    assert call(world, **args)["error"] == "internal_error"
     broken[0] = False
     spy.fail(restricted(USER), InternalError("y"))
     reply = call(world, **args)
@@ -920,30 +848,7 @@ def test_the_unrestricted_results_leave_out_a_record_with_no_document(kb, spy):
     assert titles(reply) == ["probe fb_doc"]
 
 
-# --- fewer records came back than match ----------------------------------------------
-
-
-def test_a_short_filtered_reply_says_the_results_are_incomplete(kb, spy):
-    world = kb()
-    spy.trim(restricted(SHIPPED), lambda got: got[:3])
-    reply = call(world, **F4)
-    assert reply["warning"] == BACKSTOP
-    assert len(reply["results"]) == 3
-
-
-def test_short_replies_from_both_stores_warn_once(kb, spy):
-    world = kb("seed1")
-    spy.trim(restricted(), lambda got: got[:1])
-    reply = call(world, query=KER, source_ids=["hayabusa", "user_note"])
-    assert reply["warning"] == BACKSTOP
-    assert len(reply["results"]) == 2
-
-
-def test_a_reply_one_short_that_still_fills_top_k_says_nothing(kb, spy):
-    world = kb()
-    spy.trim(restricted(SHIPPED), lambda got: got[:-1])
-    reply = call(world, **F4)
-    assert len(reply["results"]) == 5 and "warning" not in reply, reply
+# --- a record in both stores -----------------------------------------------------------
 
 
 COPIED = {
@@ -958,14 +863,6 @@ def test_a_record_in_both_stores_is_one_match(kb):
     reply = call(world, **COPIED)
     assert titles(reply)[0] == "Atomic ticket test a0"
     assert len(reply["results"]) == 8 and "warning" not in reply, reply
-
-
-def test_a_record_missing_beside_one_in_both_stores_still_says_so(kb, spy):
-    world = kb("copied")
-    spy.trim(restricted(SHIPPED), lambda got: got[:-1])
-    reply = call(world, **COPIED)
-    assert reply["warning"] == BACKSTOP
-    assert len(reply["results"]) == 7
 
 
 # --- how the stores are read -------------------------------------------------------
@@ -995,7 +892,7 @@ def test_each_store_is_read_whole_once_and_only_for_filtered_searches(
 
 
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
-def test_a_garbaged_examiner_store_is_named_and_the_shipped_matches_return(kb, warm):
+def test_a_garbaged_examiner_store_is_an_error_naming_the_guide(kb, warm):
     world = kb("seed1")
     call(world, query=Q)
     if warm:
@@ -1004,15 +901,8 @@ def test_a_garbaged_examiner_store_is_named_and_the_shipped_matches_return(kb, w
         b"not a database" * 100
     )
     reply = call(world, **F1)
-    assert "error" not in reply, reply
-    assert (
-        reply.get("warning")
-        == f"{FALLBACK} | {USER_MISSING.format(GARBAGED, world.data / 'user')}"
-    )
-    f = filters_of(F1)
-    want = min(5, len(matching(world, f, SHIPPED)))
-    assert want and len(reply["results"]) == want, (titles(reply), want)
-    assert_real(world, reply, f)
+    assert reply["error"] == "internal_error", reply
+    assert reply["message"] == UNSEARCHABLE.format(GARBAGED), reply
 
 
 def test_a_store_with_no_matching_record_is_not_queried_but_still_counted(kb, spy):
@@ -1099,7 +989,7 @@ def test_each_store_query_selects_exactly_the_matching_records_in_two_stores(
 def test_nothing_matching_with_a_left_out_examiner_store_gives_both_warnings(kb):
     world = kb("seed1", fw.OTHER_MODEL)
     reply = call(world, **F6)
-    assert reply["warning"] == f"{F6_TEXT} | {STORE_TEXT}"
+    assert reply["warning"] == f"{EMPTY_MATCH} | {STORE_TEXT}"
 
 
 def test_a_failed_query_with_a_left_out_examiner_store_gives_both_warnings(kb, spy):
@@ -1135,7 +1025,7 @@ def test_matching_records_that_cant_be_read_leave_an_empty_list_that_says_so(kb,
     reply = call(kb("typed"), query=query, source="user_typed")
     assert "error" not in reply, reply
     assert reply["results"] == []
-    assert reply["warning"] == BACKSTOP
+    assert reply["warning"] == EMPTY_MATCH
 
 
 @pytest.mark.parametrize(
@@ -1155,9 +1045,7 @@ def test_the_unrestricted_results_leave_out_typed_records(kb, spy, args):
 def test_a_typed_value_never_matches_its_text_form(kb):
     reply = call(kb("typed"), query=fw.ON_T, source="user_typed", technique="1003")
     assert reply["results"] == []
-    assert reply["warning"] == EMPTY_MATCH.format(
-        "a source whose name contains user_typed or is part of it, ignoring case; the technique 1003"
-    )
+    assert reply["warning"] == EMPTY_MATCH
 
 
 def test_chroma_compares_filter_values_by_type(templates, tmp_path):
@@ -1191,11 +1079,7 @@ def test_a_typed_value_matches_nothing_and_no_store_is_queried(kb, spy, f, faili
     reply = call(world, query=fw.ON_T, technique="1003", **f)
     assert "error" not in reply, reply
     assert reply["results"] == []
-    shown = {
-        "source": "a source whose name contains user_typed or is part of it, ignoring case",
-        "source_ids": "the source user_typed",
-    }[next(iter(f))]
-    assert reply["warning"] == EMPTY_MATCH.format(f"{shown}; the technique 1003")
+    assert reply["warning"] == EMPTY_MATCH
     assert [c for c in spy.calls if restricted(USER)(c)] == []
 
 
@@ -1206,7 +1090,7 @@ def test_a_missing_field_never_matches_the_text_none(kb, spy, failing):
         spy.fail(restricted(), InternalError("injected"))
     reply = call(world, query=fw.NOTE, technique="None")
     assert reply["results"] == []
-    assert reply["warning"] == EMPTY_MATCH.format("the technique None")
+    assert reply["warning"] == EMPTY_MATCH
     assert [c for c in spy.calls if restricted()(c)] == []
 
 
@@ -1228,4 +1112,4 @@ def test_a_matching_record_with_no_document_leaves_a_list_that_says_so(kb, query
     reply = call(kb("nodoc"), query=query, technique="T9876")
     assert "error" not in reply, reply
     assert reply["results"] == []
-    assert reply["warning"] == BACKSTOP
+    assert reply["warning"] == EMPTY_MATCH
