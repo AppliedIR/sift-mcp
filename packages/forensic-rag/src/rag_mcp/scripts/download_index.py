@@ -371,7 +371,12 @@ def download_index(dest_dir: str | Path, tag: str = "latest") -> bool:
         print(f"Failed to fetch release: {e}")
         return False
     if release is None:
-        print(f"No usable {TAG_PREFIX}* release. Nothing was downloaded or changed.")
+        # Not the broken-store text: the updating guide tells the examiner to
+        # rebuild their store on that one.
+        print(
+            "No usable rag-index release was found for this version: "
+            "nothing was downloaded."
+        )
         return False
 
     tag_name = release.get("tag_name", tag)
