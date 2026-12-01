@@ -826,6 +826,46 @@ def test_a_failed_examiner_count_with_nothing_matching_says_only_that_it_failed(
     assert reply["results"] == []
 
 
+def test_an_unfiltered_search_whose_store_query_fails_is_an_error(kb, spy):
+    world = kb()
+    spy.fail(lambda c: c["method"] == "query", InternalError("injected"), 1)
+    reply = call(world, query=Q)
+    assert reply["error"] == "internal_error", reply
+    assert reply["message"] == "injected", reply
+    assert "results" not in reply and "warning" not in reply, reply
+    assert len(spy.of(method="query")) == 1, spy.calls
+
+
+def test_a_failed_filtered_query_whose_examiner_store_is_now_empty_gives_the_shipped_matches(
+    kb, spy, monkeypatch
+):
+    world = kb("seed1")
+    args = {"query": fw.NOTE, "source_ids": ["user_note", "sigma"], "top_k": 8}
+    failed = []
+
+    def examiner_query(c):
+        if restricted(USER)(c):
+            failed.append(c)
+            return True
+        return False
+
+    spy.fail(examiner_query, InternalError("injected"))
+    counted = Collection.count
+    monkeypatch.setattr(
+        Collection,
+        "count",
+        lambda col: 0 if failed and col.name == USER else counted(col),
+    )
+    reply = call(world, **args)
+    assert "error" not in reply and reply.get("warning") == FALLBACK, reply
+    f = filters_of(args)
+    want = min(8, len(matching(world, f, SHIPPED)))
+    assert len(reply["results"]) == want > 0, (titles(reply), want)
+    assert_real(world, reply, f)
+    assert {r["origin"] for r in reply["results"]} == {"shipped"}, reply
+    assert len(spy.of(USER, "query")) == 1, spy.of(USER)
+
+
 def test_the_unrestricted_results_leave_out_a_record_with_no_document(kb, spy):
     world = kb()
     world.write(
