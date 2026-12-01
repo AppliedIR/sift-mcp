@@ -305,7 +305,13 @@ def test_d8_a_release_without_this_versions_assets_is_refused_before_any_downloa
     before = _prior(dest)
     assert rag.mod.download_index(dest, BARE_TAG) is False
     out = capsys.readouterr().out
-    assert "No usable rag-index-* release. Nothing was downloaded or changed." in out
+    assert (
+        "No usable rag-index release was found for this version: nothing was downloaded."
+        in out
+    )
+    # That text is the broken examiner store's; the updating guide sends the
+    # examiner to rebuild the store on it.
+    assert "Nothing was downloaded or changed" not in out
     assert rag.seen.downloaded == []
     assert rag.seen.synced == []
     assert _tree(dest) == before
