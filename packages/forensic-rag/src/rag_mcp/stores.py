@@ -129,13 +129,21 @@ class SyncResult:
 
 
 def _untyped(meta) -> bool:
-    """A platform is present and isn't text: no platform filter can match it."""
-    return bool(meta) and "platform" in meta and not isinstance(meta["platform"], str)
+    """A platform is present and isn't a platform name: it isn't text, or it
+    is an object made text ("{}", as an earlier release stored an object).
+    No platform filter can match it. No platform name is in braces."""
+    if not meta or "platform" not in meta:
+        return False
+    value = meta["platform"]
+    if not isinstance(value, str):
+        return True
+    return value.startswith("{") and value.endswith("}")
 
 
 def _examiner_metadata(rel: str, records: list[dict], untagged: list[str]) -> list:
-    """The records' metadata as stored. A platform that isn't text is taken
-    off, so every platform filter keeps the record, and the file is named.
+    """The records' metadata as stored. A platform that isn't text, or is an
+    object made text, is taken off, so every platform filter keeps the record,
+    and the file is named.
     It is checked as read, before a list or an object would be made text."""
     metas, bad = [], []
     for n, r in enumerate(records, 1):
@@ -259,7 +267,7 @@ def sync_examiner_store(
         known = state["files"]
         held = collection.get(include=["metadatas"])
         have = set(held["ids"])
-        # records stored before a platform that isn't text was taken off
+        # records stored before a platform that isn't a platform name was taken off
         untyped = {
             i
             for i, m in zip(held["ids"], held["metadatas"], strict=True)
