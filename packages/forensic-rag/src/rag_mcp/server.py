@@ -168,7 +168,9 @@ class RAGServer:
                                 "description": (
                                     "Filter by platform: leaves out records tagged for "
                                     "another platform. Records with no platform tag "
-                                    "(most rules and references) are not excluded."
+                                    "(most rules and references) are not excluded. "
+                                    "Each result's platform field shows its platform "
+                                    'tag, "" when none.'
                                 ),
                                 "enum": ["windows", "linux", "macos"],
                             },

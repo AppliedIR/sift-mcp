@@ -627,7 +627,8 @@ class RAGIndex:
             technique: Optional MITRE technique filter
             platform: Optional platform filter (windows, linux, macos): records
                 tagged for another platform are left out; records with no
-                platform tag are not excluded
+                platform tag are not excluded. Each result's platform field
+                shows its platform tag, "" when none
 
         Note:
             If both source and source_ids are provided, source_ids takes precedence
