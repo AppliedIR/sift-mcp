@@ -384,18 +384,41 @@ def _fault_sequence(world, data: Path, fix: str, fault: str = ""):
         ("mismatch-model", "download"),
     ],
 )
-def test_a_rebuild_that_fails_on_a_file_reads_as_incomplete(world, state, fix):
+def test_a_rebuild_that_fails_part_way_reads_as_incomplete(world, state, fix):
     data = world.build(state)
-    bad = world.unreadable_file()
-    done, after, again = _fault_sequence(world, data, fix)
+    done, after, again = _fault_sequence(world, data, fix, "add:raise")
     _stopped(done, "raise")
-    error = f"[Errno 13] Permission denied: '{bad}'"
+    error = "[Errno 28] No space left on device"
     if fix == "download":
         assert _after_release(done) == [ln.format(error) for ln in kw.NOT_DOWNLOADED]
     else:
         assert _failure_lines(done) == [kw.NOT_UPDATED.format(error)]
     _warned(after, kw.UNFINISHED)
     _warned(again, kw.UNFINISHED)
+
+
+def _named(done: subprocess.CompletedProcess, rel: str, error: str) -> None:
+    """The writer finished and named the file it couldn't read, with why."""
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = [ln.strip() for ln in done.stdout.splitlines()]
+    assert kw.NOT_INDEXED.format(rel, error) in lines, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    "state, fix",
+    [
+        ("unreadable-nocoll", "refresh"),
+        ("mismatch-model", "refresh"),
+        ("mismatch-model", "download"),
+    ],
+)
+def test_a_rebuild_names_a_file_it_can_t_read_and_indexes_the_rest(world, state, fix):
+    data = world.build(state)
+    bad = world.unreadable_file()
+    done, after, again = _fault_sequence(world, data, fix)
+    _named(done, bad.name, f"[Errno 13] Permission denied: '{bad}'")
+    _healthy(after)
+    _healthy(again)
 
 
 @pytest.mark.parametrize("state", ["unreadable-nocoll", "mismatch-model"])
@@ -466,11 +489,8 @@ def test_a_new_file_that_can_t_be_read_leaves_the_store_committed(world, fix):
     data = world.build("two-store")
     bad = world.unreadable_file()
     done, after, again = _fault_sequence(world, data, fix)
-    _stopped(done, "raise")
-    error = f"[Errno 13] Permission denied: '{bad}'"
-    if fix == "download":
-        assert _after_release(done) == [ln.format(error) for ln in kw.NOT_DOWNLOADED]
-    _committed_after(world, data, done, after, again, error if fix == "refresh" else "")
+    _named(done, bad.name, f"[Errno 13] Permission denied: '{bad}'")
+    _committed_after(world, data, done, after, again)
 
 
 @pytest.mark.parametrize(
@@ -490,7 +510,12 @@ def test_a_read_or_encode_that_fails_leaves_the_store_committed(
     getattr(world, change)()
     fault = point if how == "kill" else f"{point}:raise"
     done, after, again = _fault_sequence(world, data, "refresh", fault)
-    _stopped(done, how)
+    if how == "raise" and point in ("hash", "read"):  # named, as a failed read is
+        note = "recent-note.md" if change == "new_note" else "probe-note.md"
+        _named(done, f"notes/{note}", error)
+        error = ""
+    else:
+        _stopped(done, how)
     _committed_after(world, data, done, after, again, error if how == "raise" else "")
 
 

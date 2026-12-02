@@ -80,6 +80,13 @@ NOT_DOWNLOADED = (
     "  python -m rag_mcp.refresh --skip-online",
     "and download again.",
 )
+# The line a refresh or download names an examiner file it can't read with,
+# {} the file's path in the knowledge folder and why
+NOT_INDEXED = (
+    "{}: not indexed: {}. Its earlier records are kept, unless the knowledge "
+    "folder has moved since they were written; it is added again once it can be "
+    "read."
+)
 # What an update prints when a bundled file can't be read, {} the OS error
 BUNDLED_STOPPED = (
     "Knowledge-base update stopped: a bundled file can't be read ({}). Until the "
@@ -359,7 +366,7 @@ if __name__ == "__main__":
         bundle(Path(sys.argv[2]))
     elif command == "refresh":
         result = _modules().refresh(skip_online=True, data_dir=Path(sys.argv[2]))
-        print("\n".join(result.errors))
+        print("\n".join([*result.errors, *result.warnings]))
         sys.exit(0 if result.status in ("success", "no_changes") else 1)
     elif command == "download":
         sys.exit(download(Path(sys.argv[2]), Path(sys.argv[3])))
