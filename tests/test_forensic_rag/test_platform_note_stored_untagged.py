@@ -5,7 +5,8 @@ isn't text (true, 3) can't be compared with a platform filter, so the refresh
 stores that note with no platform, where every platform filter keeps it, and
 names the note and the reason in its result. A text platform is stored as
 given. A note the store already holds with such a platform is stored again,
-with no platform, at the next refresh.
+with no platform, at the next refresh; other unchanged notes aren't read
+again.
 
 Real chromadb with the stand-in embedding model from filtered_world.py; the
 package data dir is redirected to scratch.
@@ -178,3 +179,32 @@ def test_a_note_stored_before_with_such_a_platform_is_stored_again(world):
     assert result.status in ("success", "no_changes"), result.errors
     assert "platform" not in _stored(world)[TYPED][1]
     assert _named(result, "typed.json"), result.warnings
+
+
+def test_an_unchanged_note_with_a_text_platform_isnt_read_again(world, monkeypatch):
+    """Control: an unchanged note is still skipped by its hash. A second
+    refresh reads no note; with the stored typed note set back to platform
+    true, the windows note and the plain note are still not read."""
+    _refresh(world)
+    reads = []
+    real = stores.get_document_records
+
+    def counted(path, *args, **kwargs):
+        reads.append(path.name)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(stores, "get_document_records", counted)
+    result = _refresh(world)
+    assert result.status in ("success", "no_changes"), result.errors
+    assert reads == [], reads
+    rid, meta = _stored(world)[TYPED]
+    client = _user_store(world)
+    try:
+        client.get_collection(fw.USER).update(
+            ids=[rid], metadatas=[{**meta, "platform": True}]
+        )
+    finally:
+        client.close()
+    _refresh(world)
+    assert "windows.json" not in reads and "plain.md" not in reads, reads
+    assert _stored(world)[WINDOWS][1]["platform"] == "windows"
