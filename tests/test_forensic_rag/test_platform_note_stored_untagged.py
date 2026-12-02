@@ -159,9 +159,7 @@ ODD = f"Examiner note: {Q} on BUILD07 at 05:20."
     [[], {}, ["linux"], 3, None],
     ids=["empty-list", "empty-object", "list", "number", "null"],
 )
-def test_a_note_whose_platform_is_any_other_json_value_is_stored_untagged(
-    world, value
-):
+def test_a_note_whose_platform_is_any_other_json_value_is_stored_untagged(world, value):
     """A list or an object isn't turned into text first ([] would be stored as
     "", ["linux"] as "linux"): every platform that isn't text in the note's
     file is taken off and named. The number and null rows are controls."""
