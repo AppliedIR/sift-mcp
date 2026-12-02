@@ -204,6 +204,64 @@ def test_a_note_stored_before_with_such_a_platform_is_stored_again(world):
     assert _named(result, "typed.json"), result.warnings
 
 
+def _set_stored_platform(world, text, platform):
+    rid, meta = _stored(world)[text]
+    client = _user_store(world)
+    try:
+        client.get_collection(fw.USER).update(
+            ids=[rid], metadatas=[{**meta, "platform": platform}]
+        )
+    finally:
+        client.close()
+    assert _stored(world)[text][1]["platform"] == platform
+
+
+@pytest.mark.parametrize("value", [{}, {"a": 1}], ids=["empty-object", "object"])
+def test_a_note_stored_before_with_an_object_made_text_is_stored_again(world, value):
+    """An earlier release stored an object platform made text: {} as "{}". The
+    note's file is unchanged. The next refresh stores it with no platform and
+    names it, and every platform filter keeps it."""
+    raw = {"text": ODD, "metadata": {"title": "odd note", "platform": value}}
+    (world.know / "notes" / "odd.json").write_text(json.dumps(raw))
+    _refresh(world)
+    _set_stored_platform(world, ODD, str(value))
+    result = _refresh(world)
+    assert result.status in ("success", "no_changes"), result.errors
+    assert "platform" not in _stored(world)[ODD][1], _stored(world)[ODD]
+    assert _named(result, "odd.json"), result.warnings
+    for platform in ("windows", "linux", "freebsd"):
+        reply = _search(world, ODD, top_k=10, platform=platform)
+        found = [r for r in reply["results"] if r["text"] == ODD]
+        assert len(found) == 1 and found[0]["platform"] == "", (platform, reply)
+
+
+def test_a_note_stored_before_with_a_text_platform_is_left_as_it_is(world):
+    """Control: a stored "linux" is a platform name; the note isn't read again
+    and keeps it."""
+    raw = {"text": ODD, "metadata": {"title": "odd note", "platform": "linux"}}
+    (world.know / "notes" / "odd.json").write_text(json.dumps(raw))
+    _refresh(world)
+    _set_stored_platform(world, ODD, "linux")
+    result = _refresh(world)
+    assert result.status in ("success", "no_changes"), result.errors
+    assert _stored(world)[ODD][1]["platform"] == "linux"
+    assert not _named(result, "odd.json"), result.warnings
+
+
+def test_a_note_whose_platform_is_an_object_written_as_text_is_stored_untagged(
+    world,
+):
+    """A note's file that holds the text "{}" as its platform is stored with no
+    platform and named, so the refresh after it doesn't store it again."""
+    raw = {"text": ODD, "metadata": {"title": "odd note", "platform": "{}"}}
+    (world.know / "notes" / "odd.json").write_text(json.dumps(raw))
+    result = _refresh(world)
+    assert "platform" not in _stored(world)[ODD][1], _stored(world)[ODD]
+    assert _named(result, "odd.json"), result.warnings
+    again = _refresh(world)
+    assert again.status == "no_changes", (again.status, again.warnings)
+
+
 def test_an_unchanged_note_with_a_text_platform_isnt_read_again(world, monkeypatch):
     """Control: an unchanged note is still skipped by its hash. A second
     refresh reads no note; with the stored typed note set back to platform
