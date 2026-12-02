@@ -537,7 +537,7 @@ def _sync_examiner_store(dest: Path) -> int:
     ):
         for rel in rels:
             print(f"  {label}: {rel}")
-    for line in unread_lines(sync):  # as the refresh result names them
+    for line in [*unread_lines(sync), *sync.untagged]:  # as the refresh names them
         print(f"  {line}")
     return sync.record_count
 
