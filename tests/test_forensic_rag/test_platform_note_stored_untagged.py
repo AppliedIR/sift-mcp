@@ -151,6 +151,29 @@ def test_a_platform_filtered_search_comes_back_full(world):
     assert not any(r["platform"] == "linux" for r in reply["results"]), reply
 
 
+ODD = f"Examiner note: {Q} on BUILD07 at 05:20."
+
+
+@pytest.mark.parametrize(
+    "value",
+    [[], {}, ["linux"], 3, None],
+    ids=["empty-list", "empty-object", "list", "number", "null"],
+)
+def test_a_note_whose_platform_is_any_other_json_value_is_stored_untagged(
+    world, value
+):
+    """A list or an object isn't turned into text first ([] would be stored as
+    "", ["linux"] as "linux"): every platform that isn't text in the note's
+    file is taken off and named. The number and null rows are controls."""
+    raw = {"text": ODD, "metadata": {"title": "odd note", "platform": value}}
+    (world.know / "notes" / "odd.json").write_text(json.dumps(raw))
+    result = _refresh(world)
+    assert result.status == "success", result.errors
+    assert "platform" not in _stored(world)[ODD][1], _stored(world)[ODD]
+    named = _named(result, "odd.json")
+    assert len(named) == 1 and repr(value) in named[0], result.warnings
+
+
 def test_a_text_platform_is_stored_as_given(world):
     """Control: the windows note keeps its platform, and the filter still
     tells it apart."""
