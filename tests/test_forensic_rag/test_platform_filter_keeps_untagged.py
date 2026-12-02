@@ -152,3 +152,11 @@ def test_the_platform_parameter_says_untagged_records_arent_excluded(
     assert "no platform tag" in text and "not excluded" in text, text
     doc = " ".join((RAGIndex.search.__doc__ or "").split())
     assert "no platform tag" in doc and "not excluded" in doc, doc
+
+
+def test_the_platform_parameter_says_each_result_shows_its_tag(tmp_path, monkeypatch):
+    tool = _tools(tmp_path, monkeypatch)["search_knowledge"]
+    text = " ".join(tool.inputSchema["properties"]["platform"]["description"].split())
+    assert "shows its platform tag" in text and '"" when none' in text, text
+    doc = " ".join((RAGIndex.search.__doc__ or "").split())
+    assert "shows its platform tag" in doc and '"" when none' in doc, doc
