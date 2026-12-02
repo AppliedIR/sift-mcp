@@ -165,7 +165,11 @@ class RAGServer:
                             },
                             "platform": {
                                 "type": "string",
-                                "description": "Filter by platform",
+                                "description": (
+                                    "Filter by platform: leaves out records tagged for "
+                                    "another platform. Records with no platform tag "
+                                    "(most rules and references) are not excluded."
+                                ),
                                 "enum": ["windows", "linux", "macos"],
                             },
                         },

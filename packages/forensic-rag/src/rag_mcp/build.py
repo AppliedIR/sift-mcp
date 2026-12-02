@@ -464,6 +464,9 @@ def build(
             space=(collection.metadata or {}).get("hnsw:space", DEFAULT_SPACE),
         )
         logger.info(f"  Examiner store: {sync.record_count} records")
+        for line in sync.untagged:
+            logger.warning(f"  {line}")
+        result.warnings.extend(sync.untagged)
         cleanup_shipped(data_dir, knowledge_dir, collection, logger.info, sync)
     except Exception as e:
         result.status = "error"

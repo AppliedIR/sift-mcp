@@ -319,7 +319,11 @@ def matcher(f: dict, available: set[str]):
             return False
         if tech and tech.upper() not in (text("mitre_techniques") or "\0").upper():
             return False
-        if plat and plat.lower() not in (text("platform") or "\0").lower():
+        if (
+            plat
+            and "platform" in meta  # a record with no platform tag is kept
+            and plat.lower() not in (text("platform") or "\0").lower()
+        ):
             return False
         return True
 

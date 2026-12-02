@@ -503,19 +503,28 @@ class RAGIndex:
         }
 
     @staticmethod
-    def _allowed(values, sources, technique, platform) -> dict[str, set[str]]:
-        """The one place a filter is decided: per filtered field, the given values it matches."""
+    def _allowed(values, sources, technique, platform) -> dict[str, tuple[str, set]]:
+        """The one place a filter is decided: per filtered field, "$in" and the
+        given values it keeps, or "$nin" and the given values it leaves out.
+        A platform filter leaves out only the other platforms, so a record with
+        no platform tag is kept."""
         tests = {}
         if sources is not None:
-            tests["source"] = sources.__contains__
+            tests["source"] = ("$in", sources.__contains__)
         if technique:
-            tests["mitre_techniques"] = lambda v: technique.upper() in v.upper()
+            t = technique.upper()
+            tests["mitre_techniques"] = ("$in", lambda v: t in v.upper())
         if platform:
-            tests["platform"] = lambda v: platform.lower() in v.lower()
-        return {f: {v for v in values[f] if test(v)} for f, test in tests.items()}
+            p = platform.lower()
+            tests["platform"] = ("$nin", lambda v: p not in v.lower())
+        return {
+            f: (op, {v for v in values[f] if test(v)})
+            for f, (op, test) in tests.items()
+        }
 
     def _where(self, origin, collection, rules):
-        """The filter as one store's stored values; None when a filtered field has none there (no query)."""
+        """The filter as one store's stored values: None when an "$in" field has
+        none there (no query), {} when nothing is left out (no where)."""
         # The signal is read first, so a write made during the read re-reads
         signal = self._store_signal(origin)
         entry = self._values.get(origin)
@@ -524,10 +533,12 @@ class RAGIndex:
             entry = (collection, signal, self._values_of(got["metadatas"]))
             self._values[origin] = entry
         allowed = self._allowed(entry[2], **rules)
-        if not all(allowed.values()):
+        if not all(v for op, v in allowed.values() if op == "$in"):
             return None
-        clauses = [{f: {"$in": sorted(v)}} for f, v in allowed.items()]
-        return clauses[0] if len(clauses) == 1 else {"$and": clauses}
+        clauses = [{f: {op: sorted(v)}} for f, (op, v) in allowed.items() if v]
+        if len(clauses) < 2:
+            return clauses[0] if clauses else {}
+        return {"$and": clauses}
 
     @staticmethod
     def _readable(doc, meta) -> bool:
@@ -544,13 +555,18 @@ class RAGIndex:
         """A store's unrestricted pool, (id, doc, meta, distance) each: the
         records whose values the filter matches."""
         allowed = self._allowed(self._values_of([c[2] for c in candidates]), **rules)
+
+        def keeps(meta, f, op, v) -> bool:
+            if op == "$nin" and f not in meta:
+                return True  # no tag: nothing to leave out
+            if not isinstance(meta.get(f), str):
+                return False
+            return (meta[f] in v) == (op == "$in")
+
         return [
             c
             for c in candidates
-            if all(
-                isinstance((c[2] or {}).get(f), str) and c[2][f] in v
-                for f, v in allowed.items()
-            )
+            if all(keeps(c[2] or {}, f, op, v) for f, (op, v) in allowed.items())
         ]
 
     @staticmethod
@@ -609,7 +625,9 @@ class RAGIndex:
             source: Optional source filter (partial/substring match, for backward compatibility)
             source_ids: Optional list of exact source IDs to filter (deterministic matching)
             technique: Optional MITRE technique filter
-            platform: Optional platform filter (windows, linux, macos)
+            platform: Optional platform filter (windows, linux, macos): records
+                tagged for another platform are left out; records with no
+                platform tag are not excluded
 
         Note:
             If both source and source_ids are provided, source_ids takes precedence
@@ -770,7 +788,7 @@ class RAGIndex:
                 if n < 1 or (rules and where is None):
                     continue
                 got = collection.query(
-                    **ask, n_results=n, **({"where": where} if rules else {})
+                    **ask, n_results=n, **({"where": where} if where else {})
                 )
             except ChromaError as e:
                 if not rules:

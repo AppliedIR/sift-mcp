@@ -170,7 +170,7 @@ def refresh(
     ):
         for rel in rels:
             logger.info(f"  {label}: {rel}")
-    for line in unread_lines(sync):
+    for line in [*unread_lines(sync), *sync.untagged]:
         result.warnings.append(line)
         logger.warning(f"  {line}")
     if not (sync.new or sync.modified or sync.deleted):

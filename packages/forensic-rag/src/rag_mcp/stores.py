@@ -125,6 +125,30 @@ class SyncResult:
     # couldn't be listed. Neither is read as empty: their records are kept.
     unreadable: list[tuple[str, str]] = field(default_factory=list)
     unlistable: list[tuple[str, str]] = field(default_factory=list)
+    untagged: list[str] = field(default_factory=list)  # a file's platform not text
+
+
+def _untyped(meta) -> bool:
+    """A platform is present and isn't text: no platform filter can match it."""
+    return bool(meta) and "platform" in meta and not isinstance(meta["platform"], str)
+
+
+def _examiner_metadata(rel: str, records: list[dict], untagged: list[str]) -> list:
+    """The records' metadata as stored. A platform that isn't text is taken
+    off, so every platform filter keeps the record, and the file is named."""
+    metas, bad = [], []
+    for n, r in enumerate(records, 1):
+        meta = sanitize_metadata(r.get("metadata", {}))
+        if _untyped(meta):
+            value = meta.pop("platform")
+            bad.append(f"{n} ({value!r})")
+        metas.append(meta)
+    if bad:
+        untagged.append(
+            f"{rel}: platform isn't text in record {', '.join(bad)}; "
+            "stored with no platform"
+        )
+    return metas
 
 
 # The legacy records of an unreadable note are held by its resolved path
@@ -232,7 +256,14 @@ def sync_examiner_store(
             )
         state = read_state(udir / "user_state.json") if committed else _empty_state()
         known = state["files"]
-        have = set(collection.get(include=[])["ids"])
+        held = collection.get(include=["metadatas"])
+        have = set(held["ids"])
+        # records stored before a platform that isn't text was taken off
+        untyped = {
+            i
+            for i, m in zip(held["ids"], held["metadatas"], strict=True)
+            if _untyped(m)
+        }
 
         # Every file is hashed, and every changed file read and encoded, before
         # anything is deleted, so a failed read leaves a committed store as it
@@ -245,9 +276,12 @@ def sync_examiner_store(
             except OSError as e:  # named as a failed read is: its records stay
                 result.unreadable.append((rel, str(e) or type(e).__name__))
                 continue
-            if entry is None or not set(entry.get("record_ids") or []) <= have:
+            held_ids = set((entry or {}).get("record_ids") or [])
+            if entry is None or not held_ids <= have:
                 kind = result.new
-            elif digest != entry.get("hash"):
+            # an unchanged file whose stored records hold a platform that isn't
+            # text is stored again, with no platform
+            elif digest != entry.get("hash") or held_ids & untyped:
                 kind = result.modified
             else:
                 continue
@@ -295,9 +329,7 @@ def sync_examiner_store(
                     ids=ids,
                     documents=[r["text"] for r in records],
                     embeddings=embeddings,
-                    metadatas=[
-                        sanitize_metadata(r.get("metadata", {})) for r in records
-                    ],
+                    metadatas=_examiner_metadata(rel, records, result.untagged),
                 )
                 have |= set(ids)
                 result.records_added += len(ids)
