@@ -80,6 +80,12 @@ def _tell(fact: str) -> str:
     )
 
 
+def _other_platform(asked: str, tag: str) -> bool:
+    """The one platform comparison: a tag that names a platform, not the one
+    asked for. A tag of "" names none, so it is untagged and never left out."""
+    return bool(tag) and asked.lower() not in tag.lower()
+
+
 NOT_INSTALLED = _tell(
     "The forensic knowledge index is missing or can't be opened, so knowledge "
     "search is unavailable."
@@ -507,7 +513,7 @@ class RAGIndex:
         """The one place a filter is decided: per filtered field, "$in" and the
         given values it keeps, or "$nin" and the given values it leaves out.
         A platform filter leaves out only the other platforms, so a record with
-        no platform tag is kept."""
+        no platform tag, or a tag of "", is kept."""
         tests = {}
         if sources is not None:
             tests["source"] = ("$in", sources.__contains__)
@@ -515,8 +521,7 @@ class RAGIndex:
             t = technique.upper()
             tests["mitre_techniques"] = ("$in", lambda v: t in v.upper())
         if platform:
-            p = platform.lower()
-            tests["platform"] = ("$nin", lambda v: p not in v.lower())
+            tests["platform"] = ("$nin", lambda v: _other_platform(platform, v))
         return {
             f: (op, {v for v in values[f] if test(v)})
             for f, (op, test) in tests.items()
@@ -541,15 +546,19 @@ class RAGIndex:
         return {"$and": clauses}
 
     @staticmethod
-    def _readable(doc, meta) -> bool:
-        """A string document, metadata, and string source/title/mitre_techniques/platform where present."""
+    def _readable(doc, meta, platform=None) -> bool:
+        """A string document, metadata, and string source/title/mitre_techniques/platform where present.
+        Under a platform filter, not tagged for another platform: a record
+        written after the store's values were read can pass the store's query."""
         if not isinstance(doc, str) or meta is None:
             return False
-        return all(
+        if not all(
             isinstance(meta[f], str)
             for f in ("source", "title", "mitre_techniques", "platform")
             if f in meta
-        )
+        ):
+            return False
+        return not (platform and _other_platform(platform, meta.get("platform", "")))
 
     def _kept(self, candidates, rules):
         """A store's unrestricted pool, (id, doc, meta, distance) each: the
@@ -818,7 +827,9 @@ class RAGIndex:
             )
             if rules:
                 # a filtered search leaves out a record it can't show, so it never breaks the reply
-                rows = [r for r in rows if self._readable(r[1], r[2])]
+                rows = [
+                    r for r in rows if self._readable(r[1], r[2], rules["platform"])
+                ]
             if pool:
                 rows = self._kept(rows, rules)
             found += [(*r, origin) for r in rows]

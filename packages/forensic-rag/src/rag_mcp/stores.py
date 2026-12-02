@@ -135,14 +135,15 @@ def _untyped(meta) -> bool:
 
 def _examiner_metadata(rel: str, records: list[dict], untagged: list[str]) -> list:
     """The records' metadata as stored. A platform that isn't text is taken
-    off, so every platform filter keeps the record, and the file is named."""
+    off, so every platform filter keeps the record, and the file is named.
+    It is checked as read, before a list or an object would be made text."""
     metas, bad = [], []
     for n, r in enumerate(records, 1):
-        meta = sanitize_metadata(r.get("metadata", {}))
-        if _untyped(meta):
-            value = meta.pop("platform")
+        raw = dict(r.get("metadata", {}))
+        if _untyped(raw):
+            value = raw.pop("platform")
             bad.append(f"{n} ({value!r})")
-        metas.append(meta)
+        metas.append(sanitize_metadata(raw))
     if bad:
         untagged.append(
             f"{rel}: platform isn't text in record {', '.join(bad)}; "
