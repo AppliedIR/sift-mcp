@@ -133,6 +133,14 @@ def test_a_record_whose_platform_isnt_text_never_appears(idx, failing, platform)
     assert TYPED_TITLE not in {r["title"] for r in reply["results"]}
 
 
+def test_a_record_whose_platform_isnt_text_leaves_the_reply_full(idx, failing):
+    # 17 records match windows: 12 untagged rules, 3 windows tests and 2 attack
+    # entries. The typed note is one more candidate, and it is left out
+    reply = idx.search(Q, top_k=17, platform="windows")
+    titles = [r["title"] for r in reply["results"]]
+    assert len(titles) == 17 and TYPED_TITLE not in titles, titles
+
+
 def _tools(tmp_path, monkeypatch):
     (tmp_path / ".vhir").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))
