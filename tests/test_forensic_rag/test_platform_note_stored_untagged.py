@@ -1,0 +1,180 @@
+"""An examiner note whose platform isn't text is stored with no platform.
+
+A .json note in the knowledge folder can carry any metadata. A platform that
+isn't text (true, 3) can't be compared with a platform filter, so the refresh
+stores that note with no platform, where every platform filter keeps it, and
+names the note and the reason in its result. A text platform is stored as
+given. A note the store already holds with such a platform is stored again,
+with no platform, at the next refresh.
+
+Real chromadb with the stand-in embedding model from filtered_world.py; the
+package data dir is redirected to scratch.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from rag_mcp import index as index_mod
+from rag_mcp import refresh as refresh_mod
+from rag_mcp import stores, utils
+from rag_mcp.index import RAGIndex
+
+from . import filtered_world as fw
+
+Q = "schtasks scheduled task created on the host"
+TYPED = f"Examiner note: {Q} WKSTN05 at 03:12."
+WINDOWS = f"Examiner note: {Q} RD01 at 03:40."
+PLAIN = f"Examiner note: {Q} and removed at 04:05."
+SHIPPED_DOCS = {
+    "sigma_0": (f"Sigma rule: {Q}.", {"source": "sigma"}),
+    "elastic_0": (f"Elastic rule: {Q}.", {"source": "elastic"}),
+    "atomic_0": (f"Atomic test: {Q} cron.", {"source": "atomic", "platform": "linux"}),
+}
+
+
+def _note(path, text, title, platform):
+    meta = {"title": title}
+    if platform is not None:
+        meta["platform"] = platform
+    path.write_text(json.dumps({"text": text, "metadata": meta}))
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """A shipped store, and three examiner notes: one whose platform is true,
+    one for windows and one with no platform."""
+    monkeypatch.setenv("ANONYMIZED_TELEMETRY", "False")
+    for var in ("RAG_INDEX_DIR", "RAG_MODEL_NAME"):
+        monkeypatch.delenv(var, raising=False)
+    for mod in (refresh_mod, index_mod):
+        monkeypatch.setattr(mod, "SentenceTransformer", fw.FakeModel)
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    for mod in (utils, stores):
+        monkeypatch.setattr(mod, "PACKAGE_DATA_DIR", pkg)
+
+    know = tmp_path / "knowledge"
+    (know / "notes").mkdir(parents=True)
+    _note(know / "notes" / "typed.json", TYPED, "typed note", True)
+    _note(know / "notes" / "windows.json", WINDOWS, "windows note", "windows")
+    (know / "notes" / "plain.md").write_text(PLAIN)
+    monkeypatch.setenv("RAG_KNOWLEDGE_DIR", str(know))
+
+    data = tmp_path / "data"
+    client = fw._client(data / "chroma")
+    col = client.create_collection(fw.SHIPPED, metadata={"hnsw:space": "cosine"})
+    col.add(
+        ids=list(SHIPPED_DOCS),
+        documents=[d for d, _ in SHIPPED_DOCS.values()],
+        metadatas=[m for _, m in SHIPPED_DOCS.values()],
+        embeddings=[fw.vector(d) for d, _ in SHIPPED_DOCS.values()],
+    )
+    client.close()
+    sources = sorted({m["source"] for _, m in SHIPPED_DOCS.values()})
+    meta = {"model": fw.MODEL, "record_count": len(SHIPPED_DOCS), "sources": sources}
+    (data / "metadata.json").write_text(json.dumps(meta))
+    return SimpleNamespace(data=data, know=know)
+
+
+def _refresh(world):
+    return refresh_mod.refresh(
+        skip_online=True, no_bundled=True, data_dir=world.data, knowledge_dir=world.know
+    )
+
+
+def _user_store(world):
+    return fw._client(world.data / "user" / "chroma")
+
+
+def _stored(world) -> dict[str, tuple[str, dict]]:
+    """The examiner store's records: text -> (id, metadata)."""
+    client = _user_store(world)
+    try:
+        got = client.get_collection(fw.USER).get(include=["documents", "metadatas"])
+    finally:
+        client.close()
+    return {
+        doc: (rid, meta or {})
+        for rid, doc, meta in zip(
+            got["ids"], got["documents"], got["metadatas"], strict=True
+        )
+    }
+
+
+def _search(world, query, **kw):
+    index = RAGIndex(index_dir=world.data)
+    try:
+        return index.search(query, **kw)
+    finally:
+        index._close_stores()
+
+
+def _named(result, name):
+    return [w for w in result.warnings if name in w]
+
+
+def test_the_refresh_names_a_note_whose_platform_isnt_text(world):
+    result = _refresh(world)
+    assert result.status == "success", result.errors
+    named = _named(result, "typed.json")
+    assert len(named) == 1, result.warnings
+    assert "platform" in named[0] and "text" in named[0], named
+    assert not _named(result, "windows.json") and not _named(result, "plain.md")
+
+
+def test_the_note_is_stored_with_no_platform(world):
+    _refresh(world)
+    assert "platform" not in _stored(world)[TYPED][1]
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux", "freebsd"])
+def test_the_note_appears_in_a_platform_filtered_search(world, platform):
+    _refresh(world)
+    reply = _search(world, TYPED, top_k=10, platform=platform)
+    found = [r for r in reply["results"] if r["text"] == TYPED]
+    assert len(found) == 1, reply
+    assert found[0]["platform"] == "", found
+
+
+def test_a_platform_filtered_search_comes_back_full(world):
+    """Five records are eligible for windows (two untagged shipped records, the
+    untagged notes and the windows note); top_k 5 returns all five."""
+    _refresh(world)
+    reply = _search(world, Q, top_k=5, platform="windows")
+    texts = {r["text"] for r in reply["results"]}
+    assert len(reply["results"]) == 5, reply
+    assert {TYPED, WINDOWS, PLAIN} <= texts, texts
+    assert not any(r["platform"] == "linux" for r in reply["results"]), reply
+
+
+def test_a_text_platform_is_stored_as_given(world):
+    """Control: the windows note keeps its platform, and the filter still
+    tells it apart."""
+    _refresh(world)
+    assert _stored(world)[WINDOWS][1]["platform"] == "windows"
+    on = {r["text"] for r in _search(world, Q, top_k=10, platform="windows")["results"]}
+    off = {r["text"] for r in _search(world, Q, top_k=10, platform="linux")["results"]}
+    assert WINDOWS in on and WINDOWS not in off, (on, off)
+
+
+def test_a_note_stored_before_with_such_a_platform_is_stored_again(world):
+    """A store written before this change holds the note with platform true;
+    the note's file is unchanged. The next refresh stores it with no platform
+    and names it."""
+    _refresh(world)
+    rid, meta = _stored(world)[TYPED]
+    client = _user_store(world)
+    try:
+        client.get_collection(fw.USER).update(
+            ids=[rid], metadatas=[{**meta, "platform": True}]
+        )
+    finally:
+        client.close()
+    assert _stored(world)[TYPED][1]["platform"] is True
+    result = _refresh(world)
+    assert result.status in ("success", "no_changes"), result.errors
+    assert "platform" not in _stored(world)[TYPED][1]
+    assert _named(result, "typed.json"), result.warnings
