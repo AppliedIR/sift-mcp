@@ -131,7 +131,8 @@ ECS_FIELDS = (
     " winlog.event_data. Records from the older pipeline_versions above and 0.6.6.2 hold"
     " LogonType as written in winlog.logon.type."
     " user.changes.name is an account's new name (4781)."
-    " In Security-Auditing, Sysmon and PowerShell records winlog.task is the provider's"
+    " In Security-Auditing, Eventlog, Sysmon and PowerShell records winlog.task is the"
+    " provider's"
     " name for the record's task and event.action the same name, except in Sysmon"
     " records, where event.action is the event's title (Sysmon 1: winlog.task Process"
     " Create (rule: ProcessCreate), event.action Process creation)."
@@ -144,7 +145,7 @@ ECS_FIELDS = (
     " (PipeName); an anonymous pipe (<Anonymous Pipe>) gives no file.name. In Sysmon 3"
     " network.protocol is the destination port's service name in lower case"
     " (DestinationPortName), or the source port's (SourcePortName) when the"
-    ' destination\'s is missing or "-", and in Sysmon 22 it is dns. PowerShell'
+    ' destination\'s is missing, empty or "-", and in Sysmon 22 it is dns. PowerShell'
     " Operational records also hold powershell.file.script_block_id and"
     " powershell.file.script_block_text (ScriptBlockId, and ScriptBlockText with LF"
     " line ends and trimmed; script_block_text keeps it as written), and"
@@ -158,9 +159,24 @@ ECS_FIELDS = (
     " powershell.runspace_id and powershell.pipeline_id the engine version, host"
     " version, runspace ID and pipeline ID; process.command_line the host application"
     " (HostApplication, every line of it) and process.entity_id the host's ID (HostId)."
+    " PowerShell Operational 4103 holds the same fields from ContextInfo (Host Name, Host"
+    " Version, Host ID, Host Application, Engine Version, Runspace ID, Pipeline ID), and"
+    " powershell.id, powershell.command.name and powershell.command.type, its Shell ID,"
+    " Command Name and Command Type. In Windows PowerShell 800 powershell.command.value"
+    " is the pipeline's command (the first event-data item, with LF line ends, its"
+    " leading whitespace kept and its trailing whitespace dropped)."
+    " powershell.command.invocation_details (4103 Payload, 800's third item) lists the"
+    " pipeline's details, one object per line, in order, with LF line ends and those at"
+    " the very start or end dropped. A CommandInvocation, ParameterBinding or"
+    " TerminatingError line gives type, its kind, related_command, the command in its"
+    ' parentheses, and value, its text after ": ", and a ParameterBinding\'s text'
+    " (name=...; value=...) gives its name and value. Any other line is an object with"
+    " value alone, and a blank line inside is an object with an empty value. Names and"
+    " values are as written, quotes and whitespace kept."
     " A Ticket or"
-    " Status Description field, winlog.logon.failure.status and sub_status and"
-    " sysmon.dns.status are written only when the code is in Microsoft's table for it."
+    " Status Description field, winlog.logon.failure.status and sub_status are written"
+    " only when the code is in Microsoft's table for it, and sysmon.dns.status only when"
+    " the code is in our status table, built from Microsoft's system error code pages."
     " SACL descriptions (NewSdSacl<n>Description / OldSdSacl<n>Description) are written"
     " for every entry, keeping unknown values and SIDs as given."
     " A UserData record's fields are in winlog.event_data.*; when they are one"
@@ -180,8 +196,29 @@ ECS_FIELDS = (
     " destination.domain, network.*, registry.path, registry.value, registry.key,"
     " registry.hive, registry.data.*, dns.question.name, dns.answers, dns.resolved_ip,"
     " related.hosts and Sysmon 3's source.ip, Windows PowerShell records"
-    " process.command_line, process.args, process.entity_id, winlog.task and"
-    " event.action, and PowerShell Operational records winlog.task and event.action."
+    " process.command_line, process.args, process.args_count, process.entity_id,"
+    " user.name, user.domain, related.user, file.path and the file.* fields from it,"
+    " event.sequence, event.category, event.type, winlog.task and event.action, and"
+    " PowerShell Operational records user.id, user.name, user.domain, source.user.*,"
+    " destination.user.*, related.user, process.command_line, process.args,"
+    " process.args_count, process.entity_id, file.path and the file.* fields from it,"
+    " event.sequence, event.category, event.type, winlog.task and event.action;"
+    " Security records also lack event.category and"
+    " event.type in 4717, 4718, 4902, 5024, 5033, 5382 and 1100, and winlog.task and"
+    " event.action in records of every task but Security State Change, Security System"
+    " Extension, Logon, Logoff, Special Logon, Other Logon/Logoff Events, Registry, Other"
+    " Object Access Events, File Share, Detailed File Share, Process Creation, Process"
+    " Termination, Audit Policy Change, Authorization Policy Change, User Account"
+    " Management, Security Group Management, Credential Validation, Kerberos Service"
+    " Ticket Operations and Kerberos Authentication Service; Eventlog records (for"
+    " example 1100 and 1102) also lack winlog.task and event.action;"
+    " opensearch-mcp-0.6.6.2 records hold Policy Change where this version writes Audit"
+    " Policy Change in winlog.task and event.action (for example 4719, 4902 and 4907),"
+    " event.category configuration and event.type change in 4907 (this version: iam,"
+    " configuration and admin, change), and no Subject account (SubjectUserName) in"
+    " 4624's related.user. opensearch-mcp-0.6.6.2 records hold winlog.provider_guid,"
+    " winlog.activity_id and winlog.related_activity_id in lower case; this version"
+    " writes them braced in upper case."
 )
 # the fields the ECS parity writes that the guidance names: each one, once or more
 ECS_FIELD_NAMES = (
@@ -199,7 +236,8 @@ ECS_FIELD_NAMES = (
     "powershell.provider.new_state", "powershell.engine.version",
     "powershell.process.executable_version", "powershell.runspace_id", "powershell.pipeline_id",
     "<Field>Raw", "winlog.task", "event.action", "file.name", "network.protocol",
-    "SourcePortName",
+    "SourcePortName", "powershell.id", "powershell.command.name", "powershell.command.type",
+    "powershell.command.value", "powershell.command.invocation_details",
 )  # fmt: skip
 
 # windows-triage's line on a hash no baseline build matches, as approved:
@@ -273,8 +311,9 @@ def test_opensearch_names_each_field_the_ecs_parity_writes():
     assert [name for name in ECS_FIELD_NAMES if name not in text] == []
 
 
-# the fields the Sysmon and Windows PowerShell parity adds to records that had
-# none: the sentence on records ingested before this version names each one
+# the fields the Sysmon, PowerShell and Security parity adds to records that had
+# none, and the values 0.6.6.2 wrote that this version changes: the sentence on records ingested before
+# this version names each one
 OLDER_RECORDS_LACK = (
     "process.entity_id", "process.pid", "process.hash.*", "process.pe.*", "rule.name",
     "destination.ip", "destination.port", "registry.path", "registry.value", "registry.key",
@@ -284,7 +323,12 @@ OLDER_RECORDS_LACK = (
     "file.code_signature.*", "file.name", "user.domain", "event.category", "event.type",
     "winlog.task", "event.action", "event.outcome", "source.port", "source.domain",
     "destination.domain", "network.*", "registry.data.*", "dns.answers", "dns.resolved_ip",
-    "related.hosts", "process.parent.entity_id",
+    "related.hosts", "process.parent.entity_id", "user.id", "user.name", "source.user.*",
+    "destination.user.*", "file.path", "event.sequence", "Policy Change",
+    "event.type change in 4907", "4624's related.user", "process.args_count",
+    "related.user", "the file.* fields from it", "winlog.provider_guid",
+    "winlog.activity_id", "winlog.related_activity_id", "every task but",
+    "Eventlog records",
 )  # fmt: skip
 
 
@@ -331,9 +375,10 @@ def test_opensearch_names_the_older_pipeline_versions_not_the_newer_one():
     )
     assert "Records with any other pipeline_version have the meanings above." in text
     assert "pipeline_version is not" not in text
-    # 0.6.6.2's user.* sentence, its DOMAIN\name and LogonType sentence, and the
-    # LogonType sentence's older records
-    assert text.count("0.6.6.2") == 3
+    # 0.6.6.2's user.* sentence, its DOMAIN\name and LogonType sentence, the
+    # LogonType sentence's older records, and its task names and its header GUIDs
+    # after the lack sentence
+    assert text.count("0.6.6.2") == 5
     assert " opensearch-mcp-0.6.6.2 records of 4723," in text
     assert "0.6.6.3" not in text
 
