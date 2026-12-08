@@ -62,7 +62,7 @@ SOURCES = {
         "import_script": "import_files.py",
         "file_glob": "*.csv",
         "clone_timeout": 600,
-        "description": "Windows file baselines (~2.6M paths)",
+        "description": "Windows file baselines (about 2.7 million files)",
     },
     "registry": {
         "name": "VanillaWindowsRegistryHives",
@@ -224,20 +224,15 @@ def get_last_sync(db_path: Path, source_key: str) -> str | None:
 
 
 def set_last_sync(db_path: Path, source_key: str, commit: str, url: str = ""):
-    """Write last_sync_commit to a database's sources table."""
+    """Write last_sync_commit to a DB's sources table, adding the row if absent."""
+    if record_sync(db_path, source_key, commit):
+        return
     conn = sqlite3.connect(db_path)
     conn.execute(
-        """UPDATE sources SET last_sync_commit = ?, last_sync_time = datetime('now')
-           WHERE name = ?""",
-        (commit, source_key),
+        """INSERT INTO sources (name, source_type, url, last_sync_commit, last_sync_time)
+           VALUES (?, 'git', ?, ?, datetime('now'))""",
+        (source_key, url, commit),
     )
-    # If no row was updated, insert one
-    if conn.execute("SELECT changes()").fetchone()[0] == 0:
-        conn.execute(
-            """INSERT INTO sources (name, source_type, url, last_sync_commit, last_sync_time)
-               VALUES (?, 'git', ?, ?, datetime('now'))""",
-            (source_key, url, commit),
-        )
     conn.commit()
     conn.close()
 
@@ -276,7 +271,8 @@ def extract_registry_zips(clone_dir: Path) -> int:
 
 
 def shallow_clone(url: str, dest: Path, depth: int = 1) -> bool:
-    """Shallow clone a git repo, with the clone timeout SOURCES states for its URL."""
+    """Shallow clone a git repo, with the clone timeout SOURCES states for its URL;
+    git never prompts, and a failed clone logs git's last lines."""
     timeout = max(s["clone_timeout"] for s in SOURCES.values() if s["url"] == url)
     try:
         result = subprocess.run(
@@ -284,11 +280,15 @@ def shallow_clone(url: str, dest: Path, depth: int = 1) -> bool:
             capture_output=True,
             text=True,
             timeout=timeout,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
-        return result.returncode == 0
     except Exception as e:
         logger.error(f"Clone failed: {e}")
         return False
+    if result.returncode != 0:
+        tail = result.stderr.strip().splitlines()[-3:]
+        logger.error(f"Clone of {url} failed (exit {result.returncode}): {tail}")
+    return result.returncode == 0
 
 
 def run_import(script_name: str, args: list[str], dry_run: bool = False) -> bool:

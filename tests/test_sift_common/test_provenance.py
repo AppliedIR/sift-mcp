@@ -221,6 +221,19 @@ def test_a_registered_file_links_by_its_path_with_the_registry_hash(c, tmp_path)
         assert first["to"] == {"path": root["path"], "sha256": root["sha256"]}
 
 
+def test_a_registered_file_still_hashing_is_a_named_break_never_full(c):
+    """Registered pending (a job id, no hash yet): the registry has no hash to
+    link to, so the trace breaks as hash pending, naming the job."""
+    z = c.file("evidence/disk.E01", "E01 bytes")
+    job = "hash-0123456789abcdef"
+    c._add({"path": os.path.realpath(z), "job_id": job, "registered_by": "tester"})
+    for read in (sha(z), ""):
+        t = pv.trace_file(pv.load_case(c.d), z, read)
+        assert (t.grade, t.break_["kind"]) == ("BROKEN", "hash-pending"), t.as_dict()
+        assert f"hash pending (job {job})" in t.break_["detail"], t.as_dict()
+        assert t.break_["fix"] and t.root is None, t.as_dict()
+
+
 def test_a_file_in_a_registered_folders_manifest_links_by_the_manifest(c):
     f1 = c.file(
         "evidence/kape/C/Windows/System32/winevt/Logs/System.evtx", "system evtx"
@@ -676,6 +689,60 @@ def test_a_wintools_op_links_by_its_case_relative_sift_paths(c):
     ]  # fmt: skip
 
 
+NOT_CASE_RELATIVE = ["C:/Temp/x", "/etc/x", "..\\x", "a/../../x", "\\share\\x"]
+
+
+@pytest.mark.parametrize("sift_path", NOT_CASE_RELATIVE)
+def test_a_sift_path_not_relative_to_the_case_is_read_as_absent(c, sift_path):
+    """A sift_path with a drive (":"), a leading "/" or "\\", or a ".." part is
+    no path in the case: the record is read as one with none, by its own path,
+    never joined to the case's folder."""
+    case = pv.load_case(c.d)
+    record = {"path": "C:\\share\\x", "sift_path": sift_path}
+    where = pv._where(case, record)
+    assert where == pv._where(case, {**record, "sift_path": ""}), where
+    assert not str(where).startswith(str(case.dir)), where
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["./..", "a\\..\\x", "a/..\\x", "", None, 5, "C:x", "\\\\srv\\s\\x", "//srv/s/x"],
+    ids=["dot-dotdot", "back-dotdot", "mixed-dotdot", "empty", "none", "int",
+         "drive-relative", "unc-back", "unc-slash"],
+)  # fmt: skip
+def test_case_relative_reads_a_value_not_relative_to_the_case_as_absent(value):
+    assert pv.case_relative(value) == ""
+
+
+def test_case_relative_keeps_a_path_relative_to_the_case():
+    assert pv.case_relative("evidence/x") == "evidence/x"
+
+
+@pytest.mark.parametrize("sift_path", ["C:x", "\\\\srv\\s\\x", "//srv/s/x"],
+                         ids=["drive-relative", "unc-back", "unc-slash"])  # fmt: skip
+def test_a_drive_relative_or_unc_sift_path_falls_back_as_absent(c, sift_path):
+    case = pv.load_case(c.d)
+    record = {"path": "C:\\share\\x", "sift_path": sift_path}
+    where = pv._where(case, record)
+    assert where == pv._where(case, {**record, "sift_path": ""}) == "C:\\share\\x"
+
+
+def test_a_sift_path_with_a_backslash_anywhere_is_read_as_absent(c):
+    """wintools writes a sift_path with '/' separators: one with a "\\" in it,
+    not only at its start, is no path in the case, and falls back as absent."""
+    assert pv.case_relative("evidence\\disk.E01") == ""
+    case = pv.load_case(c.d)
+    record = {"path": "C:\\share\\x", "sift_path": "evidence\\disk.E01"}
+    where = pv._where(case, record)
+    assert where == pv._where(case, {**record, "sift_path": ""}) == "C:\\share\\x"
+
+
+def test_a_case_relative_sift_path_is_still_joined_to_the_case(c):
+    case = pv.load_case(c.d)
+    record = {"path": "C:\\share\\x", "sift_path": "evidence/x"}
+    assert pv._where(case, record) == str(case.dir / "evidence" / "x")
+
+
 def test_with_one_timestamp_the_trails_order_says_whether_the_mount_was_live(c):
     """Entries written within one clock tick share a timestamp: the order they
     were written in decides whether a read came before the unmount."""
@@ -1119,7 +1186,8 @@ def test_a_job_closed_in_several_entries_links_each_of_its_files(
     log, deadline = c.d / "audit" / "file-identity.jsonl", time.monotonic() + 30
     while time.monotonic() < deadline:
         closing = [e for e in map(json.loads, log.read_text().splitlines())
-                   if e.get("job_id") == job] if log.exists() else []  # fmt: skip
+                   if e.get("job_id") == job and e.get("tool") != "hash_started"
+                   ] if log.exists() else []  # fmt: skip
         if sum(len(e["files"]) for e in closing) == len(files):
             break
         time.sleep(0.05)

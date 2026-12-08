@@ -110,13 +110,13 @@ class Lookups:
             return _tip(bare, branch or "main")[:12]
         return answer
 
-    def commit(self, repo: str, branch: str):
+    def commit(self, repo: str, branch: str, **_):
         return self._answer("commit", repo, branch)
 
-    def release(self, repo: str):
+    def release(self, repo: str, **_):
         return self._answer("release", repo, None)
 
-    def feed(self, url: str):
+    def feed(self, url: str, **_):
         return self._answer("feed", url, None)
 
     def install(self, sources) -> None:
@@ -311,7 +311,7 @@ def main() -> int:
     requests: list[str] = []
     responses = spec.get("responses", [])
 
-    def fetch_url(url, headers=None, max_bytes=None, max_retries=None):
+    def fetch_url(url, headers=None, max_bytes=None, max_retries=None, timeout=None):
         requests.append(url)
         for prefix, path in responses:
             if url.startswith(prefix):

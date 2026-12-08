@@ -337,3 +337,240 @@ def test_what_a_run_wrote_in_its_folder_can_be_read_over_the_share(case, tmp_pat
     assert (op / "iso").stat().st_mode & 0o077 == 0o050
     assert (op / "link").is_symlink()
     assert outside.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_hard_linked_output_is_not_shared_and_the_record_says_so(case, tmp_path):
+    """A file in the run's folder with another name (a hard link) shares its
+    mode with that name, which may be outside the run's folder: it is left as
+    written, and the run's record names it."""
+    outside = tmp_path / "outside.bin"
+    tool = tmp_path / "tool.py"
+    tool.write_text(
+        "import os, sys\n"
+        "open('dump.dmp', 'wb').write(b'D')\n"
+        "os.chmod('dump.dmp', 0o600)\n"
+        "os.link('dump.dmp', sys.argv[1])\n"
+    )
+    resp, e = run(case, [PY, str(tool), str(outside)])
+    assert resp["success"] is True
+    op = case / "extractions" / e["audit_id"]
+    assert outside.stat().st_mode & 0o777 == 0o600
+    assert (op / "dump.dmp").stat().st_mode & 0o777 == 0o600
+    paths = [x["path"] for x in e.get("not_shared", [])]
+    assert str(op / "dump.dmp") in paths, e.get("not_shared")
+    said = [x["path"] for x in resp.get("not_shared", [])]
+    assert str(op / "dump.dmp") in said, resp.get("not_shared")
+
+
+# a stand-in for tshark: it writes one object into --export-objects' folder
+EXPORTS = (
+    "import os, sys\n"
+    "args = sys.argv[1:]\n"
+    "for i, a in enumerate(args):\n"
+    "    if a == '--export-objects':\n"
+    "        value = args[i + 1]\n"
+    "    elif a.startswith('--export-objects='):\n"
+    "        value = a.split('=', 1)[1]\n"
+    "folder = value.split(',', 1)[1]\n"
+    "os.makedirs(folder, exist_ok=True)\n"
+    "open(os.path.join(folder, 'object.html'), 'w').write('O')\n"
+)
+
+
+@pytest.mark.parametrize("spaced", [True, False], ids=["spaced", "eq"])
+def test_files_tshark_exports_into_the_case_are_its_outputs(
+    case, tmp_path, monkeypatch, spaced
+):
+    """--export-objects <protocol>,<folder> writes into the folder: what it
+    writes there is on the run's record, wherever the folder is in the case."""
+    from sift_mcp.tools import generic
+
+    tool = tmp_path / "tshark"
+    tool.write_text(f"#!{sys.executable}\n" + EXPORTS)
+    tool.chmod(0o755)
+    monkeypatch.setattr(generic, "find_binary", lambda b: str(tool))
+    folder = case / "extractions" / "objects"
+    value = f"http,{folder}"
+    words = ["--export-objects", value] if spaced else [f"--export-objects={value}"]
+    resp, e = run(case, ["tshark", "-r", "c.pcap", *words])
+    assert resp["success"] is True, resp
+    written = folder / "object.html"
+    assert written.read_text() == "O"
+    assert _outs(e)["object.html"]["sha256"] == _sha(written), e.get("outputs")
+
+
+# a stand-in for tshark that writes one object into each --export-objects folder
+EACH_EXPORT = (
+    "import os, sys\n"
+    "args = sys.argv[1:]\n"
+    "for i, a in enumerate(args):\n"
+    "    if a == '--export-objects':\n"
+    "        folder = args[i + 1].split(',', 1)[1]\n"
+    "        os.makedirs(folder, exist_ok=True)\n"
+    "        open(os.path.join(folder, 'object.html'), 'w').write('O')\n"
+)
+
+
+def test_a_folder_exported_to_twice_records_each_file_once(case, tmp_path, monkeypatch):
+    """Two spellings of one export folder: each file it holds is one output."""
+    from sift_mcp.tools import generic
+
+    tool = tmp_path / "tshark"
+    tool.write_text(f"#!{sys.executable}\n" + EACH_EXPORT)
+    tool.chmod(0o755)
+    monkeypatch.setattr(generic, "find_binary", lambda b: str(tool))
+    folder = case / "extractions" / "objects"
+    again = f"{case}/extractions/./objects"  # pathlib would drop the "."
+    resp, e = run(
+        case,
+        [
+            "tshark", "-r", "c.pcap",
+            "--export-objects", f"http,{folder}",
+            "--export-objects", f"smb,{again}",
+        ],
+    )  # fmt: skip
+    assert resp["success"] is True, resp
+    named = [o for o in e.get("outputs", []) if Path(o["path"]).name == "object.html"]
+    assert len(named) == 1, named
+
+
+def _shape_fails(*_a, **_k):
+    raise RuntimeError("shaping failed")
+
+
+def _hint_fails(*_a, **_k):
+    raise RuntimeError("after the run")
+
+
+@pytest.mark.parametrize(
+    "where, broken",
+    [
+        ("sift_mcp.tools.generic._shape", _shape_fails),
+        ("sift_mcp.server._detect_artifact_context", _hint_fails),
+    ],
+    ids=["output-not-shaped", "an-error-after-the-run"],
+)
+def test_a_run_that_fails_after_it_ran_still_records_and_shares_its_files(
+    case, tmp_path, monkeypatch, where, broken
+):
+    """A run that raised after its command ran ends finished, with a warning:
+    its own folder's files are still shared and recorded as its outputs, and
+    a hard link left unshared is named in its record and its reply."""
+    monkeypatch.setattr(where, broken)
+    outside = tmp_path / "outside.bin"
+    tool = tmp_path / "tool.py"
+    tool.write_text(
+        "import os, sys\n"
+        "open('dump.dmp', 'wb').write(b'D')\n"
+        "os.chmod('dump.dmp', 0o600)\n"
+        "open('kept.dmp', 'wb').write(b'K')\n"
+        "os.chmod('kept.dmp', 0o600)\n"
+        "os.link('kept.dmp', sys.argv[1])\n"
+    )
+    resp, e = run(case, [PY, str(tool), str(outside)])
+    assert resp["warning"].startswith("it ran (exit 0)"), resp
+    op = case / "extractions" / e["audit_id"]
+    assert (op / "dump.dmp").stat().st_mode & 0o077 == 0o040
+    assert _outs(e)["dump.dmp"]["sha256"] == _sha(op / "dump.dmp")
+    assert (op / "kept.dmp").stat().st_mode & 0o777 == 0o600
+    paths = [x["path"] for x in e.get("not_shared", [])]
+    assert str(op / "kept.dmp") in paths, e.get("not_shared")
+    said = [x["path"] for x in resp.get("not_shared", [])]
+    assert str(op / "kept.dmp") in said, resp.get("not_shared")
+
+
+# every reply that follows a run names what it wrote (its outputs), as its
+# record does and as a timed-out run's reply does: a finished run's too, and
+# one that failed after it ran
+def test_red_a_finished_runs_reply_names_its_outputs(case):
+    resp, e = run(case, [PY, "-c", WRITE, "s1.raw"])
+    assert resp["success"] is True, resp
+    said = {Path(o["path"]).name: o for o in resp.get("outputs", [])}
+    assert "s1.raw" in said, resp.get("outputs")
+    assert said["s1.raw"]["sha256"] == _outs(e)["s1.raw"]["sha256"]
+
+
+def test_red_a_finished_run_that_wrote_nothing_says_so(case):
+    resp, _ = run(case, [PY, "-c", "print('done')"])
+    assert resp["success"] is True, resp
+    assert resp.get("outputs") == [], resp
+
+
+@pytest.mark.parametrize(
+    "where, broken",
+    [
+        ("sift_mcp.tools.generic._shape", _shape_fails),
+        ("sift_mcp.server._detect_artifact_context", _hint_fails),
+    ],
+    ids=["output-not-shaped", "an-error-after-the-run"],
+)
+def test_red_a_run_that_fails_after_it_ran_names_its_outputs_in_its_reply(
+    case, monkeypatch, where, broken
+):
+    monkeypatch.setattr(where, broken)
+    resp, e = run(case, [PY, "-c", WRITE, "s1.raw"])
+    assert resp["warning"].startswith("it ran (exit 0)"), resp
+    assert "timed_out" not in resp, resp
+    said = {Path(o["path"]).name: o for o in resp.get("outputs", [])}
+    assert "s1.raw" in said, resp.get("outputs")
+    assert said["s1.raw"]["sha256"] == _outs(e)["s1.raw"]["sha256"]
+
+
+# each way a run's reply can end: finished, and the two that failed after it
+# ran (its output not shaped, an error after the run)
+REPLY_FORMS = [
+    pytest.param(None, None, id="finished"),
+    pytest.param("sift_mcp.tools.generic._shape", _shape_fails, id="output-not-shaped"),
+    pytest.param(
+        "sift_mcp.server._detect_artifact_context",
+        _hint_fails,
+        id="an-error-after-the-run",
+    ),
+]
+
+
+def _ends(resp: dict, where) -> None:
+    """The reply's form for how the run ended: a finished run's success, or
+    the warning of one that failed after it ran; never a timeout."""
+    if where is None:
+        assert resp["success"] is True, resp
+    else:
+        assert resp["warning"].startswith("it ran (exit 0)"), resp
+    assert "timed_out" not in resp, resp
+
+
+# several outputs: the reply names each, with the record its entry holds
+@pytest.mark.parametrize("where, broken", REPLY_FORMS)
+def test_a_reply_names_each_of_several_outputs_with_its_record(
+    case, monkeypatch, where, broken
+):
+    if where:
+        monkeypatch.setattr(where, broken)
+    resp, e = run(case, [PY, "-c", WRITE, "s1.raw", "sub/s2.raw", "s3.raw"])
+    _ends(resp, where)
+    assert len(resp["outputs"]) == 3, resp["outputs"]
+    said = {Path(o["path"]).name: o for o in resp["outputs"]}
+    recorded = _outs(e)
+    for name in ("s1.raw", "s2.raw", "s3.raw"):
+        assert name in said, resp["outputs"]
+        assert said[name] == recorded[name], (said[name], recorded[name])
+
+
+def _listing_fails(*_a, **_k):
+    raise RuntimeError("listing failed")
+
+
+# its outputs can't be listed (output_records raises; it is called after the
+# run only): the reply says it ran, lists none, and says why
+@pytest.mark.parametrize("where, broken", REPLY_FORMS)
+def test_a_reply_whose_outputs_could_not_be_listed_says_so(
+    case, monkeypatch, where, broken
+):
+    if where:
+        monkeypatch.setattr(where, broken)
+    monkeypatch.setattr("sift_common.file_place.output_records", _listing_fails)
+    resp, _ = run(case, [PY, "-c", WRITE, "s1.raw"])
+    _ends(resp, where)
+    assert resp["outputs"] == [], resp
+    want = "it ran (exit 0); its outputs couldn't be listed: listing failed"
+    assert resp["outputs_error"] == want, resp

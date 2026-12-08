@@ -88,10 +88,19 @@ def _python(tmp_path: Path, log: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    "selected,installed", [(True, False), (False, True), (True, True), (False, False)]
+    "selected,installed,kept",
+    [
+        (True, False, False),
+        (False, True, False),
+        (True, True, False),
+        (False, False, False),
+        # the venv is rebuilt, and the old one had it: its dist-info is all
+        # that's left of it
+        (False, False, True),
+    ],
 )
 def test_setup_sift_installs_everything_from_the_lock_opencti_too(
-    tmp_path, selected, installed
+    tmp_path, selected, installed, kept
 ):
     install_dir = tmp_path / "sift-mcp"
     (install_dir / "deps").mkdir(parents=True)
@@ -101,21 +110,27 @@ def test_setup_sift_installs_everything_from_the_lock_opencti_too(
     (os_dir / "scripts").mkdir(parents=True)
     (os_dir / "scripts" / "setup-opensearch.sh").write_text("exit 0\n")
     log = tmp_path / "uv.log"
+    venv = tmp_path / "venv"
+    dist = venv / "lib" / "python3.12" / "site-packages" / "opencti_mcp-1.0.dist-info"
+    if kept:
+        dist.mkdir(parents=True)
     text = SETUP.read_text()
     script = "\n".join(
         [
             STUBS,
             # `uv pip show opencti-mcp` answers whether it's already installed.
             f'uv(){{ echo "$*" >> "{log}"; [ "$2" != show ] || {str(installed).lower()}; }}',
-            f'INSTALL_DIR="{install_dir}"; VHIR_DIR="{tmp_path}/vhir"',
+            f'INSTALL_DIR="{install_dir}"; VHIR_DIR="{tmp_path}/vhir"; VENV_DIR="{venv}"',
             f'VENV_PYTHON="{_python(tmp_path, log)}"',
             f'HOME="{tmp_path}"; USER=x',
+            # setup-sift sources it before these slices; the second ends with pc_finish
+            f'source "{ROOT / "deps" / "python-choice.sh"}"',
             f"INSTALL_TRIAGE=true; INSTALL_RAG=true; INSTALL_OPENCTI={str(selected).lower()}",
             "INSTALL_OPENSEARCH_FLAG=true",
             'TORCH_VARIANT=gpu; TORCH_INSTALLED=""',  # set before this slice in the script
             _slice(
                 text,
-                "# Every third-party package is installed",
+                "# A rebuilt venv gets opencti-mcp again",
                 "# --- Virtual environment ---",
             ),
             _slice(
@@ -140,7 +155,7 @@ def test_setup_sift_installs_everything_from_the_lock_opencti_too(
     assert steps.count("check --strict") == 1 and steps.count("check --final") == 1
     strict = steps.index("check --strict")
     assert steps[strict + 1] == "check --final", steps
-    if not (selected or installed):
+    if not (selected or installed or kept):
         assert not opencti, calls
         return
     # Chosen now, or there already: installed again either way, so an
@@ -165,14 +180,16 @@ def test_setup_sift_installs_everything_from_the_lock_opencti_too(
         ("0.5.31", True),
         ("0.6.0", True),
         ("0.6.8", True),
-        ("0.6.9", False),
-        ("0.7.0", False),
+        ("0.6.9", True),
+        ("0.7.0", True),
+        ("0.8.0", False),
         ("0.12.20", False),
         ("1.0.0", False),
     ],
 )
-def test_uv_older_than_0_6_9_is_refused(tmp_path, installer, version, refused):
-    """0.6.9 is the first with --torch-backend (the CPU PyTorch lock)."""
+def test_uv_older_than_0_8_0_is_refused(tmp_path, installer, version, refused):
+    """0.8.0 is the first with `python install --no-bin` (the private Python);
+    --torch-backend (the CPU PyTorch lock) came in 0.6.9."""
     text = SETUP.read_text() if installer == "setup-sift" else LITE.read_text()
     floor = _slice(text, "# Older uv installs from the lock", "\n\n")
     script = "\n".join(
@@ -186,7 +203,7 @@ def test_uv_older_than_0_6_9_is_refused(tmp_path, installer, version, refused):
     )
     run = _run(script, tmp_path)
     if refused:
-        assert run.returncode == 1 and "older than 0.6.9" in run.stdout, run.stdout
+        assert run.returncode == 1 and "older than 0.8.0" in run.stdout, run.stdout
         assert "--torch-backend" in run.stdout
     else:
         assert run.returncode == 0 and "PASSED" in run.stdout, run.stdout

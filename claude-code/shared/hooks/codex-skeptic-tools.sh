@@ -25,7 +25,7 @@ ALLOWED = {  # Claude's skeptic's tools (agents/finding-skeptic/claude.md), by s
         "get_case_metadata", "list_profiles", "list_reports",
     },
     "sift-mcp": {
-        "check_tools", "get_tool_help", "list_available_tools", "run_command", "suggest_tools",
+        "check_tools", "get_sift_run", "get_tool_help", "list_available_tools", "run_command", "suggest_tools",
     },
     "forensic-rag-mcp": {
         "get_knowledge_stats", "list_knowledge_sources", "search_knowledge",

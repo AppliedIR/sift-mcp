@@ -36,8 +36,10 @@ def parse_json(
 
     try:
         parsed = json.loads(text)
-    except json.JSONDecodeError as e:
-        logger.warning("JSON parse error at position %d: %s", e.pos or 0, e)
+    except (json.JSONDecodeError, RecursionError) as e:
+        # nested past the parser's depth (RecursionError) is not JSON it can read
+        pos = getattr(e, "pos", None) or 0
+        logger.warning("JSON parse error at position %d: %s", pos, e)
         return {
             "data": None,
             "total_entries": 0,

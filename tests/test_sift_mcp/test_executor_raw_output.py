@@ -40,7 +40,8 @@ def test_saved_stdout_and_stderr_are_the_bytes_the_tool_wrote(no_case):
     assert r["output_sha256"] == hashlib.sha256(OUT).hexdigest()
     assert Path(r["stderr_file"]).read_bytes() == ERR
     assert r["stderr_sha256"] == hashlib.sha256(ERR).hexdigest()
-    assert r["stdout"] == OUT.decode("utf-8", errors="replace")  # the response's text
+    shown = OUT.decode("utf-8", "surrogateescape").encode("utf-8", "backslashreplace")
+    assert r["stdout"] == shown.decode("utf-8")  # the response's text, no byte lost
 
 
 def test_the_output_hash_is_there_when_nothing_was_saved(no_case):
@@ -107,7 +108,9 @@ def test_a_hash_of_output_cut_at_the_limit_says_it_covers_a_prefix(
     assert execute(_writes(OUT))["output_sha256_scope"] == "full"
 
 
-def test_run_command_records_the_scope_of_its_output_hash(tmp_path, monkeypatch):
+def _big_run(tmp_path, monkeypatch, in_case: bool) -> tuple[dict, dict]:
+    """run_command writing 50,000 bytes with SIFT_MAX_OUTPUT 20,000: its reply
+    and its audit summary (in a case, or with no case and VHIR_AUDIT_DIR)."""
     home = tmp_path / "home"
     (home / ".vhir").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -115,10 +118,15 @@ def test_run_command_records_the_scope_of_its_output_hash(tmp_path, monkeypatch)
     monkeypatch.setenv("SIFT_MAX_OUTPUT", "20000")
     for var in ("VHIR_CASE_DIR", "VHIR_AUDIT_DIR", "VHIR_ACTIVE_CASE"):
         monkeypatch.delenv(var, raising=False)
-    case = tmp_path / "case"
-    case.mkdir()
-    (case / "CASE.yaml").write_text("case_id: case\nstatus: open\n")
-    (home / ".vhir" / "active_case").write_text(str(case))
+    if in_case:
+        case = tmp_path / "case"
+        case.mkdir()
+        (case / "CASE.yaml").write_text("case_id: case\nstatus: open\n")
+        (home / ".vhir" / "active_case").write_text(str(case))
+        audit = case / "audit"
+    else:
+        audit = tmp_path / "audit"
+        monkeypatch.setenv("VHIR_AUDIT_DIR", str(audit))
     from sift_mcp.server import create_server
 
     script = tmp_path / "big.py"
@@ -129,8 +137,25 @@ def test_run_command_records_the_scope_of_its_output_hash(tmp_path, monkeypatch)
         )
     )
     r = json.loads((r[0] if isinstance(r, tuple) else r)[0].text)
-    s = json.loads((case / "audit" / "sift-mcp.jsonl").read_text().splitlines()[-1])
-    s = s["result_summary"]
+    s = json.loads((audit / "sift-mcp.jsonl").read_text().splitlines()[-1])
+    return r, s["result_summary"]
+
+
+def test_run_command_records_the_scope_of_its_output_hash(tmp_path, monkeypatch):
+    # in a case the output is kept whole: the hash covers every byte, and the
+    # reply holds a head of it
+    r, s = _big_run(tmp_path, monkeypatch, in_case=True)
+    assert s["output_sha256_scope"] == "full" and r["output_sha256_scope"] == "full"
+    assert s["stdout_bytes"] == 50000 and s["held_bytes"] == 20000
+    assert s["output_sha256"] == hashlib.sha256(b"x" * 50000).hexdigest()
+    assert r["held_bytes"] == 20000 and "truncated" not in s
+
+
+def test_run_command_records_the_scope_of_a_cut_output_hash_with_no_case(
+    tmp_path, monkeypatch
+):
+    # no case, no save_output: the memory cap still cuts it, and says so
+    r, s = _big_run(tmp_path, monkeypatch, in_case=False)
     assert s["output_sha256_scope"] == "prefix" and r["output_sha256_scope"] == "prefix"
     assert s["output_sha256"] == hashlib.sha256(b"x" * s["stdout_bytes"]).hexdigest()
 

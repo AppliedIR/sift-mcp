@@ -18,7 +18,8 @@ from sift_common import host_gate as hg
 from sift_common import host_identity as hi
 from sift_common import host_proposal as hp
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+
+from case_dashboard import JSONResponse
 
 _PAGE_DEFAULT = 50
 _PAGE_MAX = 200
@@ -234,7 +235,8 @@ def get_hosts(request: Request) -> JSONResponse:
 
 
 def get_runs(request: Request) -> JSONResponse:
-    """Ingest runs waiting for their hosts, each with what holds it."""
+    """Ingest runs waiting for their hosts, each with what holds it, then those
+    waiting for a place among the running ingests."""
     case_dir, error = _case_or_error()
     if error:
         return error
@@ -246,6 +248,9 @@ def get_runs(request: Request) -> JSONResponse:
         waiting = hg.unresolved(state, units)
         if waiting:
             runs.append({"run_id": run_id, "units": len(units), "unresolved": waiting})
+    for run_id, says in sorted(state.placing.items()):
+        if says and run_id not in state.cancelled:
+            runs.append({"run_id": run_id, "unresolved": [], "place": True})
     return JSONResponse({"obs_offset": state.obs_offset, "runs": runs})
 
 
@@ -263,7 +268,9 @@ def get_host(request: Request) -> JSONResponse:
     history = []
     try:  # non-blocking, the descriptor checked (a refusal: 409)
         for raw in fi.case_lines(Path(case_dir) / hi.DECISIONS, follow=False):
-            text = raw.decode("utf-8")  # split as text mode split: a lone CR too
+            text = raw.decode(
+                "utf-8", "surrogatepass"
+            )  # as _encode writes; a lone CR splits
             for line in io.StringIO(text, newline=None) if "\r" in text else (text,):
                 try:
                     rec = json.loads(line)
@@ -551,6 +558,7 @@ def _confirm_all(
                 "args": {"machines": items, "proposed": True},
             },
             seen,
+            seen_decisions=args.get("seen_decisions"),
         )
         refused = {r["index"]: r["reason"] for r in out.get("refused", [])}
         for i, item in enumerate(items):
@@ -638,15 +646,19 @@ async def post_host_decision(request: Request) -> JSONResponse:
                 )
                 if result.get("refused"):
                     summary += f", {len(result['refused'])} refused"
-                    result["skipped"] = [
+                    result["skipped"] = [  # the names, never a name it made up
                         {
-                            "canonical": (r.get("machine") or {}).get("canonical", ""),
+                            "canonical": ", ".join(
+                                str(p[1]) for p in r.get("pairs") or () if len(p) > 1
+                            ),
                             "reason": r.get("reason", ""),
                         }
                         for r in result["refused"]
                     ]
             else:
-                if run_id not in state.waits or run_id in state.cancelled:
+                if run_id in state.cancelled or (
+                    run_id not in state.waits and run_id not in state.placing
+                ):
                     raise hi.HostLogError(
                         f"no run {run_id!r} is waiting for host confirmation"
                     )
@@ -694,6 +706,7 @@ async def post_host_decision(request: Request) -> JSONResponse:
                 "args": record_args,
             },
             seen,
+            seen_decisions=body.get("seen_decisions"),
         )
     except _Refused as e:
         return JSONResponse({"error": str(e)}, status_code=e.status)
@@ -768,6 +781,9 @@ def _as_seen(state: hi.HostState, op: dict, seen: dict) -> tuple[dict, dict, str
     typed name, the name it resolved to: the job checks it under the case
     lock it holds while it works, and refuses if any differs (or is gone)."""
     op = dict(op)
+    if op["kind"] == "split" and "units" in op and not op.get("key"):
+        # the split-out machine's key: the job's relabel and decision name it
+        op["key"] = hi.new_machine_key()
     typed = op.pop("from_name", None)
     expect: dict[str, str] = {}
     if op["kind"] == "merge" and typed is not None:

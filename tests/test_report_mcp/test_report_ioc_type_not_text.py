@@ -16,7 +16,7 @@ import yaml
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from vhir_cli import keys, ledger
 from vhir_cli.case_io import signed_text
-from vhir_signing import _KEYS, AT, NOT_CHECKED
+from vhir_signing import _KEYS, AT, NOT_CHECKED, hold
 
 F, IOC = "F-tester-001", "IOC-tester-001"
 TYPES = {"None": None, "5": 5, "list-domain-name": ["domain-name"]}
@@ -51,6 +51,7 @@ def _cascade(root, monkeypatch, case_id, t, v):
     (case / "timeline.json").write_text("[]")
     key = _KEYS.setdefault((str(case), "tester"), Ed25519PrivateKey.generate())
     pub = keys.b64(keys.public_raw(key))
+    hold("tester", pub)
     decisions = [
         {"item_id": F, "type": "finding", "decision": "approve", "status_after": "APPROVED",
          "coupled_from": None, "content_snapshot": signed_text(finding, "finding"),

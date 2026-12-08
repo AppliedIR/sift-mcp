@@ -161,6 +161,12 @@ _MASQUERADE_TARGETS = {
     "cmd.exe",
     # notepad.exe excluded — MSIX Store version installs to WindowsApps
     "sethc.exe",
+    # --- Accessibility features (ATT&CK T1546.008; sethc and atbroker above) ---
+    "displayswitch.exe",
+    "magnify.exe",
+    "narrator.exe",
+    "osk.exe",
+    "utilman.exe",
 }
 
 
@@ -206,6 +212,7 @@ def calculate_file_verdict(
     directory_known_for_file: bool = False,
     dir_normalized: str = "",
     filename: str = "",
+    component_folder_unverified: bool = False,
 ) -> VerdictResult:
     """
     Calculate verdict for a file/path check (offline analysis only).
@@ -221,6 +228,7 @@ def calculate_file_verdict(
         is_protected_process: True if filename matches a protected process name
         directory_known_for_file: True if this directory is a known location for this filename
         dir_normalized: Unused, retained for API compatibility
+        component_folder_unverified: KnownGoodDB.winsxs_component_unverified
 
     Returns:
         VerdictResult with verdict, reasons, and confidence
@@ -265,6 +273,14 @@ def calculate_file_verdict(
 
     # Priority 5: Known Windows binary in unexpected directory
     if filename_in_baseline and not path_in_baseline:
+        if component_folder_unverified:
+            reasons.append(
+                "component folder not in baseline; version and hash unverifiable;"
+                " compare the file's signature"
+            )
+            return VerdictResult(
+                verdict=Verdict.UNKNOWN, reasons=reasons, confidence="low"
+            )
         if directory_known_for_file:
             # Known directory for this file, just not this exact path
             # (e.g., different WinSxS version)

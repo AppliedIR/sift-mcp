@@ -256,8 +256,8 @@ def test_low_only_when_nothing_checked_supports_the_verdict(srv, pp, expected): 
     )
 
 
-# A baseline that also holds svchost.exe in a WinSxS folder: a protected name is read against
-# its valid_paths only, so an 8.3 folder that could be that WinSxS folder changes nothing
+# A baseline that also holds svchost.exe in a WinSxS folder: that path is a default place,
+# while an 8.3 folder that could be it is still read against svchost's valid_paths
 SXS = (
     "C:\\Windows\\WinSxS\\amd64_microsoft-windows-services-svchost_31bf3856ad364e35"
     "_10.0.19041.1_none_1a2b3c4d5e6f7a8b\\svchost.exe"
@@ -298,19 +298,21 @@ def srv_sxs(tmp_path_factory):
     return WindowsTriageServer(config=config)
 
 
+SXS_WRONG = dict(PROTECTED_WRONG, reasons=wrong_place("svchost.exe"))
+# a protected name at a baseline path is in its default place
+SXS_BASELINE = dict(
+    verdict="EXPECTED", confidence="high", path_in_baseline=True, finding_types=[]
+)
+
+
 @pytest.mark.parametrize(
-    "path",
+    "path, expected",
     [
-        SXS,
-        "C:\\Windows\\WinSxS\\AMD64_~1\\svchost.exe",
-        "C:\\Windows\\WinSxS\\AMD64_~9\\svchost.exe",
+        (SXS, SXS_BASELINE),
+        ("C:\\Windows\\WinSxS\\AMD64_~1\\svchost.exe", SXS_WRONG),
+        ("C:\\Windows\\WinSxS\\AMD64_~9\\svchost.exe", SXS_WRONG),
     ],
     ids=["long", "AMD64_~1", "AMD64_~9"],
 )
-def test_a_protected_name_is_read_against_its_own_places_only(srv_sxs, path):
-    check(
-        srv_sxs,
-        CF,
-        {"path": path},
-        dict(PROTECTED_WRONG, reasons=wrong_place("svchost.exe")),
-    )
+def test_a_protected_name_is_read_against_its_own_places_only(srv_sxs, path, expected):
+    check(srv_sxs, CF, {"path": path}, expected)

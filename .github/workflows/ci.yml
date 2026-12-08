@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,6 +48,11 @@ jobs:
           pip install -e packages/case-mcp
           pip install -e packages/report-mcp
           pip install -e packages/case-dashboard
+
+      # The gateway runs on uvloop in production (uvicorn takes it when it is
+      # installed); deps/vhir.lock and deps/vhir-cpu.lock ship 0.23.0
+      - name: Install uvloop (the version the installer's locks ship)
+        run: pip install "uvloop==0.23.0"
 
       # forensic-rag: not installed in CI (chromadb has fragile transitive
       # deps). Tests and conftest import rag_mcp at module level.

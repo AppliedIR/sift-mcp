@@ -28,9 +28,10 @@ from pathlib import Path
 from typing import Any
 
 from .ingest import (
+    ScanResult,
     _is_in_bundled_dir,
     _sanitize_id,
-    get_document_records,
+    read_document_records,
     scan_knowledge_folder,
 )
 from .utils import (
@@ -120,14 +121,43 @@ class SyncResult:
     records_removed: int = 0
     record_count: int = 0
     committed: bool = False  # this run wrote the commit point
+    # (relative path, why): a file that couldn't be read, and a folder that
+    # couldn't be listed. Neither is read as empty: their records are kept.
+    unreadable: list[tuple[str, str]] = field(default_factory=list)
+    unlistable: list[tuple[str, str]] = field(default_factory=list)
 
 
-def examiner_files(knowledge_dir: Path) -> dict[str, Path]:
+# The legacy records of an unreadable note are held by its resolved path
+# (cleanup_shipped), so a folder moved since they were written doesn't hold
+# them. Every warning that says records are kept says so in these words.
+UNLESS_MOVED = "unless the knowledge folder has moved since they were written"
+KEPT_UNTIL_READ = (
+    f"Its earlier records are kept, {UNLESS_MOVED}; it is added again once it can "
+    "be read."
+)
+FOLDER_KEPT = f"its files weren't read, and their records are kept, {UNLESS_MOVED}."
+
+
+def unread_lines(sync: SyncResult) -> list[str]:
+    """Each file a sync couldn't read and each folder it couldn't list, with
+    why: never read as empty, so the records each one had stay in the store."""
+    return [
+        f"{rel}: not indexed: {why}. {KEPT_UNTIL_READ}" for rel, why in sync.unreadable
+    ] + [
+        f"{rel}: the folder couldn't be listed ({why}); {FOLDER_KEPT}"
+        for rel, why in sync.unlistable
+    ]
+
+
+def examiner_files(
+    knowledge_dir: Path, scan: ScanResult | None = None
+) -> dict[str, Path]:
     """The examiner's knowledge-folder files: every supported file outside a
     .bundled directory, by path relative to the folder."""
+    scan = scan or scan_knowledge_folder(knowledge_dir)
     return {
         str(p.relative_to(knowledge_dir)): p
-        for p in scan_knowledge_folder(knowledge_dir).supported
+        for p in scan.supported
         if not _is_in_bundled_dir(p, knowledge_dir)
     }
 
@@ -152,7 +182,19 @@ def sync_examiner_store(
     udir = user_dir(data_dir)
     result = SyncResult()
     committed = is_committed(data_dir)
-    files = examiner_files(knowledge_dir)
+    scan = scan_knowledge_folder(knowledge_dir)
+    files = examiner_files(knowledge_dir, scan)
+    blind = [p for p, _ in scan.unlistable]
+    result.unlistable = [
+        (os.path.relpath(p, knowledge_dir), why) for p, why in scan.unlistable
+    ]
+
+    def gone(rel: str) -> bool:
+        """Deleted: not in the scan, and not inside a folder it couldn't list."""
+        return rel not in files and not any(
+            (knowledge_dir / rel).is_relative_to(b) for b in blind
+        )
+
     if check_only:
         state = read_state(udir / "user_state.json") if committed else _empty_state()
         known = state["files"]
@@ -162,7 +204,7 @@ def sync_examiner_store(
             for r in files
             if r in known and compute_file_hash(files[r]) != known[r].get("hash")
         )
-        result.deleted = sorted(r for r in known if r not in files)
+        result.deleted = sorted(r for r in known if gone(r))
         return result
 
     udir.mkdir(parents=True, exist_ok=True)
@@ -193,19 +235,23 @@ def sync_examiner_store(
         for rel, path in sorted(files.items()):
             entry = known.get(rel)
             if entry is None or not set(entry.get("record_ids") or []) <= have:
-                result.new.append(rel)
+                kind = result.new
             elif compute_file_hash(path) != entry.get("hash"):
-                result.modified.append(rel)
+                kind = result.modified
             else:
                 continue
-            records = get_document_records(path, source_prefix="user")
+            records, why = read_document_records(path, source_prefix="user")
+            if why:  # named; its old records and state stay, so it's read again
+                result.unreadable.append((rel, why))
+                continue
+            kind.append(rel)
             if records and encode is None:
                 raise RuntimeError("no embedding model to add examiner records")
             texts = [r["text"] for r in records]
             changes.append((rel, path, entry, records, encode(texts) if texts else []))
 
         for rel in sorted(known):
-            if rel not in files:
+            if gone(rel):
                 ids = known.pop(rel).get("record_ids") or []
                 if ids:
                     collection.delete(ids=ids)
@@ -287,14 +333,17 @@ def cleanup_shipped(
     knowledge_dir: Path,
     collection: Any,
     log: Callable[[str], None] = logger.info,
+    unread: SyncResult | None = None,
 ) -> int:
     """Remove the examiner's records from the shipped store, once user/ is
     committed. Repeatable. Returns the number of records removed.
 
     The shipped state keeps only bundled files; every user_*/ingested_* id it
-    doesn't list is deleted from ir_knowledge. A lite install's state in the
-    package's data/ is renamed, so an older version sees the examiner's files
-    as new again.
+    doesn't list is deleted from ir_knowledge, except the records of a file
+    ``unread`` (the sync before) couldn't read, or that lies in a folder it
+    couldn't list: unknown, not deleted, they go once the file is read into
+    user/. A lite install's state in the package's data/ is renamed, so an
+    older version sees the examiner's files as new again.
     """
     if not is_committed(data_dir):
         return 0
@@ -303,7 +352,7 @@ def cleanup_shipped(
     bundled = {
         rel: entry
         for rel, entry in state["files"].items()
-        if _is_in_bundled_dir(knowledge_dir / rel, knowledge_dir)
+        if _bundled_or_unknown(knowledge_dir / rel, knowledge_dir)
     }
     if bundled != state["files"]:
         state["files"] = bundled
@@ -314,6 +363,20 @@ def cleanup_shipped(
         for i in collection.get(include=[])["ids"]
         if _EXAMINER_ID.match(i) and i not in keep
     ]
+    named = [*unread.unreadable, *unread.unlistable] if unread else []
+    # both sides resolved: one folder spelled two ways (relative, "..", a
+    # link) is still one folder. A held path that won't resolve stays as
+    # spelled; a record's file that won't resolve (None) can't be placed, so
+    # it is held too: unknown, not deleted
+    held = [_resolved(knowledge_dir / rel) or knowledge_dir / rel for rel, _ in named]
+    if stale and held:  # a record's file, from its metadata
+        got = collection.get(ids=stale, include=["metadatas"])
+        files = {
+            i: _resolved(Path(m["file"]))
+            for i, m in zip(got["ids"], got["metadatas"], strict=True)
+            if (m or {}).get("file")
+        }
+        stale = [i for i in stale if i not in files or not _within(files[i], held)]
     if stale:
         in_user = _user_ids(data_dir)
         gone = sorted(
@@ -343,6 +406,47 @@ def cleanup_shipped(
         package_state.rename(package_state.with_name("user_state.json.migrated"))
         log(f"  Renamed {package_state} to user_state.json.migrated")
     return len(stale)
+
+
+def _resolved(path: Path) -> Path | None:
+    """``path`` resolved; None when resolution doesn't finish. A symlink loop
+    makes a strict resolve raise (RuntimeError to Python 3.12, OSError from
+    3.13), as an unsearchable folder does; a non-strict one, for a path that
+    no longer exists, raises on a loop to 3.12 and from 3.13 returns the link
+    itself. A result that is still a link didn't finish either."""
+    try:
+        real = path.resolve(strict=True)
+    except FileNotFoundError:  # gone (a moved folder): resolved as far as it goes
+        try:
+            real = path.resolve()
+        except (RuntimeError, OSError):
+            return None
+    except (RuntimeError, OSError):
+        return None
+    return None if real.is_symlink() else real
+
+
+def _bundled_or_unknown(path: Path, root: Path) -> bool:
+    """Kept by the cleanup: in a .bundled directory, or where that can't be
+    told (a stat inside an unsearchable folder raises before Python 3.13)."""
+    try:
+        return _is_in_bundled_dir(path, root)
+    except OSError:
+        return True  # unknown, not deleted
+
+
+def cleanup_failed(sync: SyncResult, error: BaseException) -> str:
+    """What a writer says when the shipped store's cleanup fails after the
+    examiner store committed: the store was updated; the cleanup wasn't done."""
+    return (
+        f"Examiner store updated ({sync.record_count} records), but cleaning its "
+        f"records out of the shipped store failed: {type(error).__name__}: {error}"
+    )
+
+
+def _within(file: Path | None, held: list[Path]) -> bool:
+    """A record's file is held: under a held path, or unplaceable (None)."""
+    return file is None or any(file.is_relative_to(h) for h in held)
 
 
 def _user_ids(data_dir: Path) -> set[str]:

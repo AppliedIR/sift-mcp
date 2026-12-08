@@ -6,10 +6,12 @@ entry can be compared with a hash in another.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
 import os
+import socket
 import stat
 import threading
 import uuid
@@ -23,6 +25,7 @@ INLINE_LIMIT = 1_000_000_000  # bytes a tool call may hash before it answers
 # a folder input's members, hashed in the call before the tool runs
 FOLDER_BYTES = 2_000_000_000
 FOLDER_FILES = 10_000
+PROGRAM_BYTES = 1 << 20  # the largest script a run keeps a copy of
 _CHUNK = 1 << 20
 
 
@@ -269,12 +272,26 @@ def _file_key(path: str) -> tuple:
 
 def _start(key: tuple, paths, case_dir: str, requested_by: str) -> str:
     """The id of the job hashing `paths` (one path, or a list) for this case in
-    this process: the running one for the same key, else a new daemon thread."""
+    this process: the running one for the same key, else a new daemon thread,
+    whose `hash_started` entry, written first, records the process that runs
+    it (see `hash_job_states`)."""
+    from sift_common.audit import AuditWriter
+
     key = (os.path.realpath(case_dir), key)
     with _jobs_lock:
         if key in _jobs:
             return _jobs[key]
         job_id = _jobs[key] = f"hash-{uuid.uuid4().hex[:16]}"
+    writer = AuditWriter("file-identity", audit_dir=str(Path(case_dir) / "audit"))
+    n = 1 if isinstance(paths, str) else len(paths)
+    logged = writer.log(
+        tool="hash_started",
+        params={"path": paths} if isinstance(paths, str) else {"files": n},
+        result_summary={"files": n},
+        extra={"job_id": job_id, "requested_by": requested_by, **_runner()},
+    )
+    if logged is None:
+        logger.warning("hash_started (%s) was not recorded", job_id)
     threading.Thread(
         target=_job,
         args=(key, job_id, paths, case_dir, requested_by),
@@ -282,6 +299,104 @@ def _start(key: tuple, paths, case_dir: str, requested_by: str) -> str:
         daemon=True,
     ).start()
     return job_id
+
+
+_BOOT_ID = "/proc/sys/kernel/random/boot_id"
+
+
+def _boot_id() -> str:
+    """This boot's id: a new one at every boot. "" where there's none."""
+    try:
+        with open(_BOOT_ID, encoding="ascii") as f:
+            return f.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
+_GONE = (errno.ENOENT, errno.ESRCH)  # no such process
+
+
+def _proc_start(pid: int) -> str | None:
+    """When the process `pid` started, in clock ticks after boot (field 22 of
+    /proc/<pid>/stat): "" when no process has that pid, or only a zombie
+    does; None when that can't be told (its stat file can't be read, or its
+    line is short). With the pid it names one process of this boot: a pid
+    used again has another start time."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        return "" if e.errno in _GONE else None
+    # the fields after the ")" that ends the command name start at field 3
+    fields = raw.rsplit(b")", 1)[-1].split()
+    if len(fields) < 20:
+        return None
+    if fields[0] in (b"Z", b"X"):
+        return ""
+    return fields[19].decode("ascii", "replace")
+
+
+def _runner() -> dict:
+    """The process a job starts in: its pid and start time, the host and boot."""
+    pid = os.getpid()
+    return {
+        "pid": pid,
+        "proc_start": _proc_start(pid) or "",
+        "host": socket.gethostname(),
+        "boot_id": _boot_id(),
+    }
+
+
+def hash_job_states(case_dir, job_ids) -> dict[str, str]:
+    """Whether each job, by its `hash_started` entry in this case, can still
+    close, for a job whose result isn't recorded: "running" while the process
+    that runs it does (the same host, boot, pid and start time); "ended" when
+    that process is gone (the same host, and another boot, or no process with
+    that pid and start time); "undecided" for a job started on another host (a
+    case copied or opened elsewhere: its processes can't be seen from here),
+    or with no start entry, or one missing what it's judged by, or whose
+    process can't be read from here. Only the process is judged: a job whose
+    closing entry wasn't written while its process still runs reads
+    "running"."""
+    job_ids = list(job_ids)  # read twice below: an iterator would be spent
+    wanted = set(job_ids)
+    started: dict[str, dict] = {}
+    try:
+        lines = case_lines(Path(case_dir) / "audit" / "file-identity.jsonl")
+        for line in lines:
+            if b'"hash_started"' not in line:
+                continue  # a result: parsed only when a job's start may be in it
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or entry.get("tool") != "hash_started":
+                continue
+            job_id = entry.get("job_id")
+            if isinstance(job_id, str) and job_id in wanted:
+                started[job_id] = entry
+    except (OSError, ValueError):  # NotRegularFile is a ValueError
+        pass
+    here = {"host": socket.gethostname(), "boot_id": _boot_id()}
+    return {j: _job_state(started.get(j), here) for j in job_ids}
+
+
+def _job_state(row: dict | None, here: dict) -> str:
+    if row is None or not here["host"] or row.get("host") != here["host"]:
+        return "undecided"
+    pid, start, boot = row.get("pid"), row.get("proc_start"), row.get("boot_id")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return "undecided"
+    if not (isinstance(start, str) and start and isinstance(boot, str) and boot):
+        return "undecided"
+    if not here["boot_id"]:
+        return "undecided"
+    if boot != here["boot_id"]:
+        return "ended"
+    now = _proc_start(pid)
+    if now is None:
+        return "undecided"
+    return "running" if now == start else "ended"
 
 
 def _now() -> str:

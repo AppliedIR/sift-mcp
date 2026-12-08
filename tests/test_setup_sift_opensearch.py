@@ -2,9 +2,10 @@
 
 The setup's failure was a [WARN] mid-output: the summary was silent and the
 installer exited 0, leaving an opensearch backend registered with no
-cluster. These run the installer's own OpenSearch block, summary and exit
-with every external command stubbed and a setup script that exits as told,
-never the installer.
+cluster. These run the installer's own OpenSearch block, summary and exit,
+never the installer: uv, git, docker, groups, sudo, sg and the summary's
+SIFT tools check are stubbed, and the setup script exits as told. The
+summary's python3 (gateway.yaml, here not there) is not stubbed.
 """
 
 from __future__ import annotations
@@ -13,8 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
-SCRIPT = Path(__file__).parent.parent / "setup-sift.sh"
+from setup_sift_script import SCRIPT, top_level
 
 
 def _slice(text: str, start: str, end: str | None) -> str:
@@ -43,10 +43,15 @@ def _install(
             "uv(){ return 0; }; git(){ return 0; }; " + docker,
             "groups(){ echo examiner; }; sudo(){ return 0; }",
             'sg(){ bash -c "$3"; }',
+            # the SIFT tools check, the summary's one timeout: it finds nothing
+            # (a stub to keep the test hermetic and fast, not product behaviour)
+            "timeout(){ return 1; }",
             f'HOME="{tmp_path}"; INSTALL_DIR="{tmp_path}/sift-mcp"; VENV_PYTHON=python3',
             "USER=examiner; INSTALL_OPENSEARCH_FLAG=true; INSTALL_ERRORS=0; LOCKED=()",
-            "REMOTE_MODE=false; AUTOSTART=true; TIER_DISPLAY=x; EXAMINER_NAME=x",
+            "REMOTE_MODE=false; GW_SERVICE_ENABLED=true; TIER_DISPLAY=x; EXAMINER_NAME=x",
             "CASE_DIR=x; GATEWAY_PORT=4508; GATEWAY_CONFIG=x; EZ_FAILED=",
+            # the summary reads gateway.yaml again with the installer's own GW_READ
+            top_level("GW_READ"),
             _slice(text, "# --- OpenSearch MCP", "# --- OpenCTI (optional)"),
             _slice(text, "\n# Summary\n", "# Data Maintenance"),
             _slice(text, "# Exit with error", None),
@@ -93,3 +98,23 @@ def test_a_setup_without_snapshots_says_so_not_that_indexing_fails(
         f" can't save indices. Re-run: bash {script}"
     ) in summary, summary
     assert "evidence indexing won't work" not in run.stdout
+
+
+@pytest.mark.parametrize("docker_group", [True, False], ids=["bash", "sg"])
+def test_a_setup_stopped_over_kept_data_says_to_bring_the_password_file_back(
+    tmp_path, docker_group
+):
+    # setup-opensearch.sh exits 4 when OpenSearch has data but no
+    # ~/.vhir/opensearch.yaml: it writes no new password and names the two ways on
+    run = _install(tmp_path, setup_exit=4, docker_group=docker_group)
+    assert "SETUP-RAN" in run.stdout, run.stdout + run.stderr
+    assert run.returncode == 1, run.stdout
+    script = f"{tmp_path}/sift-mcp/../opensearch-mcp/scripts/setup-opensearch.sh"
+    warn = "[WARN] OpenSearch setup stopped: it has data but no ~/.vhir/opensearch.yaml (see above)."
+    assert warn in run.stdout
+    summary = run.stdout[run.stdout.index("=== Installation Complete ===") :]
+    assert (
+        "[ERROR] OpenSearch setup stopped: put the old ~/.vhir/opensearch.yaml back, or"
+        f" reset its data (see its message above). Then re-run: bash {script}"
+    ) in summary, summary
+    assert "[ERROR] OpenSearch setup failed" not in run.stdout

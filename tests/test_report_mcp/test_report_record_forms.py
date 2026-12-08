@@ -168,8 +168,11 @@ def _call(rs, tool, args):
     return content if isinstance(content, dict) else json.loads(content[0].text)
 
 
-def _save(rs):
-    return _call(rs, "save_report", {"filename": "r.md", "content": CONTENT})
+def _save(rs, profile=None):
+    """The profile omitted (full), or `profile`: a case with no approved,
+    verified record saves only a status report."""
+    given = {} if profile is None else {"profile": profile}
+    return _call(rs, "save_report", {"filename": "r.md", "content": CONTENT, **given})
 
 
 def _listing(case):
@@ -196,9 +199,9 @@ def _refuses(rs, case, names, whys, remedies):
     assert _listing(case) == before, "reports/ changed"
 
 
-def _saved_block(rs, case):
+def _saved_block(rs, case, profile=None):
     """The save's verification block lines, after checking it saved them."""
-    got = _save(rs)
+    got = _save(rs, profile)
     assert got.get("status") == "saved", got
     saved = (case / "reports" / "r.md").read_text()
     block = got["verification_block"]
@@ -269,7 +272,10 @@ def _timeline_failure(form, kind):
 def test_save_report_writes_on_each_form(rs, tmp_path, monkeypatch, form, name, kind):
     case = _case(tmp_path, monkeypatch, kind)
     _spoil(case / name, form)
-    block = _saved_block(rs, case)
+    # a DRAFT case, or a spoiled timeline.json (the case fails verification),
+    # counts no approved record: a status report
+    status = kind == "draft" or name == "timeline.json"
+    block = _saved_block(rs, case, "status" if status else None)
     failure = _timeline_failure(form, kind) if name == "timeline.json" else None
     case_level = [ln for ln in block if ln.startswith("Case-level: ")]
     if failure:
@@ -301,6 +307,6 @@ def test_save_report_writes_with_a_500_deep_timeline_file(
 ):
     case = _case(tmp_path, monkeypatch, kind)
     _spoil(case / "timeline.json", DEEP)
-    block = _saved_block(rs, case)
+    block = _saved_block(rs, case, "status")  # the case fails verification
     assert "Case-level: MALFORMED_RECORD: timeline.json entry 1 isn't a record" in block
     assert WITHHELD in block, block

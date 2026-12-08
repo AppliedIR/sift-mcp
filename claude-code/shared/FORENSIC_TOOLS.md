@@ -805,6 +805,8 @@ tcpick -r capture.pcap -yP   # Payload
 ### netcat
 **Path:** `/usr/bin/netcat` (also `nc`)
 
+run_command refuses nc/ncat (full mode); in lite mode they run in the shell.
+
 ```bash
 nc -l -p 4444                # Listen
 nc host 4444 < file          # Send file

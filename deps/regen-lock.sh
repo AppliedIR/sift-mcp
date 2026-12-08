@@ -75,7 +75,7 @@ NO_EMIT=()
 for p in "${FIRST_PARTY[@]}"; do NO_EMIT+=(--no-emit-package "$p"); done
 compile() {  # paths in the output are relative to $WORK, so they don't vary
     (cd "$WORK" && uv pip compile lock.in -c holds.txt "$@" \
-        --universal --python-version 3.10 --no-header "${NO_EMIT[@]}" --quiet)
+        --universal --python-version 3.11 --no-header "${NO_EMIT[@]}" --quiet)
 }
 
 # Each pin with its markers, the hash continuation dropped.

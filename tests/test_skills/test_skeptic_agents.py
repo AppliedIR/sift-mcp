@@ -122,6 +122,14 @@ def test_the_claude_allowlist_names_only_mcp_tools_and_no_case_state_tool():
     assert "mcp__wintools-mcp__get_windows_run" in tools
 
 
+def test_the_claude_allowlist_names_every_run_collector():
+    """A run past its first wait answers with an id; the skeptic re-running
+    a cited command collects it with that runner's collector."""
+    tools = _claude()[0]["tools"].split(", ")
+    collectors = {"mcp__sift-mcp__get_sift_run", "mcp__wintools-mcp__get_windows_run"}
+    assert collectors - set(tools) == set()
+
+
 @pytest.mark.parametrize("server", sorted(SOURCES))
 def test_every_tool_a_backend_serves_is_allowed_or_left_off_by_name(server):
     served = _served(ROOT / SOURCES[server])

@@ -21,23 +21,23 @@ Monorepo for all SIFT-side Valhuntir components. 11 packages: forensic-mcp, case
 
 Valhuntir is a forensic investigation platform that connects AI to structured MCP tools, enforces human-in-the-loop review, and maintains a complete audit trail from evidence to finding to report.
 
-The platform is **LLM client agnostic** — connect any locally installed MCP-compatible client through the gateway. Supported clients include Claude Code and Codex (agents with a shell, set up with Valhuntir's controls), self-hosted LibreChat and Open WebUI (MCP-only, with a locked configuration), and any client that supports Streamable HTTP transport with Bearer token authentication. The client must run on your machine or local network — cloud-hosted services cannot reach internal gateway addresses. Forensic discipline is provided structurally at the gateway and MCP layer, not through client-specific prompt engineering, so the same rigor applies regardless of which AI model or client drives the investigation.
+The platform is **LLM client agnostic** — connect any locally installed MCP-compatible client through the gateway. Supported clients are Claude Code and Codex (agents with a shell, set up with Valhuntir's controls) and self-hosted LibreChat (MCP-only, with a locked configuration). Other clients that support Streamable HTTP transport with Bearer token authentication can be pointed at the gateway by hand, unsupported. The client must run on your machine or local network — cloud-hosted services cannot reach internal gateway addresses. Forensic discipline is provided structurally at the gateway and MCP layer, not through client-specific prompt engineering, so the same rigor applies regardless of which AI model or client drives the investigation.
 
-With [opensearch-mcp](https://github.com/AppliedIR/opensearch-mcp), evidence is parsed programmatically and indexed into OpenSearch, giving the LLM purpose-built query tools instead of consuming billions of tokens reading raw artifacts. A 30-host triage collection with 50 million records becomes instantly searchable. Triage baseline and threat intelligence enrichment run programmatically — zero LLM tokens consumed. OpenSearch integration is optional but recommended for investigations at scale.
+With [opensearch-mcp](https://github.com/AppliedIR/opensearch-mcp), evidence is parsed programmatically and indexed into OpenSearch, giving the LLM purpose-built query tools instead of consuming billions of tokens reading raw artifacts. Triage baseline and threat intelligence enrichment run programmatically — zero LLM tokens consumed. OpenSearch integration is optional but recommended for investigations at scale.
 
-> Looking for a simpler setup without the gateway or OpenSearch? See [Valhuntir Lite](#valhuntir-lite).
+> Looking for a simpler setup without the gateway or OpenSearch? See [Valhuntir Lite](#valhuntir-lite) (deprecated; removed in 0.7.0).
 
 ### What You Get
 
 - **Gateway** with auth + lifecycle management (every SIFT backend behind one endpoint; [MCP Tools](#mcp-tools) lists sift-mcp's tools)
-- **Evidence indexing** — 15 parsers (evtx, EZ tools, Volatility, JSON, CSV, W3C, and more) with deterministic dedup and full provenance (via opensearch-mcp)
+- **Evidence indexing** — 16 parsers (evtx, EZ tools, Volatility, JSON, CSV, W3C, and more) with deterministic dedup and full provenance (via opensearch-mcp)
 - **Structured querying** — case summary, search, aggregation, timeline, field enumeration, detection listing (via opensearch-mcp)
 - **Programmatic enrichment** — triage baseline validation and threat intelligence stamping at index scale, zero LLM tokens (via opensearch-mcp)
 - **Examiner Portal** — 8-tab browser UI for review, approval, and commit (findings, timeline, hosts, accounts, evidence, IOCs, TODOs, overview) with keyboard shortcuts, search, provenance chain display, and signing in the browser (the passphrase never leaves it)
 - **IOC auto-extraction** from findings with approval cascade
 - **Evidence provenance chain** linking findings back to registered evidence through audited tool executions
 - **RAG search** — 22K+ forensic records (Sigma, MITRE ATT&CK, LOLBAS, Atomic Red Team, and more)
-- **Windows baseline validation** — offline file/process/service validation against 2.6M known-good records
+- **Windows baseline validation** — offline file validation against about 2.7 million baseline files, plus process and service checks
 - **Case management** — init, activate, close, backup with SHA-256 manifest and verification
 - **Structured JSON case files** with integrity verification
 - **Formal report generation** (6 profiles) with Zeltser IR Writing guidance
@@ -137,7 +137,7 @@ When the LLM client runs on a different machine, install with `--remote` to gene
 
 ### Deployment Configurations
 
-All configurations run on a SIFT Workstation (Ubuntu-based) with Python 3.10+.
+All configurations run on a SIFT Workstation (Ubuntu-based) with Python 3.11+.
 
 | Configuration | What runs on SIFT | RAM (min) | RAM (recommended) | Best for |
 |---|---|---|---|---|
@@ -145,7 +145,9 @@ All configurations run on a SIFT Workstation (Ubuntu-based) with Python 3.10+.
 | **Valhuntir (remote OpenSearch)** | Gateway + backends; OpenSearch on separate host | 16 GB SIFT, 8 GB OS host | 16 GB SIFT, 16 GB OS host | Larger cases, persistent clusters |
 | **Valhuntir + Windows** | Above + wintools-mcp on Windows VM | +8 GB Windows | +8 GB Windows | Full artifact coverage |
 | **Valhuntir + REMnux** | Above + remnux-mcp on REMnux VM | +4 GB REMnux | +8 GB REMnux | Malware analysis |
-| **[Valhuntir Lite](#valhuntir-lite)** | No gateway, no OpenSearch — stdio MCPs only | 8 GB | 16 GB | Quick setup, smaller investigations |
+| **[Valhuntir Lite](#valhuntir-lite)** (deprecated; removed in 0.7.0) | No gateway, no OpenSearch — stdio MCPs only | 8 GB | 16 GB | Quick setup, smaller investigations |
+
+These figures are guidance. The database download checks free disk space first, and stops, changing nothing, when it is short.
 
 **Where the RAM goes (all-in-one Valhuntir):**
 
@@ -155,13 +157,13 @@ All configurations run on a SIFT Workstation (Ubuntu-based) with Python 3.10+.
 - Evidence parsing during ingest: 1-4 GB (spikes during large ingests)
 - OS + Docker overhead: ~2 GB
 
-The gateway and every tool it runs share a limit of 75% of RAM. At that limit, the process using the most memory, normally the tool run, is stopped, and the run's reply says so; the gateway keeps running.
+The gateway and every tool it runs share a limit of 75% of RAM. At that limit, the process using the most memory, normally the tool run, is stopped, and the run's reply says so; the gateway keeps running. If the gateway's own process is the one stopped, systemd restarts it 5 seconds later.
 
-Disk space: ~14 GB for RAG + triage databases, plus evidence and OpenSearch indices.
+Disk space: ~8 GB for RAG + triage databases (~12.5 GB with the `--gpu` PyTorch build), plus evidence and OpenSearch indices.
 
 ### Valhuntir Installation
 
-Requires Python 3.10+ and sudo access. The installer handles everything: MCP servers, gateway, vhir CLI, the ledger and signing-key folders, examiner identity, and LLM client configuration. When you select Claude Code, the forensic controls listed above are deployed automatically.
+Requires Python 3.11+ and sudo access. The installer handles everything: MCP servers, gateway, vhir CLI, the ledger and signing-key folders, examiner identity, and LLM client configuration. When you select Claude Code, the forensic controls listed above are deployed automatically.
 
 **Quick** — Core platform only, no databases (~70 MB):
 
@@ -169,10 +171,10 @@ Requires Python 3.10+ and sudo access. The installer handles everything: MCP ser
 curl -fsSL https://raw.githubusercontent.com/AppliedIR/sift-mcp/main/quickstart.sh -o /tmp/vhir-quickstart.sh && bash /tmp/vhir-quickstart.sh
 ```
 
-**Recommended** — Adds the RAG knowledge base (22,000+ records from 23 authoritative sources) and Windows triage databases (2.6M baseline records). Requires ~14 GB disk space:
+**Recommended** — Adds the RAG knowledge base (22,000+ records from 23 authoritative sources) and Windows triage databases (about 2.7 million baseline files). Requires ~8 GB disk space with the default CPU PyTorch build, or ~12.5 GB with `--gpu`:
 
-- ~7 GB — ML dependencies (PyTorch, CUDA) required by the RAG embedding model
-- ~6 GB — Windows triage baseline databases (2.6M rows, decompressed)
+- ML dependencies required by the RAG embedding model. PyTorch takes 0.7 GB with the CPU build (the default on a new install) or 5.4 GB with `--gpu` (CUDA, needs an NVIDIA GPU)
+- ~6 GB — Windows triage baseline databases (about 2.7 million baseline files, decompressed)
 - ~1 GB — RAG index, source code, and everything else
 
 ```
@@ -196,11 +198,13 @@ bash /tmp/vhir-quickstart.sh --recommended --opensearch
 
 If opensearch-mcp is already cloned alongside sift-mcp, the installer detects and installs it automatically — no flag needed.
 
-**Dependency versions** — The installers and `vhir update` install every third-party package at the version and hash listed in `deps/vhir.lock`, and require uv 0.6.0 or newer. An install from an earlier release may still have OpenCTI's old client, pycti, which nothing uses any more: the installers and `vhir update` leave it in place and print the command that removes it.
+**Dependency versions** — The installers and `vhir update` install every third-party package at the version and hash listed in `deps/vhir.lock`, and require uv 0.8.0 or newer. An install from an earlier release may still have OpenCTI's old client, pycti, which nothing uses any more: the installers and `vhir update` leave it in place and print the command that removes it.
 
 Behind a package mirror (`PIP_INDEX_URL` or `UV_INDEX_URL`) that serves files different from PyPI's, the lock's hashes don't match and the install stops with a hash error. Use a mirror that serves PyPI's original files, or regenerate the lock against your mirror with `deps/regen-lock.sh`.
 
 ## Valhuntir Lite
+
+> **Deprecated:** Valhuntir Lite (`quickstart-lite.sh`) and wintools-mcp's standalone mode (`setup-windows.ps1 -Standalone`) are deprecated and will be removed in 0.7.0. Use the full Valhuntir install.
 
 In its simplest form, Valhuntir Lite provides Claude Code with forensic knowledge and instructions on how to enforce forensic rigor, present findings for human review, and audit actions taken. MCP servers enhance accuracy by providing authoritative information — a forensic knowledge RAG and a Windows triage database — plus optional OpenCTI threat intelligence and REMnux malware analysis.
 
@@ -212,10 +216,10 @@ cd sift-mcp
 ./quickstart-lite.sh --quick
 ```
 
-**Recommended** — Adds the RAG knowledge base (22,000+ records from 23 authoritative sources) and Windows triage databases (2.6M baseline records). Requires ~14 GB disk space:
+**Recommended** — Adds the RAG knowledge base (22,000+ records from 23 authoritative sources) and Windows triage databases (about 2.7 million baseline files). Requires ~8 GB disk space with the default CPU PyTorch build, or ~12.5 GB with `--gpu`:
 
-- ~7 GB — ML dependencies (PyTorch, CUDA) required by the RAG embedding model
-- ~6 GB — Windows triage baseline databases (2.6M rows, decompressed)
+- ML dependencies required by the RAG embedding model. PyTorch takes 0.7 GB with the CPU build (the default on a new install) or 5.4 GB with `--gpu` (CUDA, needs an NVIDIA GPU)
+- ~6 GB — Windows triage baseline databases (about 2.7 million baseline files, decompressed)
 - ~1 GB — RAG index, source code, and everything else
 
 ```
@@ -236,14 +240,14 @@ claude
 
 - **Forensic discipline** — CLAUDE.md + FORENSIC_DISCIPLINE.md + reference docs
 - **Prompt reinforcement** — forensic rules injected on every prompt
-- **Audit trail** — JSONL logs with SHA-256 hashes for every MCP query, and for each Bash command run while a case is active
+- **Audit trail** — JSONL logs with SHA-256 hashes for every MCP query, and for each Bash command run while a case is active, including failed and denied ones (an existing install gets this on a re-run that replaces its settings.json: answer y, or use -y)
 - **RAG search** — 22K+ forensic records (Sigma, MITRE ATT&CK, LOLBAS, Atomic Red Team, and more)
 - **Windows baseline validation** — offline file/process validation against known_good.db
 - **Case management** — `/case init`, `/case open`, `/case status`, `/case list`, `/case close`
 - **Post-install verification** — `/welcome` validates setup and orients you
 - **Optional add-ons** — OpenCTI, REMnux, Microsoft Learn, Zeltser IR Writing
 
-No gateway, no sandbox, no deny rules. Claude runs forensic tools directly via Bash. Forensic discipline is suggested and reinforced via prompt hooks and reference documents, but Claude Code can choose to ignore them.
+No gateway and no sandbox; the only deny rules stop Claude's shell from running `vhir approve` and `vhir reject`. Claude runs forensic tools directly via Bash. Forensic discipline is suggested and reinforced via prompt hooks and reference documents, but Claude Code can choose to ignore them.
 
 ### Optional Add-ons
 
@@ -266,7 +270,7 @@ Every tool call follows the same pipeline: denylist check, safe execution, outpu
 graph LR
     REQ["MCP tool call"] --> DENY{"Denylist<br/>Check"}
     DENY -->|"denied"| REJECT["Rejected"]
-    DENY -->|"allowed"| EXEC["subprocess.run()<br/>shell=False"]
+    DENY -->|"allowed"| EXEC["subprocess.Popen()<br/>shell=False"]
     EXEC --> PARSE["Parse Output"]
     PARSE --> CAT{"In Catalog?"}
     CAT -->|"yes"| ENRICH["FK Enrichment"]
@@ -295,7 +299,7 @@ sift-mcp's core tools: discovery tools plus one generic execution tool.
 |------|-------------|
 | `run_command` | Execute any forensic tool (denied binaries are blocked) |
 
-All 30+ per-tool wrappers (Zimmerman suite, Sleuth Kit, Volatility, etc.) are consolidated into `run_command`. A small denylist blocks system-destructive binaries. Tools listed in the catalog get enriched responses with forensic-knowledge data. Uncataloged tools execute with basic response envelopes.
+All 30+ per-tool wrappers (Zimmerman suite, Sleuth Kit, Volatility, etc.) are consolidated into `run_command`. A short denylist refuses a few programs by exact name (the list is `denied_binaries` in [`packages/sift-mcp/data/catalog/security.yaml`](packages/sift-mcp/data/catalog/security.yaml)). Tools listed in the catalog get enriched responses with forensic-knowledge data. Uncataloged tools execute with basic response envelopes.
 
 ## What Can You Ask?
 
@@ -356,7 +360,7 @@ Every tool response is wrapped in a structured envelope enriched by forensic-kno
 
 | Field | Description |
 |-------|-------------|
-| `audit_id` | Unique ID for referencing in findings (`sift-{examiner}-YYYYMMDD-NNN`) |
+| `audit_id` | Unique ID for referencing in findings (`sift-{examiner}-YYYYMMDD-{ulid}`) |
 | `caveats` | Tool-specific limitations from FK |
 | `advisories` | What the artifact does NOT prove, common misinterpretations |
 | `corroboration` | Suggested cross-references grouped by purpose |
@@ -365,12 +369,12 @@ Every tool response is wrapped in a structured envelope enriched by forensic-kno
 
 ## Execution Security
 
-A denylist blocks destructive system commands (mkfs, dd, fdisk, shutdown, etc.). When Claude Code is the LLM client, additional deny rules block Edit/Write to case data files (findings.json, timeline.json, approvals.jsonl, etc.), a PreToolUse hook refuses Bash commands that would delete or overwrite case records, `audit/` or evidence files (rm, mv, cp, truncate, shred, redirections and find -delete, through sudo/env/chains/cd; not `bash -c`, xargs, scripts, `tee`, in-place editors (`sed -i`, `perl -i`), `>&`, variables, backquotes, a quoted `"$(...)"`, an operand after a `$(...)` inside an argument, anything after a `#` comment (on later lines too), `timeout -s`/`env -u` options, an option value placed after the operands of cp, install or ln (`--suffix .bak`, `-m 0644`), a single-operand `ln` (the link is created in the current folder), or a `cd` in a subshell or one that fails, and a quoted `'>'` is read as a redirection and a quoted `'x$'` before `\(` can be misread: a best-effort check, not a security boundary), and findings.json and timeline.json are set to chmod 444 after every write. All other binaries can execute. This follows the REMnux MCP philosophy: VM/container isolation is the security boundary, not in-band command filtering.
+An accident guard on the program name refuses some system-destructive binaries; the list is `denied_binaries` in [`packages/sift-mcp/data/catalog/security.yaml`](packages/sift-mcp/data/catalog/security.yaml). Names are checked as the command or behind sudo, timeout, nice, nohup, stdbuf or time, past their options; behind those wrappers, the program's own option checks (`sed -i`, `tar -x`, `find -delete`) and the awk program-text check run as on the bare command, and options refused for every program (`-e`, `--exec`) still are. Behind a wrapper, a device path the program may take is refused. Programs that start the program their arguments name (`setsid`, `taskset`, `chroot`, `xargs`, `wine`) are refused by name, and `dotnet` is refused unless it starts an EZ tool's `.dll` in the Zimmerman tools folder, which is then judged as that tool. run_command checks each command's arguments against the case rules before it starts. When Claude Code is the LLM client, additional deny rules block Edit/Write to case data files (findings.json, timeline.json, approvals.jsonl, etc.), a PreToolUse hook refuses rm, mv, cp, truncate, shred, redirections and find -delete in Bash commands when a path they name resolves to case records, `audit/` or evidence files, including through sudo, env, command chains and cd, and findings.json and timeline.json are set to chmod 444 after every write. All other binaries can execute. This follows the REMnux MCP philosophy: VM/container isolation is the security boundary, not in-band command filtering.
 
 Additional protections:
-- `subprocess.run(shell=False)` — no shell, no arbitrary command chains
-- Argument sanitization — shell metacharacters blocked
-- Path validation — input paths under /proc, /sys, /dev, /etc, /boot, ~/.vhir, ~/.ssh, ~/.claude, ~/.claude.json (and its `.vhir-backup-*` copies), ~/.agents, ~/.codex, ~/.config/opencti-mcp (the threat-intel token) and /var/lib/vhir are refused, including bare names in the working folder (so a search pattern that names one, such as `grep .ssh log.txt` run from the home folder, is refused too). Defence in depth only: text inside `python -c` or `bash -c`, recursive reads of a parent folder (`tar ~`), and a symlinked home folder or `~/.claude` aren't checked
+- `subprocess.Popen` with an argument list (`shell=False`) — run_command adds no shell of its own
+- Flag checks — selected flags that make a tool run a command or edit in place (`-e`, `find -exec`, `sed -i`) are refused, and so are awk's own `system()`, `getline` and pipes. A long option that abbreviates a refused one is refused too (`--scrip`, `tar --extr`, `sed --in-pl`), and for a program that reads any prefix and spelling of its parameter names (`pwsh`), so is any of those for a refused one (`-encodedc`, `--ec`, `-ec:…`). For a program that reads one-dash long options (`nmap`, `gawk`), their one-dash spellings are refused the same way (`nmap -script`). ssh, scp and sftp take `-o` settings from a fixed set only (a setting that starts a local program, such as `ProxyCommand`, is refused however it is spelled), refuse a config file (`-F`), ssh's `-I`, and, for scp and sftp, `-S` and `-D` (and sftp's `-b` command file); ip refuses `netns exec`, `vrf exec` and a command file (`-batch`); exiftool runs read-only: it refuses a tag write or copy (`-Comment=`, `-FileName<…`, `-Comment>Directory`), an import (`-csv=`, `-json=`), a tag copy from another file (`-tagsFromFile`, `-addTagsFromFile`), `-overwrite_original`, a text file written beside each source file (`-w`, `-W`, `-textOut`, `-tagOut`), `-api`, `-use`, `-geotag`, `-delete_original`, `-restore_original`, `-stay_open`, the write modifiers `-P` and `-wm`, and an argument or config file (`-@`, `-config`). For every tool, an argument that starts with a non-ASCII dash is refused. These are selected restrictions, not a shell filter. With `shell=False`, no shell is added between the request and the program.
+- Path validation — input paths under /proc, /sys, /dev, /etc, /boot, ~/.vhir, ~/.ssh, ~/.claude, ~/.claude.json (and its `.vhir-backup-*` copies), ~/.agents, ~/.codex, ~/.config/opencti-mcp (the threat-intel token) and /var/lib/vhir are refused, including bare names in the working folder (so a search pattern that names one, such as `grep .ssh log.txt` run from the home folder, is refused too). A path given to an output option (`-o`, `--output`, or a tool's own, such as `tshark -w` or `nmap -oN`) is refused under those protected paths and at a dot-file or dot-folder in the home folder (`~/.bashrc`, `~/.config`), and must be inside the active case folder (with no case active, under /tmp or the working folder), also when the option is abbreviated (`--out`), attached (`-o<path>`), in a cluster of short options (`-uo<path>`, `-ro <path>`) or, for a program that reads one-dash long options, spelled with one dash, and when the path is a bare name (`-o .bashrc`, in the working folder). A tshark `-o` preference whose name has "file" in it (`-o tls.debug_file:<path>`) is refused outside the case as an output is, also one that is read (`tls.keylog_file`: keep the key log in the case)
 - `rm` protection — case directories protected from deletion
 - Case-data protection — commands that would delete or overwrite case records, `audit/` or evidence files are refused (rm, mv, cp, install, ln, tee, truncate, shred, unlink, also under sudo, nice, nohup, time, timeout and stdbuf); `bash -c`, `python -c`, `dd`, a tool's own output options, a wrapper option that takes a value (`timeout -s KILL`, `stdbuf -o 0`, `sudo --user`), an attached or combined `-t` (`-t<dir>`, `-ft <dir>`), an option value placed after the operands of cp, install or ln (`--suffix .bak`, `-m 0644`), a single-operand `ln` (the link is created in the current folder) and an evidence file that is a symlink to a file outside the cases dir are not checked
 - Output truncation — large output capped
@@ -398,7 +402,7 @@ Some analysis tools have flag restrictions enforced by `security.py`: `find` blo
 
 - SIFT Workstation (Ubuntu-based) — for Valhuntir
 - Any Linux/macOS machine — for Valhuntir Lite
-- Python 3.10+
+- Python 3.11+
 - Docker — for OpenSearch (Valhuntir with evidence indexing)
 - sudo access (required for Valhuntir's ledger and signing-key folders under `/var/lib/vhir/`)
 - Forensic tools installed via SIFT package or manually
@@ -406,7 +410,7 @@ Some analysis tools have flag restrictions enforced by `security.py`: `find` blo
 ### External Dependencies
 
 - **opensearch-mcp** (https://github.com/AppliedIR/opensearch-mcp) — Evidence indexing and querying. Optional but recommended. Detected automatically by `setup-sift.sh` when cloned alongside sift-mcp.
-- **Zeltser IR Writing MCP** (https://website-mcp.zeltser.com/mcp) — Required for report generation (Valhuntir). The `vhir setup client` wizard configures this automatically. HTTPS, no authentication required.
+- **Zeltser IR Writing MCP** (https://website-mcp.zeltser.com/mcp) — Recommended for report writing: `generate_report` returns guidance that names its tools. Reports generate and save without it. The `vhir setup client` wizard configures this automatically. HTTPS, no authentication required.
 - **MS Learn MCP** (https://learn.microsoft.com/api/mcp) — Optional. Provides Microsoft documentation search.
 
 ## Configuration
@@ -416,6 +420,9 @@ Some analysis tools have flag restrictions enforced by `security.py`: `find` blo
 | `SIFT_TIMEOUT` | `600` | Default command timeout in seconds |
 | `SIFT_TOOL_PATHS` | (none) | Extra binary search paths (colon-separated) |
 | `SIFT_HAYABUSA_DIR` | `/opt/hayabusa` | Hayabusa install location |
+| `SIFT_MAX_OUTPUT` | `52428800` (50 MiB) | Most bytes of a run's output held in memory; with no kept output (no case, no save_output) the run stops there |
+| `SIFT_DISK_FLOOR` | `2147483648` (2 GiB) | Free bytes kept on a kept output's filesystem: below it the writing stops and the run is stopped (unless it already ended); the reply's `cut_reason` names the cut |
+| `SIFT_MAX_SAVED` | `21474836480` (20 GiB) | Most bytes of one run's kept output: past it the run is stopped (unless it already ended), and the bytes kept (exactly this many) stay with their sha256; the reply's `cut_reason` names the cut |
 | `VHIR_CASE_DIR` | (none) | Active case directory — enables audit trail. Falls back to `~/.vhir/active_case` if unset. |
 | `VHIR_CASES_DIR` | (none) | Root directory containing all cases |
 | `VHIR_EXAMINER` | (none) | Examiner identity for evidence IDs and audit |
@@ -427,7 +434,7 @@ When installed with `--remote`, `setup-sift.sh` generates a local CA and gateway
 
 Remote clients join via platform-specific setup scripts. The installer prints per-OS commands with a join code. See the [Deployment Guide](https://appliedir.github.io/Valhuntir/deployment/) for details.
 
-Without `--remote`, the gateway listens on `127.0.0.1` only. Auth tokens are still generated but optional for localhost.
+Without `--remote`, the gateway listens on `127.0.0.1` only. A bearer token is still generated and written to `gateway.yaml`, and the gateway requires it on local requests too.
 
 ## Security Considerations
 
@@ -435,7 +442,7 @@ All Valhuntir components are assumed to run on a private forensic network, prote
 
 Any data loaded into the system or its component VMs, computers, or instances runs the risk of being exposed to the underlying AI. Only place data on these systems that you are willing to send to your AI provider.
 
-Outgoing Internet connections are required for report generation (Zeltser IR Writing MCP) and optionally used for threat intelligence (OpenCTI, MISP) and documentation (MS Learn MCP). No incoming connections from external systems should be allowed.
+Outgoing Internet connections are used for report-writing guidance (Zeltser IR Writing MCP), and optionally for threat intelligence (OpenCTI, MISP) and documentation (MS Learn MCP). No incoming connections from external systems should be allowed.
 
 Valhuntir is designed so that AI interactions flow through MCP tools, enabling security controls and audit trails. Clients with direct shell access (like Claude Code) can also operate outside MCP, but `vhir setup client` deploys forensic controls for Claude Code: a kernel-level sandbox restricts Bash writes, deny rules block Edit/Write to case data files, a PreToolUse hook refuses Bash commands that would delete or overwrite case records or evidence (a best-effort check of listed commands), a PostToolUse hook records each Bash command to the audit trail while a case is active, provenance enforcement ensures findings are traceable to evidence, and every examiner decision is signed into the case's ledger, which `vhir review --verify` checks (what that does and doesn't show is in the security model's stated limits). Claude Code's deny rules and sandbox limit that client's own tools, not other programs running as the examiner's user. Valhuntir is not designed to defend against a malicious AI or to constrain the AI client that you deploy.
 
@@ -443,11 +450,11 @@ Valhuntir is designed so that AI interactions flow through MCP tools, enabling s
 
 Every MCP tool call is logged to a per-backend JSONL file in the case `audit/` directory with a unique evidence ID (`{backend}-{examiner}-{date}-{ulid}`). When Claude Code is the client, a PostToolUse hook additionally records each Bash command run while a case is active to `audit/claude-code.jsonl`.
 
-Reference lookups that have no audit entry (forensic-mcp's discipline and playbook lookups, `get_procedure`, sift-mcp's `list_available_tools` and `check_tools`, and, under Claude Code, each skill load) are logged one line each to `~/.vhir/logs/lookups.jsonl`: the time, the server, the tool, the active case's name and the tool's short arguments. It never holds tool output or evidence. It's outside every case, so it's never part of an export, a bundle or a report. A skill loaded by Codex isn't logged there, because Codex has no skill hook.
+Reference lookups that have no audit entry (forensic-mcp's discipline and playbook lookups except `get_investigation_framework`, which has a case audit entry; `get_procedure`; sift-mcp's `list_available_tools` and `check_tools`; and, under Claude Code, each skill load) are logged one line each to `~/.vhir/logs/lookups.jsonl`: the time, the server, the tool, the active case's name and the tool's short arguments. It never holds tool output or evidence. It's outside every case, so it's never part of an export, a bundle or a report. A skill loaded by Codex isn't logged there, because Codex has no skill hook.
 
 ### Evidence Artifacts
 
-Findings should include an `artifacts` list showing the actual evidence — source file, tool command, and raw output. The `audit_id` from the tool response ties each artifact to a specific audit trail entry, and the `source` file must be registered in the evidence registry. Findings without artifacts (analytical conclusions, exclusions) can use `supporting_commands` instead.
+Findings should include an `artifacts` list showing the actual evidence — source file, tool command, and raw output. The `audit_id` from the tool response ties each artifact to a specific audit trail entry. `source` names where the content came from; the tie to registered evidence is traced from the artifact's `audit_id`. Findings without artifacts (analytical conclusions, exclusions) can use `supporting_commands` instead.
 
 ### Provenance
 
@@ -457,8 +464,10 @@ When a finding is staged, `record_finding()` classifies its provenance by scanni
 |------|------------------------------|-------------|
 | MCP | MCP backend audit log | System-witnessed (highest) |
 | HOOK | Claude Code hook log (`claude-code.jsonl`) | Framework-witnessed |
-| SHELL | Not in audit trail — provided via `supporting_commands` | Self-reported |
+| SHELL | In an audit file no backend writes (a `hook-` id: any file but `claude-code.jsonl`), or via `supporting_commands` | Self-reported |
 | NONE | Not found anywhere | Rejected by hard gate |
+
+`supporting_commands` are self-reported: each one is recorded in forensic-mcp's audit log with a `shell-` ID and graded Self-reported.
 
 The tier is a gate, not stored on the finding: findings with NONE provenance and no supporting commands are rejected. Each evidence artifact is also traced to registered evidence through the links the case recorded (a registered path or folder manifest, a run's recorded inputs and outputs by path and hash, a recorded mount) and graded FULL, DECLARED (the AI said so), AMBIGUOUS (more than one recorded origin, each named), BROKEN (with where and why) or CITED-UNVERIFIED (the quote couldn't be verified against the cited operation's recorded output); the finding's grade is its worst artifact's, and an item merged from another case is IMPORTED. The **Evidence Provenance Chain** in the Examiner Portal, `vhir review` and the report show each chain from finding back to registered evidence.
 
@@ -479,7 +488,7 @@ Report generation uses the report-mcp package with data-driven profiles:
 | `findings` | Detailed approved findings |
 | `status` | Quick status for standups |
 
-`generate_report()` produces structured JSON with case data, IOC aggregation, MITRE ATT&CK mapping, and Zeltser IR Writing guidance. The LLM renders narrative sections using Zeltser's IR templates. Reports only include APPROVED findings — provenance, confidence, and other internal working notes are stripped.
+`generate_report()` produces structured JSON with case data, IOC aggregation, MITRE ATT&CK mapping, and Zeltser IR Writing guidance. The LLM renders narrative sections using Zeltser's IR templates. Reports include only approved findings that verify against the case's signed decisions. Confidence, audit IDs and review metadata (who approved and when, the skeptic challenge) are stripped; each finding's artifacts are kept with their provenance grades. The summary counts every finding, whatever its status.
 
 ## Evidence Handling
 

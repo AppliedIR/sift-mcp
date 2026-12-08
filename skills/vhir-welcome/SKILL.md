@@ -37,7 +37,9 @@ instead. Do NOT warn about PATH — the installer already told the user
 to restart their shell.
 
 It hits the gateway `/health` endpoint and returns per-backend status
-with tool counts. Report the results.
+with tool counts. Report the results. A backend it shows as still
+starting is in the gateway's own start: report it as starting, not as
+a failure.
 
 If the gateway is not responding, stop immediately:
 "Gateway not reachable. Check: `vhir service status`"
@@ -81,14 +83,14 @@ as returned by the tool.
 
 Explain:
 ```
-Valhuntir is conversation driven. Ask Claude to do anything:
+Valhuntir is conversation driven. Ask the AI to do anything:
 - "Create a case called incident-001"
 - "Register this evidence file"
 - "Run volatility on this memory dump"
 - "What artifacts indicate credential dumping?"
 - "Generate an executive report"
 
-Claude handles almost everything through MCP tools. No need to
+The AI handles almost everything through MCP tools. No need to
 memorize lots of commands or tool names.
 
 The only CLI-only operations:
@@ -98,8 +100,9 @@ The only CLI-only operations:
   vhir config --setup-password Set your passphrase and signing key
   vhir config --reset-password Change your passphrase
 
-These are for YOU at the terminal. Claude's settings deny it vhir approve
-and vhir reject, and your passphrase is read from the terminal.
+These are for YOU at the terminal: your passphrase is read from it.
+Claude Code: its settings deny it vhir approve and vhir reject.
+Codex: requirements.toml's deny_read keeps it from the signing key.
 ```
 
 Do NOT add PATH warnings, export suggestions, or notes about `vhir`
@@ -110,9 +113,9 @@ not being in PATH. The installer already handles PATH messaging.
 Explain the approval workflow:
 ```
 How findings work:
-1. Claude discovers evidence and presents it to you
+1. The AI discovers evidence and presents it to you
 2. You discuss and refine the interpretation
-3. Claude calls record_finding() — staged as DRAFT
+3. The AI calls record_finding() — staged as DRAFT
 4. Open the Examiner Portal to review: `vhir portal` or http://localhost:4508/portal/
 5. Approve, edit, or reject findings from the portal
 6. Sign: `vhir approve --review` or the portal's Commit (your passphrase)
@@ -130,14 +133,15 @@ Explain case creation and the sandbox model:
 ```
 To begin your first investigation:
 
-1. Create a case — ask Claude: "Create a case called incident-001"
-2. Exit this session (/exit or Ctrl+C)
+1. Create a case — ask the AI: "Create a case called incident-001"
+2. Exit this session
 3. cd into the case directory: cd cases/incident-001
-4. Start Claude Code again: claude
-   Tip: claude --continue resumes your most recent session.
-        claude --resume lets you pick from past sessions.
+4. Start your client again there:
+Claude Code: /exit or Ctrl+C, then claude. claude --continue resumes
+your most recent session; claude --resume lets you pick one.
+Codex: codex -p valhuntir. codex resume lets you pick a past session.
 
-*** IMPORTANT: Always start Claude Code from within the case    ***
+*** IMPORTANT: Always start your client from within the case    ***
 *** directory. The sandbox restricts all commands to this        ***
 *** directory tree. Launching from elsewhere bypasses case       ***
 *** isolation and forensic controls.                            ***
@@ -256,8 +260,8 @@ Controls:
   Audit hook:     OK
   Sandbox denyWrite: OK (N paths)
 
-To start: ask Claude to create a case, then exit, cd into the
-case directory, and restart Claude Code.
+To start: ask the AI to create a case, then exit, cd into the
+case directory, and restart your client there.
 ```
 
 Under Codex, the Gateway lines are "Backends: N of M answered", then

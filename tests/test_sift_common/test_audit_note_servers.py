@@ -29,15 +29,30 @@ import pytest
 import report_mcp.server as rms
 from sift_common.audit import AuditWriter
 
-NO_CASE = "not recorded: no case was active for this call"
-RAN = "The call itself ran; calling it again repeats it."
+NO_CASE = (
+    "not recorded: no case was active, not a failure, but this reply can never be "
+    "cited; ask the examiner to activate a case, then run the call again if it "
+    "changed nothing."
+)
+RAN = (
+    "The call itself ran, but this reply is the only record that it did, and it has "
+    'no audit_id. Stop and tell the examiner, as "When a tool or the harness fails" '
+    "in your instructions says; calling it again repeats the call and "
+)
+RAN_SAVED = (
+    "The call itself ran, but its audit entry may not have been saved, and this "
+    'reply has no audit_id. Stop and tell the examiner, as "When a tool or the '
+    'harness fails" in your instructions says; calling it again repeats the call '
+    "and "
+)
 FAILED = "Audit write failed — not recorded: "
+FAILS = f"{RAN_SAVED}fails the same way."
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX files")
 
 
 def _gone(path) -> str:
-    return f"not recorded: {path} is no longer a case (no CASE.yaml). {RAN}"
+    return f"not recorded: {path} is no longer a case (no CASE.yaml). {RAN}isn't recorded either."
 
 
 class _Server:
@@ -244,7 +259,7 @@ def test_a_fifo_audit_file_names_its_cause(home, tmp_path):
         os.close(held_fifo.fd)
     assert "is not a regular file" in reply["warning"], reply
     reply = _todo(tmp_path / "unheld", home, lambda log, case: os.mkfifo(log))
-    assert reply["warning"].startswith(FAILED) and reply["warning"].endswith(RAN)
+    assert reply["warning"].startswith(FAILED) and reply["warning"].endswith(FAILS)
     assert f"[Errno {errno.ENXIO}]" in reply["warning"], reply
 
 
@@ -285,7 +300,7 @@ def test_reasoning_not_recorded_says_why(state, home, tmp_path):
     if state == "no_case":
         _no_case(reply)
     elif state == "fifo":
-        assert reply["warning"].startswith(FAILED) and reply["warning"].endswith(RAN)
+        assert reply["warning"].startswith(FAILED) and reply["warning"].endswith(FAILS)
     else:
         assert reply["warning"] == expected and "audit" not in reply, reply
 
@@ -392,7 +407,7 @@ def test_an_undecodable_pointer_is_a_write_failure_naming_it(site, home):
         assert reply["success"] is True, reply
     warning = reply.get("warning", "")
     assert warning.startswith(FAILED) and "can't decode" in warning, reply
-    assert warning.endswith(RAN), reply
+    assert warning.endswith(FAILS), reply
 
 
 # --- a case moved away between its check and the op folder --------------------

@@ -14,6 +14,7 @@ HTTP on loopback) whose `slow` tool outlasts the deadline.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import selectors
@@ -25,7 +26,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from mcp import types
-from sift_gateway.backends import http_backend, stdio_backend
+from sift_deadline import patch_deadline
 from sift_gateway.mcp_endpoint import create_backend_mcp_server, create_mcp_server
 from sift_gateway.rest import rest_routes
 from sift_gateway.server import Gateway
@@ -55,9 +56,15 @@ STANDIN = textwrap.dedent(
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         sock.listen(16)  # a connection now waits for uvicorn, never refused
-        print(sock.getsockname()[1], flush=True)
+
+        class Server(uvicorn.Server):
+            async def startup(self, sockets=None):
+                await super().startup(sockets=sockets)
+                if self.started:  # answering now: only then the port goes out
+                    print(sock.getsockname()[1], flush=True)
+
         app = m.streamable_http_app()
-        uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
+        Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
     """
 )
 
@@ -75,31 +82,53 @@ def standin(tmp_path):
     return path
 
 
+@contextlib.contextmanager
+def _remote(standin):
+    """The HTTP stand-in on loopback, and its port once it answers (however
+    long a busy box takes to start it, so the gateway's own start bound
+    isn't spent on that); killed and waited on however the block ends."""
+    proc = subprocess.Popen(
+        [sys.executable, "-I", str(standin), "http"], stdout=subprocess.PIPE
+    )
+    try:
+        yield proc, int(proc.stdout.readline())
+    finally:
+        proc.kill()
+        proc.wait(10)
+        proc.stdout.close()
+
+
 @pytest.fixture
 async def gateway(request, standin, monkeypatch):
-    kind = request.param
-    remote = None
-    if kind == "stdio":
-        args = ["-I", str(standin), "stdio"]
-        config = {"type": "stdio", "command": sys.executable, "args": args}
-        monkeypatch.setattr(stdio_backend, "_TOOL_CALL_TIMEOUT", DEADLINE)
-    else:
-        remote = subprocess.Popen(
-            [sys.executable, "-I", str(standin), "http"], stdout=subprocess.PIPE
-        )
-        port = int(remote.stdout.readline())
-        config = {"type": "http", "url": f"http://127.0.0.1:{port}/mcp"}
-        monkeypatch.setattr(http_backend, "_TOOL_CALL_TIMEOUT", DEADLINE)
-    gw = Gateway({"backends": {"standin": config}})
-    gw._notify_backend_case = AsyncMock()
-    await gw.start()
-    try:
-        yield gw
-    finally:
-        await gw.stop()
-        if remote is not None:
-            remote.terminate()
-            remote.wait(10)
+    patch_deadline(monkeypatch, deadline=DEADLINE)
+    with contextlib.ExitStack() as stack:  # the stand-in goes on every outcome
+        if request.param == "stdio":
+            args = ["-I", str(standin), "stdio"]
+            config = {"type": "stdio", "command": sys.executable, "args": args}
+        else:
+            proc, port = stack.enter_context(_remote(standin))
+            # also if this fixture's async teardown never runs
+            request.addfinalizer(lambda: (proc.kill(), proc.wait(10)))
+            config = {"type": "http", "url": f"http://127.0.0.1:{port}/mcp"}
+        gw = Gateway({"backends": {"standin": config}})
+        gw._notify_backend_case = AsyncMock()
+        await gw.start()
+        try:
+            yield gw
+        finally:
+            await gw.stop()
+
+
+@pytest.mark.parametrize("ends", ["passes", "fails"])
+def test_no_http_standin_survives_the_test_however_it_ends(standin, ends):
+    with contextlib.suppress(AssertionError):
+        with _remote(standin) as (proc, port):
+            pid = proc.pid
+            os.kill(pid, 0)  # running, on its port
+            assert port > 0
+            assert ends == "passes"  # "fails" ends the block as a failed test
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 async def _mcp(server, name: str, arguments: dict) -> str:
@@ -206,7 +235,7 @@ def test_a_call_held_past_an_hour_is_ended_only_by_the_backends_deadline(
     with the loop's clock skipping to each timer, a call held for an hour is
     ended by its backend's deadline and by nothing before it."""
     deadline = 3601
-    monkeypatch.setattr(stdio_backend, "_TOOL_CALL_TIMEOUT", deadline)
+    patch_deadline(monkeypatch, deadline=deadline)
     config = {"type": "stdio", "command": sys.executable, "args": []}
     gw = Gateway({"backends": {"standin": config}})
     gw._tool_map["slow"] = "standin"

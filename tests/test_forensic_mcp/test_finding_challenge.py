@@ -245,7 +245,7 @@ def test_a_check_without_the_skeptics_tool_output_is_stored_as_not_run(
         {**FINDING, "challenged": {"outcome": "stands", "skeptic_audit_ids": ids}}
     )
     marker = _stored(case, result)["challenged"]
-    assert marker["outcome"] == "stands"
+    assert marker["outcome"] == "not_challenged"
     assert marker["checks"] == [{"name": "skeptic re-run", "result": "not run",
                                  "audit_ids": kept,
                                  **({"ran": {SKEPTIC: "run_command {}"}} if kept else {}),
@@ -271,15 +271,118 @@ def test_skeptic_ids_also_listed_as_the_finding_s_own_are_named_as_such(case):
         "list the skeptic's ids only in `challenged`"
     )
     marker = _stored(case, result)["challenged"]
-    assert marker["outcome"] == "revised"
+    assert marker["outcome"] == "not_challenged"
     assert marker["checks"][0]["reason"] == reason
     parts = result["warning"].split(" | ")
     assert any(sha1 in p for p in parts)
     assert [p for p in parts if p.startswith("challenged:")] == [
-        f"challenged: skeptic re-run: not run ({reason})."
+        'challenged: every stored check is "not run" (sent as revised); '
+        "stored as not challenged.",
+        f"challenged: skeptic re-run: not run ({reason}).",
     ]
     assert "unverified" not in result["warning"]
     assert "tool output" not in result["warning"]
+
+
+def _c(n: int, result, ids: list, reason: str | None = None) -> dict:
+    return {"name": f"c{n}", "result": result, "audit_ids": ids,
+            **({"reason": reason} if reason else {})}  # fmt: skip
+
+
+NOT_CHALLENGED = "not_challenged"
+
+
+@pytest.mark.parametrize(
+    "challenged, finding_ids, stored_as",
+    [({"outcome": "stands", "checks": [_c(n, "consistent", [OWN]) for n in (1, 2, 3)]},
+      [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "checks": [_c(1, "not run", [], "no evtx"),
+                                       _c(2, "not run", [], "no mft")]},
+      [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "checks": [_c(1, "consistent", [ELSEWHERE])]},
+      [OWN], NOT_CHALLENGED),
+     ({"outcome": "revised", "checks": [_c(1, "consistent", [OWN])]}, [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "skeptic_audit_ids": [OWN]}, [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "checks": [_c(1, "consistent", [SHELL])]}, [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "checks": [_c(1, "consistent", [SKEPTIC, ELSEWHERE])]},
+      [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "checks": [_c(n, "consistent", [OWN]) for n in range(1, 21)]
+       + [_c(21, "consistent", [SKEPTIC])]}, [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "skeptic_audit_ids": []}, [OWN], NOT_CHALLENGED),
+     ({"outcome": "revised", "skeptic_audit_ids": [SKEPTIC]}, [OWN, SKEPTIC], NOT_CHALLENGED),
+     ("the described example", [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "checks": ["x", _c(2, 5, [SKEPTIC]),
+                                       _c(3, "probably fine", [SKEPTIC])]},
+      [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "contradiction": "a reading differs",
+       "checks": [_c(1, "consistent", [OWN])]}, [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "checks": [_c(1, "consistent", [SKEPTIC])]}, [OWN], "stands"),
+     ({"outcome": "stands", "checks": [_c(1, "consistent", [SKEPTIC]),
+                                       _c(2, "consistent", [OWN])]}, [OWN], "stands"),
+     ({"outcome": "contested", "contradiction": "differs",
+       "checks": [_c(1, "contradicts", [OWN])]}, [OWN], "contested"),
+     ({"outcome": "stands", "checks": [_c(1, "nothing found", [SKEPTIC])]}, [OWN], "stands"),
+     ({"outcome": "stands", "checks": []}, [OWN], NOT_CHALLENGED),
+     ({"outcome": "stands", "checks": [_c(1, "contradicts", [SKEPTIC])]}, [OWN], "stands"),
+     ({"outcome": "stands", "checks": [_c(n, "consistent", [SKEPTIC]) for n in range(1, 22)]},
+      [OWN], "stands"),
+     ({"outcome": "contested", "contradiction": "differs",
+       "checks": [_c(1, "contradicts", [])]}, [OWN], "contested"),
+     ({"outcome": "withdrawn", "contradiction": "differs",
+       "checks": [_c(1, "contradicts", [OWN])]}, [OWN], "withdrawn"),
+     ({"outcome": "not_challenged", "reason": "no skeptic available"},
+      [OWN], NOT_CHALLENGED),
+     (None, [OWN], "REJECTED")],
+    ids=["L1 own id x3", "L2 every check sent not run", "L3 id not in trail",
+         "L4 revised own id", "L5 0.6.4 own id", "L9 shell self-report",
+         "L12 skeptic and unverified id", "L13 the one that ran is past the cap",
+         "E2 0.6.4 no ids", "E3 0.6.4 ids also the finding's", "E5 described, own id",
+         "E6 every check malformed", "L14 own id and a contradiction",
+         "L6 control: a re-run", "L7 control: one of two ran",
+         "L8 control: contested own id", "L10 control: nothing found",
+         "L11 control: no checks", "K1 control: contradicts ran",
+         "K2 control: 21 ran", "K3 control: contested no ids",
+         "K4 control: withdrawn own id", "K5 control: not_challenged",
+         "K6 control: no challenge"],
+)  # fmt: skip
+def test_a_stands_or_revised_challenge_with_no_check_run_is_not_challenged(
+    case, challenged, finding_ids, stored_as
+):
+    """Nothing the skeptic ran stands behind a stands or revised challenge
+    whose every stored check is "not run", so it is stored as not challenged.
+    Its checks, skeptic ids, contradiction and skeptic are kept, so the
+    examiner sees why. Every other challenge is stored as before."""
+    finding = {**FINDING, "audit_ids": finding_ids}
+    if challenged is None:
+        del finding["challenged"]
+        assert _record(finding)["status"] == "REJECTED"
+        return
+    if challenged == "the described example":
+        challenged = _described_challenge()
+        challenged["checks"][0]["audit_ids"] = [OWN]
+    challenged = {**challenged, "skeptic": {"client": "claude-code", "model": "m"}}
+    res = _record({**finding, "challenged": challenged})
+    marker = _stored(case, res)["challenged"]
+    rule = f'every stored check is "not run" (sent as {challenged["outcome"]})'
+    parts = res.get("warning", "").split(" | ")
+    assert marker["outcome"] == stored_as
+    assert marker["skeptic"] == {"client": "claude-code", "model": "m",
+                                 "self_reported": True}  # fmt: skip
+    if stored_as != NOT_CHALLENGED or challenged["outcome"] == NOT_CHALLENGED:
+        assert rule not in json.dumps(marker) and rule not in str(parts)
+        return
+    if not challenged.get("checks", True):
+        assert marker["reason"] == "malformed challenge: no checks"
+        return
+    assert marker["reason"] == rule
+    assert marker["checks"] and {c["result"] for c in marker["checks"]} == {"not run"}
+    assert marker["skeptic_audit_ids"] == list(
+        dict.fromkeys(a for c in marker["checks"] for a in c["audit_ids"])
+    )
+    assert marker.get("contradiction") == challenged.get("contradiction")
+    assert parts.count(f"challenged: {rule}; stored as not challenged.") == 1
+    for c in marker["checks"]:
+        assert f"challenged: {c['name']}: not run ({c['reason']})." in parts
 
 
 def test_a_challenge_with_checks_is_stored_as_given_where_its_ids_verify(case):
@@ -689,7 +792,9 @@ def test_the_described_challenge_is_stored_as_written(case, ids, result):
     res = _record({**FINDING, "challenged": challenged})
     assert res["status"] == "STAGED", res
     stored = _stored(case, res)["challenged"]
-    assert stored["outcome"] == "stands"
+    assert stored["outcome"] == (
+        "stands" if result == "consistent" else "not_challenged"
+    )
     assert [c["result"] for c in stored["checks"]] == [result]
     assert stored["skeptic"] == {"client": "<client>", "model": "<model>",
                                  "self_reported": True}  # fmt: skip

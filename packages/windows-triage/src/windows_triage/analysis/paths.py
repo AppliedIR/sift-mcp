@@ -92,7 +92,7 @@ def path_origin(path: str) -> tuple[str, str, str | None] | None:
     return path[: m.end()], kind, inner and ("shadow" if inner["shadow"] else "volume")
 
 
-def normalize_path(path: str) -> str:
+def normalize_path(path: str, sysnative: bool = False) -> str:
     r"""
     Normalize a Windows path for database storage and lookup.
 
@@ -105,6 +105,8 @@ def normalize_path(path: str) -> str:
       %SystemDrive%\windows\... resolves correctly.
     - Remove drive letter (C:\Windows -> \windows)
     - Normalize separators (/ -> \)
+    - With sysnative=True only (check_file), read \windows\sysnative as
+      \windows\system32: a service or process image path never names it so
     - Remove trailing slashes
 
     Pre-fix, registry values like `%windir%\system32\cmd.exe` matched
@@ -157,6 +159,10 @@ def normalize_path(path: str) -> str:
     # Normalize separators (/ -> \)
     path = path.replace("/", "\\")
 
+    # Sysnative is the real System32 as a 32-bit process names it
+    if sysnative:
+        path = re.sub(r"^\\windows\\sysnative(?=\\|\Z)", r"\\windows\\system32", path)
+
     # Remove trailing slashes, but preserve root directory
     stripped = path.rstrip("\\")
     if not stripped:
@@ -187,12 +193,13 @@ def extract_filename(path: str) -> str:
     return parts[-1].lower() if parts else ""
 
 
-def extract_directory(path: str) -> str:
+def extract_directory(path: str, sysnative: bool = False) -> str:
     """
     Extract the directory portion from a Windows path.
 
     Args:
         path: Windows file path
+        sysnative: read Sysnative as System32, as normalize_path does
 
     Returns:
         The directory portion, normalized. Returns empty string if path
@@ -201,7 +208,7 @@ def extract_directory(path: str) -> str:
     if not path:
         return ""
 
-    normalized = normalize_path(path)
+    normalized = normalize_path(path, sysnative=sysnative)
     if not normalized:
         return ""
 
@@ -227,17 +234,18 @@ SYSTEM_DIRECTORIES = [
 ]
 
 
-def is_system_path(path: str) -> bool:
+def is_system_path(path: str, sysnative: bool = False) -> bool:
     """
     Check if a path is in a Windows system directory.
 
     Args:
         path: Windows file path
+        sysnative: read Sysnative as System32, as normalize_path does
 
     Returns:
         True if path is in a system directory
     """
-    normalized = normalize_path(path)
+    normalized = normalize_path(path, sysnative=sysnative)
     if not normalized:
         return False
     for sys_dir in SYSTEM_DIRECTORIES:

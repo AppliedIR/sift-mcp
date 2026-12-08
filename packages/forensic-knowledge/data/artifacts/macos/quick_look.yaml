@@ -140,6 +140,8 @@ investigation_patterns:
       The cache names no files. To attach identities, build an inode-to-path map from the filesystem under examination and join it to the decoded inodes:
       `sudo find /Users -type f -print0 | sudo xargs -0 stat -f "%i|%N" > inode_map.txt`
 
+      That pipeline runs in a shell on the macOS host: run_command refuses xargs. Against a mounted image on SIFT, find can write each file's inode and path itself, in its own output format; take the syntax from get_tool_help.
+
       Use the same filesystem the cache came from — a mounted image or the snapshot used for collection — not a different host, and beware descending into a snapshot mounted beneath the search root, which yields duplicate inodes at examiner-created paths.
 
       Restrict to inode-keyed rows first: entries whose basic_files.fileId is negative are not files and will never resolve, and on a tested host those were the large majority. Among inode-keyed rows, those that fail to resolve are the forensically interesting ones — a thumbnail exists for a file no longer present at any path. Report these as "an unnamed file, inode N on volume fsid F, was previewed", since the name is not recoverable from this artifact.

@@ -28,8 +28,9 @@ _DOCUMENT = (
     "this.innerHTML = String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')"
     ".replace(/>/g, '&gt;');}})};\n"
 )
-# An attribute built around escapeHtml output, on one line or across two
-_SINK = re.compile(r"""([\w-]+)="([^"<>']*)'\s*\+\s*escapeHtml\(""")
+# An attribute built around escapeHtml output (text shown) or escapeRaw output
+# (text the page reads back), on one line or across two
+_SINK = re.compile(r"""([\w-]+)="([^"<>']*)'\s*\+\s*(escapeHtml|escapeRaw)\(""")
 
 pytestmark = pytest.mark.skipif(
     not shutil.which("node"), reason="node is not installed"
@@ -47,13 +48,15 @@ def _node(script: str) -> str:
     ).stdout
 
 
-def _escaped(page_name: str) -> str:
+def _escaped(page_name: str, fn: str = "escapeHtml") -> str:
     page = PAGES[page_name].read_text()
     return _node(
         _DOCUMENT
         + _js_function(page, "safeStr")  # escapeHtml converts through it
+        + _js_function(page, "shownText")  # and draws a byte in its shown form
+        + _js_function(page, "escapeRaw")
         + _js_function(page, "escapeHtml")
-        + f"process.stdout.write(escapeHtml({json.dumps(PAYLOAD + chr(39))}));"
+        + f"process.stdout.write({fn}({json.dumps(PAYLOAD + chr(39))}));"
     )
 
 
@@ -68,15 +71,17 @@ def _sinks():
         for m in _SINK.finditer(text):
             n = text.count("\n", 0, m.start()) + 1
             yield pytest.param(
-                name, m.group(1), m.group(2), id=f"{name}:{n}:{m.group(1)}"
-            )
+                name, m.group(1), m.group(2), m.group(3),
+                id=f"{name}:{n}:{m.group(1)}",
+            )  # fmt: skip
 
 
-@pytest.mark.parametrize("page, attr, before", list(_sinks()))
-def test_case_text_stays_inside_each_quoted_attribute(page, attr, before):
-    """Each attribute the pages build around escapeHtml output, with the
-    payload as the case text: one attribute, closed where the page closes it."""
-    rendered = f'<x {attr}="{before}{_escaped(page)}">'
+@pytest.mark.parametrize("page, attr, before, fn", list(_sinks()))
+def test_case_text_stays_inside_each_quoted_attribute(page, attr, before, fn):
+    """Each attribute the pages build around escapeHtml or escapeRaw output,
+    with the payload as the case text: one attribute, closed where the page
+    closes it."""
+    rendered = f'<x {attr}="{before}{_escaped(page, fn)}">'
     assert re.fullmatch(r'<x [\w-]+="[^"]*">', rendered), rendered
 
 
@@ -105,8 +110,12 @@ def test_an_ioc_value_renders_inert_in_the_ioc_table():
             "(els[id] = els[id] || {value: '', innerHTML: ''}), ",
         )
         + "function setBadge() {}\nfunction escapeJsString(s) { return String(s); }\n"
+        + "function byteNoteLine() { return ''; }\n"  # the byte line has its own rows
         + f"var iocsData = {json.dumps(iocs)};\n"
         + _js_function(page, "safeStr")  # escapeHtml converts through it
+        + _js_function(page, "shownText")  # and draws a byte in its shown form
+        + _js_function(page, "cutText")  # a long value's cut, never through an emoji
+        + _js_function(page, "escapeRaw")
         + _js_function(page, "escapeHtml")
         + _js_function(page, "verifText")  # the verification text people read
         + _js_function(page, "verifClassFor")  # the verification badge's class

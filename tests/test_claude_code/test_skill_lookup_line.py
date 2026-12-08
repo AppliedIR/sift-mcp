@@ -118,5 +118,5 @@ def test_the_full_settings_run_the_hook_for_skill_loads():
     settings = json.loads((ROOT / "claude-code" / "full" / "settings.json").read_text())
     skill = [e for e in settings["hooks"]["PostToolUse"] if e["matcher"] == "Skill"]
     assert [h["command"] for e in skill for h in e["hooks"]] == [
-        "$CLAUDE_PROJECT_DIR/.claude/hooks/forensic-audit.sh"
+        '"$CLAUDE_PROJECT_DIR"/.claude/hooks/forensic-audit.sh'
     ]

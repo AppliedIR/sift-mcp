@@ -23,6 +23,11 @@ class CallTimeout(asyncio.TimeoutError):
     reset nor sent it again."""
 
 
+class BackendHeld(RuntimeError):
+    """A call for a backend the examiner stopped: refused, never started. Its
+    text says so (Gateway.held_text)."""
+
+
 def call_timeout(backend: str, tool: str, seconds: float) -> CallTimeout:
     """The text every route gives the client when a call passes its backend's
     deadline, logged once here."""

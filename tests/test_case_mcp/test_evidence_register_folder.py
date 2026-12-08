@@ -37,8 +37,10 @@ def _wait(case_dir, job_id):  # noqa: F811
     log = case_dir["path"] / "audit" / "file-identity.jsonl"
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if log.exists() and job_id in log.read_text():
-            return [json.loads(x) for x in log.read_text().splitlines()]
+        lines = log.read_text().splitlines() if log.exists() else []
+        entries = [json.loads(x) for x in lines]
+        if any(e["job_id"] == job_id and e["tool"] != "hash_started" for e in entries):
+            return entries
         time.sleep(0.05)
     raise AssertionError(f"{job_id} never closed")
 

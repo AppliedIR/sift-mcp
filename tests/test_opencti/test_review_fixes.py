@@ -131,7 +131,6 @@ class TestAdaptiveTimeoutLoop:
         config.timeout_seconds = timeout
         config.max_results = 100
         config.rate_limit_queries = 60
-        config.rate_limit_enrichment = 10
         config.circuit_breaker_threshold = 5
         config.circuit_breaker_timeout = 60
         config.max_retries = 3

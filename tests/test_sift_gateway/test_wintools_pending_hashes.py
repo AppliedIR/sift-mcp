@@ -158,6 +158,56 @@ async def test_a_path_that_leads_outside_the_case_is_refused(case, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sift_path", ["C:/Temp/x", "/etc/x", "..\\x", "a/../../x", "\\share\\x"]
+)
+async def test_a_sift_path_not_relative_to_the_case_is_read_as_absent(case, sift_path):
+    """A sift_path with a drive (":"), a leading "/" or "\\", or a ".." part is
+    read as none: the file is found by its share path, as for an empty one,
+    and nothing at the sift_path is hashed."""
+    disk = case / "evidence" / "disk.E01"
+    disk.write_bytes(b"BY ITS SHARE PATH")
+    pending = {**_pending("evidence/disk.E01"), "sift_path": sift_path}
+    await _call(_gateway(_reply(pending)), "per-backend")
+    (entry,) = _entries(case, "wintools_pending_hashes")
+    (rec,) = entry["files"]
+    assert rec.get("sha256") == sha(b"BY ITS SHARE PATH"), rec
+    assert rec.get("path") == str(disk.resolve()), rec
+    assert rec.get("sift_path") == "evidence/disk.E01", rec
+
+
+@pytest.mark.asyncio
+async def test_a_sift_path_with_a_backslash_anywhere_is_read_as_absent(case):
+    """A sift_path with a "\\" in it, not only at its start, is read as none:
+    the file is found by its share path, never at the sift_path."""
+    (case / "evidence" / "disk.E01").write_bytes(b"AT THE SIFT PATH")
+    other = case / "evidence" / "other.bin"
+    other.write_bytes(b"BY ITS SHARE PATH")
+    pending = {**_pending("evidence/other.bin"), "sift_path": "evidence\\disk.E01"}
+    await _call(_gateway(_reply(pending)), "per-backend")
+    (entry,) = _entries(case, "wintools_pending_hashes")
+    (rec,) = entry["files"]
+    assert rec.get("path") == str(other.resolve()), rec
+    assert rec.get("sha256") == sha(b"BY ITS SHARE PATH"), rec
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sift_path", [None, 5], ids=["null", "number"])
+async def test_a_sift_path_that_isnt_text_is_read_as_absent(case, sift_path):
+    """A sift_path that isn't a string (JSON null, a number) is read as none:
+    the file is found by its share path, as for an empty one."""
+    disk = case / "evidence" / "disk.E01"
+    disk.write_bytes(b"BY ITS SHARE PATH")
+    pending = {**_pending("evidence/disk.E01"), "sift_path": sift_path}
+    await _call(_gateway(_reply(pending)), "per-backend")
+    (entry,) = _entries(case, "wintools_pending_hashes")
+    (rec,) = entry["files"]
+    assert rec.get("path") == str(disk.resolve()), rec
+    assert rec.get("sha256") == sha(b"BY ITS SHARE PATH"), rec
+    assert rec.get("sift_path") == "evidence/disk.E01", rec
+
+
+@pytest.mark.asyncio
 async def test_without_a_case_nothing_is_recorded_and_the_call_answers(
     tmp_path, monkeypatch
 ):

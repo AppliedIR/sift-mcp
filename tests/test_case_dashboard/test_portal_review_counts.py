@@ -22,6 +22,7 @@ PAGE = (
 )
 
 FUNCTIONS = (
+    "safeStr",  # the confidence filter and sort read through it
     "me",
     "isOwn",
     "getDeltaEntry",

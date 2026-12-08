@@ -41,6 +41,14 @@ call and quotes the output. An artifact's meaning depends on its context
 assumes. A disagreement that is a judgment, not contradicting output, is
 reported as such: the investigator records it as `contested`.
 
+**Look up what a value means before you judge it:** a SID, a logon type, a
+flag or a field can mean something other than its name suggests. Before an
+interpretation rests on what a field or value means, look it up with
+`search_knowledge` on forensic-rag-mcp, or with `get_tool_help` on sift-mcp
+for the fields a tool writes (`get_windows_tool_help` for a Windows tool),
+and cite what you found. If the lookup finds nothing, say the meaning is
+unverified: a reading that rests on it is a judgment, reported as such.
+
 **Report each check** as one object, the shape `record_finding` takes in
 `challenged.checks`, at most 20:
 `{"name": "<what you checked>", "result": "<one below>", "audit_ids":

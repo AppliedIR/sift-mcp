@@ -67,8 +67,8 @@ CLAUSES = {
         "A failure is a lost or refused connection, a server the client says isn't "
         "connected, a tool you were given that the client or server no longer has, "
         "a call that timed out with no result, a status saying a background run "
-        "failed, or an error naming nothing in your call to change; when unsure, "
-        "it is one."
+        "failed, an error naming nothing in your call to change, or a run reported "
+        "failed that names nothing in your call to change; when unsure, it is one."
     ),
     "hands-off": (
         "After a failure, until the examiner says it is fixed, don't retry the call "
@@ -85,9 +85,11 @@ CLAUSES = {
         "result (empty or partial too), a result saying a program isn't installed "
         "(run another in that same tool), a threat-intel platform's error, "
         '"busy, wait", a result saying a run '
-        "waits for the examiner's confirmation, and a result saying your command "
+        "waits for the examiner's confirmation, a result saying your command "
         "was stopped at its time limit (narrow it and run it again in that same "
-        "tool)."
+        "tool), a reply saying a run is queued or running (collect it; never send "
+        "it again), a run reported finished or stopped (read its reply), and a run "
+        "reported failed that names what to change in your call."
     ),
 }
 TOOL_REFS = [

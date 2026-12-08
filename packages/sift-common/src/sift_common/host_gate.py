@@ -250,6 +250,32 @@ def record_wait(case_dir: str | os.PathLike, run_id: str, units) -> None:
     )
 
 
+def _record_passed(case_dir: str | os.PathLike, run_id: str) -> None:
+    """Record that ``run_id``, which waited, passed the gate: it waits no
+    more. Best effort: a run that passed goes on even if this can't be
+    written."""
+    try:
+        hi.append_observations(case_dir, [{"kind": "run_passed", "run_id": run_id}])
+    except (OSError, hi.HostLogError):
+        pass
+
+
+def record_place_wait(case_dir: str | os.PathLike, run_id: str) -> None:
+    """Record that ``run_id`` waits for a place among the running ingests,
+    for the tab and a cancel. Best effort, as a pass is."""
+    try:
+        hi.append_observations(case_dir, [{"kind": "run_place_wait", "run_id": run_id}])
+    except (OSError, hi.HostLogError):
+        pass
+
+
+def start_writing(case_dir: str | os.PathLike, run_id: str) -> None:
+    """Record that ``run_id`` starts writing: a cancel is refused from then
+    on. RunCancelled if the examiner cancelled it first."""
+    if not hi.append_run_started(case_dir, run_id):
+        raise RunCancelled(f"run {run_id} was cancelled in the Hosts tab")
+
+
 def _may_join(state: hi.HostState, m: hi.Machine, unit: str, p) -> bool:
     """Whether Start now may put name `p` of `unit` on machine `m`, which
     already exists: its own unit's machine, one it's bound to already, or a
@@ -294,7 +320,7 @@ def start_now(
     only names the examiner marked not a host) gets its placeholder machine.
     The examiner's, from the Hosts tab: `seen_offset` is the observation-log
     offset the page showed."""
-    from sift_common import host_proposal
+    from sift_common import host_guard, host_proposal
 
     if not examiner:
         raise hi.HostLogError("Start now needs the examiner who chose it")
@@ -314,6 +340,17 @@ def start_now(
             name, n = f"{wanted} ({n})", n + 1
         taken.add(hi.spelling(name))
         return name
+
+    # A name already bound (the late door's, while a run wrote) starts on its
+    # unit's own machine, with that machine's key and name: never a new one.
+    own: dict[str, dict] = {}
+    for p in sorted(pending):
+        m = state.machine_of_pair(*p)
+        if m is not None and host_guard._its_own_machine(m.pairs, p[0]):
+            pending.discard(p)
+            item = {"key": m.keys[0], "canonical": m.canonical, "pairs": []}
+            own.setdefault(m.id, item)["pairs"].append(list(p))
+    machines.extend(own.values())
 
     # Start now names; it never merges. A proposed group's names are split
     # by unit, and a unit's names join a machine that already exists only
@@ -357,10 +394,8 @@ def start_now(
                        *(list(p) for p in addresses.pop(e["unit"], []))]}
         )  # fmt: skip
     for unit, pairs in sorted(addresses.items()):  # its addresses: its placeholder
-        from sift_common import host_guard
-
-        own = host_guard.placeholder_of(state, unit)
-        m = next((x for x in state.machines.values() if x.canonical in own), None)
+        names = host_guard.placeholder_of(state, unit)
+        m = next((x for x in state.machines.values() if x.canonical in names), None)
         if m is not None:
             machines.append({"key": m.keys[0], "canonical": m.canonical,
                              "pairs": [list(p) for p in pairs]})  # fmt: skip
@@ -369,6 +404,8 @@ def start_now(
         name = canonical_for(placeholder_name(locator))
         machines.append({"key": hi.new_machine_key(), "canonical": name,
                          "pairs": [[unit, name], *(list(p) for p in pairs)]})  # fmt: skip
+    if not machines:  # nothing to start: no decision
+        return {"run_id": run_id, "machines": [], "refused": []}
     record = {
         "action": "start_now",
         "examiner": examiner,
@@ -384,16 +421,21 @@ def start_now(
     return {
         "run_id": run_id,
         "machines": [m for i, m in enumerate(machines) if i not in refused],
-        "refused": [{**r, "machine": machines[r["index"]]} for r in out["refused"]],
+        # by its names: never a key or a name Start now made up for it
+        "refused": [
+            {"pairs": machines[r["index"]]["pairs"], "reason": r.get("reason", "")}
+            for r in out["refused"]
+        ],
     }
 
 
 def cancel(case_dir: str | os.PathLike, run_id: str, examiner: str) -> None:
-    """Cancel a run that waits for host confirmation. The examiner's."""
+    """Cancel a run that waits for host confirmation or for a place: until it
+    starts writing. The examiner's."""
     if not examiner:
         raise hi.HostLogError("a cancel needs the examiner who chose it")
     state = hi.load(case_dir)
-    if run_id not in state.waits:
+    if run_id not in state.waits and run_id not in state.placing:
         raise hi.HostLogError(f"no run {run_id!r} is waiting for host confirmation")
     if run_id in state.cancelled:
         raise hi.HostLogError(f"run {run_id!r} is already cancelled")
@@ -434,6 +476,8 @@ def wait_for_hosts(
             raise RunCancelled(f"run {run_id} was cancelled in the Hosts tab")
         pending = unresolved(state, units)
         if not pending:
+            if recorded:
+                _record_passed(root, run_id)
             return
         if not recorded:
             record_wait(root, run_id, units)

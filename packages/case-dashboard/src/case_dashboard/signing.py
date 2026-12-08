@@ -36,7 +36,6 @@ from pathlib import Path
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
 from vhir_cli import approval_auth, approval_checks, credentials, decide, keys, ledger
 from vhir_cli.case_io import (
     case_id_of,
@@ -47,6 +46,8 @@ from vhir_cli.case_io import (
     write_approval_log,
 )
 from vhir_cli.identity import valid_name
+
+from case_dashboard import JSONResponse
 
 logger = logging.getLogger(__name__)
 
@@ -352,6 +353,10 @@ def _direct(entries, lists, examiner: str, now: str):
         if current is None:
             refused.append({"id": item_id, "reason": "not found"})
             continue
+        given = next((f for f in ("rejection_reason", "reason") if e.get(f)), None)
+        if action == "edit" and given:  # only a reject line signs a reason
+            refused.append({"id": item_id, "reason": f"an edit can't carry {given}"})
+            continue
         at_review = e.get("content_hash_at_review") or ""
         if at_review and at_review != compute_content_hash(current):
             refused.append({"id": item_id, "reason": "changed after it was reviewed"})
@@ -452,7 +457,9 @@ def make_plan(case_dir, case_id, entries, lists, examiner, public, now, head,
          "content_snapshot": signed_text(item, d.type),
          **({"checks": d.checks} if d.checks is not None else {}),
          **({"approval_override_reason": d.approval_override_reason}
-            if d.approval_override_reason is not None else {})}
+            if d.approval_override_reason is not None else {}),
+         **({"rejection_reason": d.reason}
+            if d.decision == "reject" and d.reason else {})}
         for d, item in zip(every, items, strict=True)
     ]  # fmt: skip
     refs, notes = chain_references(case_dir, case_id)
@@ -888,7 +895,8 @@ def _commit_locked(ch: dict, sigs: dict, examiner: str) -> dict:
             )) from e  # fmt: skip
         for d, item, body in zip(plan.every, plan.items, plan.bodies, strict=True):
             set_status(item, d.decision, d.status_after, body["examiner"], body["at"],
-                       reason=d.reason)  # fmt: skip
+                       # only a reject decision writes its reason
+                       reason=d.reason if d.decision == "reject" else "")  # fmt: skip
         save_error = decide._save_twice(case_dir, lists, {d.type for d in plan.every})
         delta_error = None
         todos = 0
@@ -1008,14 +1016,23 @@ def _post_locked(case_dir: Path, posted: list[dict], poster: str) -> list[dict]:
     return dropped
 
 
-def _delete_locked(case_dir: Path, item_id: str, caller: str) -> int | None:
+def _delete_locked(
+    case_dir: Path, item_id: str, caller: str, versions: list[dict] | None = None
+) -> int | None:
+    """Remove the caller's entries for the id. Given `versions` (the page's
+    copies of the decision it undoes), only an entry of the caller's equal to
+    one of them, apart from the stamps; never an unstamped one. Without, as
+    before: the caller's, else the unstamped ones. None when nothing matched."""
     with ledger.case_lock(case_id_of(case_dir), timeout=LOCK_SECONDS):
         delta = _load_delta_locked(case_dir)
         items = delta["items"]
         mine = [
             e for e in items if e.get("id") == item_id and e.get("staged_by") == caller
         ]
-        if not mine:
+        if versions is not None:
+            named = [stripped(v) for v in versions]
+            mine = [e for e in mine if stripped(e) in named]
+        elif not mine:
             mine = [
                 e for e in items if e.get("id") == item_id and not e.get("staged_by")
             ]

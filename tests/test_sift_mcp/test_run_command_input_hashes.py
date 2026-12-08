@@ -91,12 +91,16 @@ def test_an_input_over_the_limit_is_pending_until_its_hash_completes(case, monke
     job = pending.split(":", 1)[1]
     log = case / "audit" / "file-identity.jsonl"
     deadline = time.monotonic() + 30
-    while time.monotonic() < deadline and job not in (
-        log.read_text() if log.exists() else ""
-    ):
+    done = []
+    while time.monotonic() < deadline and not done:
+        lines = log.read_text().splitlines() if log.exists() else []
+        done = [
+            e
+            for e in map(json.loads, lines)
+            if e["job_id"] == job and e["tool"] != "hash_started"
+        ]
         time.sleep(0.05)
-    (done,) = [e for e in map(json.loads, log.read_text().splitlines())
-               if e["job_id"] == job]  # fmt: skip
+    (done,) = done
     assert done["tool"] == "hash_complete" and done["path"] == str(s2.resolve())
     assert done["sha256"] == hashlib.sha256(b"m" * 4096).hexdigest()
     assert done["requested_by"] == "run_command"

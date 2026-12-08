@@ -8,11 +8,22 @@ import inspect
 import os
 import stat
 import sys
+from collections import deque
 from pathlib import Path
 
 # The system's folders and Valhuntir's own keys: never read as evidence, even
 # through a registered link (sift-mcp blocks them for every tool's input too)
 SYSTEM_DIRS = ("/etc", "/proc", "/sys", "/dev", "/boot", "/var/lib/vhir")
+
+# How long (s) the gateway waits for a backend's answer to a tool call. Both
+# backends read it when a call is made, so a patch moves every bound. A backend
+# answers MARGIN before it: a run still going by then gets a run_id to collect.
+DEADLINE = 300
+MARGIN = 30
+
+# The most a tool's reply may be, in UTF-8 bytes sent to the AI: under the smallest
+# client limit (Codex cuts the middle past 40,000 bytes; Claude Code 50,000 chars).
+REPLY_BYTES = 32_000
 
 _transport_isolated = False
 
@@ -82,6 +93,20 @@ def _open_descriptors():
     if soft == resource.RLIM_INFINITY:
         soft = os.sysconf("SC_OPEN_MAX")
     return range(soft)
+
+
+def fit_reply(page, most: int, size) -> tuple[dict, int | None]:
+    """The reply with the most entries, up to `most`, that is REPLY_BYTES or
+    less by size(reply): page(n) is the reply with n entries. Returns it and
+    n (None: page(most) fits; 0: only page(0) fits, or not even page(0) does)."""
+    whole = page(most)
+    if size(whole) <= REPLY_BYTES:
+        return whole, None
+    lo, hi = 0, max(most - 1, 0)  # page(lo) fits, or lo is 0
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if size(page(mid)) <= REPLY_BYTES else (lo, mid - 1)
+    return page(lo), lo
 
 
 def resolve_case_dir() -> str:
@@ -165,4 +190,133 @@ def close_tool_arguments(server) -> None:
         except Exception as e:
             raise RuntimeError(
                 f"can't close the arguments of tool {tool.name!r}: {e}"
+            ) from e
+
+
+# Said once in a reply whose text visible_surrogates changed
+NOTE = (
+    "A name shown with \\udcxx holds bytes that aren't UTF-8. Tools can't take it"
+    " back as a name: work on its folder, or ask the examiner for a working copy"
+    " under a readable name."
+)
+
+
+# What a reply sends as a JSON list (pydantic-core's to_json; an iterator too,
+# but showing one would read it); a byte in a set is named by its place there
+_SENT_AS_LISTS = (list, tuple, set, frozenset, deque)
+
+
+def visible_surrogates(value):
+    """value with each lone surrogate written as visible text (\\udcff), which
+    UTF-8 can carry: a raw one stops a write or a reply. A name read from disk
+    holds one for each byte that isn't UTF-8."""
+    return _shown(value, [])
+
+
+def _unique(item, seen, whole, taken, marked):
+    """seen, the shown form of item, a key of dict whole or a member of set
+    whole. If showing changed it into a name whole already has or taken took,
+    it gets the marker [not UTF-8] (then [not UTF-8 2], ...) that neither has,
+    and is added to marked, so no entry is lost."""
+    if seen == item or (seen not in whole and seen not in taken):
+        return seen
+    mark, n = f"{seen} [not UTF-8]", 1
+    while mark in whole or mark in taken:
+        n += 1
+        mark = f"{seen} [not UTF-8 {n}]"
+    marked.append(mark)
+    return mark
+
+
+def _shown(value, marked):
+    """visible_surrogates(value), adding to marked each name it marked."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            out[_unique(k, _shown(k, marked), value, out, marked)] = _shown(v, marked)
+        return out
+    if isinstance(value, list):
+        return [_shown(v, marked) for v in value]
+    if isinstance(value, (set, frozenset)):
+        out = set()
+        for v in value:
+            out.add(_unique(v, _shown(v, marked), value, out, marked))
+        return frozenset(out) if isinstance(value, frozenset) else out
+    for kind in _SENT_AS_LISTS[1:]:  # each kept its kind, so == still says unchanged
+        if isinstance(value, kind):
+            return kind(_shown(v, marked) for v in value)
+    return value
+
+
+def _byte_fields(value, path=""):
+    """The fields of value (title, artifacts[0].content) holding a byte not UTF-8."""
+    if isinstance(value, str):
+        return [path] if visible_surrogates(value) != value else []
+    if isinstance(value, dict):
+        dot = f"{path}." if path else ""
+        names = {}  # each key by the name a reply shows it under, marked or not
+        for k in value:
+            names[_unique(k, visible_surrogates(k), value, names, [])] = k
+        items = ((f"{dot}{name}", k, value[k]) for name, k in names.items())
+    elif isinstance(value, _SENT_AS_LISTS):
+        items = ((f"{path}[{i}]", i, v) for i, v in enumerate(value))
+    else:
+        return []
+    return [f for p, k, v in items for f in (_byte_fields(k, p) or _byte_fields(v, p))]
+
+
+def byte_note(value) -> str:
+    """NOTE after the fields of value that hold a byte that isn't UTF-8, else
+    "": the line an examiner sees under a finding or event that holds one."""
+    fields = _byte_fields(value)
+    return f"In {', '.join(fields)}: {NOTE}" if fields else ""
+
+
+def show_tool_replies(server, exact=()) -> None:
+    """Make every tool on a FastMCP *server* reply in the shown form
+    (visible_surrogates), with NOTE once when that changed the reply, naming
+    any name marked so it doesn't take another's place. A tool
+    named in *exact* replies with JSON whose non-ASCII characters are all
+    escaped, never shown, as its text can be hashed or signed. Call it once,
+    after the last tool registers; a tool it can't wrap raises, naming it."""
+    import json
+
+    from mcp.types import TextContent
+
+    class Shown:
+        def convert_result(self, result):
+            marked = []
+            seen = _shown(result, marked)
+            out = super().convert_result(seen)
+            if seen == result:
+                return out
+            text = NOTE
+            if marked:
+                text += (
+                    " Marked [not UTF-8] as each read the same as another name"
+                    f" once shown: {', '.join(dict.fromkeys(marked))}"
+                )
+            note = [TextContent(type="text", text=text)]
+            if isinstance(out, tuple):
+                return (list(out[0]) + note, *out[1:])
+            return list(out) + note
+
+    class Exact:
+        def convert_result(self, result):
+            text = json.dumps(result, ensure_ascii=True, indent=2, default=str)
+            return [TextContent(type="text", text=text)]
+
+    for tool in server._tool_manager.list_tools():
+        try:
+            meta = tool.fn_metadata
+            if tool.name in exact and meta.output_schema is not None:
+                raise ValueError("an exact reply can't carry an output schema")
+            mixin = Exact if tool.name in exact else Shown
+            cls = type(type(meta).__name__, (mixin, type(meta)), {})
+            tool.fn_metadata = cls.model_construct(**dict(meta))
+        except Exception as e:
+            raise RuntimeError(
+                f"can't show the replies of tool {tool.name!r}: {e}"
             ) from e

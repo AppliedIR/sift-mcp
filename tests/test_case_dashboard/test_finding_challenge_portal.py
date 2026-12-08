@@ -229,6 +229,8 @@ def test_the_challenge_line_shows_both_reasons_escaped():
         "this.innerHTML = String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')"
         ".replace(/>/g, '&gt;').replace(/\"/g, '&quot;');}})};\n"
         + _js_function("safeStr")  # escapeHtml converts through it
+        + _js_function("shownText")  # and draws a byte in its shown form
+        + _js_function("escapeRaw")
         + _js_function("escapeHtml")
         + "".join(_js_function(n) for n in CHALLENGE_FNS)
         + f"process.stdout.write(renderChallengeLine({json.dumps(marker)}));"
@@ -264,6 +266,8 @@ def _line(marker, finding=None) -> str:
     script = (
         _DOM
         + _js_function("safeStr")  # escapeHtml converts through it
+        + _js_function("shownText")  # and draws a byte in its shown form
+        + _js_function("escapeRaw")
         + _js_function("escapeHtml")
         + "".join(_js_function(n) for n in CHALLENGE_FNS)
         + f"process.stdout.write(renderChallengeLine({json.dumps(marker)}, "

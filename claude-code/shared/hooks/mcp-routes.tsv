@@ -10,20 +10,25 @@ bulk_extractor	sift-mcp run_command	bulk_extractor
 dc3dd	sift-mcp run_command	dc3dd
 EvtxECmd	sift-mcp run_command	EvtxECmd
 ewfacquire	sift-mcp run_command	ewfacquire
+ewfexport	sift-mcp run_command	
 ewfmount	sift-mcp run_command	ewfmount
 exiftool	sift-mcp run_command	exiftool
 fls	sift-mcp run_command	fls
+fsstat	sift-mcp run_command	
 hashdeep	sift-mcp run_command	hashdeep
 hayabusa	sift-mcp run_command	hayabusa
 icat	sift-mcp run_command	icat
+istat	sift-mcp run_command	
 JLECmd	sift-mcp run_command	JLECmd
 LECmd	sift-mcp run_command	LECmd
 log2timeline.py	sift-mcp run_command	log2timeline
 mactime	sift-mcp run_command	mactime
 MFTECmd	sift-mcp run_command	MFTECmd
 mmls	sift-mcp run_command	mmls
+ntfsinfo	sift-mcp run_command	
 PECmd	sift-mcp run_command	PECmd
 psort.py	sift-mcp run_command	psort
+qemu-img	sift-mcp run_command	
 RBCmd	sift-mcp run_command	RBCmd
 RECmd	sift-mcp run_command	RECmd
 rip.pl	sift-mcp run_command	regripper

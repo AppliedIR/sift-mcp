@@ -12,7 +12,7 @@ gateway:
 # If this section is empty or missing, auth is disabled (single-user mode).
 api_keys:
   vhir_gw_abc123:
-    examiner: "steve"
+    examiner: "alice"
     role: "lead"
   vhir_gw_def456:
     examiner: "jane"
@@ -91,6 +91,7 @@ backends:
       VHIR_CASE_DIR: "${VHIR_CASE_DIR}"
       VHIR_EXAMINER: "${VHIR_EXAMINER}"
       OPENCTI_URL: "${OPENCTI_URL}"
+      # Use read-only accounts on each platform (packages/opencti/README.md).
       OPENCTI_TOKEN: "${OPENCTI_TOKEN}"
       # Threat-intel platforms lookup_ioc asks (unset means opencti). To add
       # MISP, list it here and set its address and key in this same block:

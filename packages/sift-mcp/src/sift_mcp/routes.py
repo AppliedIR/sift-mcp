@@ -4,7 +4,8 @@ Each line names an executable (by its basename) and the MCP tool that runs
 it with the case audit: every forensic tool in the catalog goes through
 sift-mcp's `run_command`, and `vhir ingest` through opensearch-mcp's
 `idx_ingest`. The catalog's general-purpose utilities (its `analysis`
-category: grep, ls, sed and the like) have no route. The audit hooks read the
+category: grep, ls, sed and the like) have no route. Forensic tools outside
+the catalog that run_command runs are listed in EXTRA. The audit hooks read the
 file to mark a routed shell command and advise the MCP tool; they never block
 it. The rendered file is committed beside the hooks; a test renders it again
 and compares, so a catalog change can't reach the hooks unreviewed.
@@ -21,7 +22,10 @@ from sift_mcp.catalog import load_catalog
 
 FILENAME = "mcp-routes.tsv"
 UNROUTED_CATEGORIES = {"analysis"}
-EXTRA = [("vhir ingest", "opensearch-mcp idx_ingest", "")]
+EXTRA = [("vhir ingest", "opensearch-mcp idx_ingest", "")] + [
+    (tool, "sift-mcp run_command", "")
+    for tool in ("istat", "fsstat", "qemu-img", "ewfexport", "ntfsinfo")
+]
 
 
 def render() -> str:

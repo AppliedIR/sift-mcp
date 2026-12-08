@@ -1,9 +1,10 @@
 """case-mcp's case_status warns about approvals that don't verify, and
 forensic-mcp's reads answer an error as an error.
 
-- case_status keeps its counts (by status, as documented) and adds `warning`,
-  the same text get_findings and get_timeline give, naming every APPROVED
-  finding and event that doesn't verify. Before, it said nothing.
+- case_status adds `warning`, the same text get_findings and get_timeline
+  give, naming every APPROVED finding and event that doesn't verify. Before,
+  it said nothing. Its approved counts are of approvals that verify; the
+  other counts are by status.
 - get_findings and get_timeline answer `{"error": …, findings or events: []}`,
   with no count. Before, the error was a row in the list.
 
@@ -33,14 +34,16 @@ from .test_timeline_reads import (
 
 COUNTS = ("finding_count", "finding_draft", "finding_approved",
           "timeline_count", "timeline_draft", "timeline_approved")  # fmt: skip
+# The approved counts come from the verdict; the others stay by status
+BY_STATUS = tuple(k for k in COUNTS if not k.endswith("_approved"))
 
 
 def _status():
     return cms.create_server()._tool_manager._tools["case_status"].fn()
 
 
-def _counts(out):
-    return {k: out[k] for k in COUNTS}
+def _counts(out, names=COUNTS):
+    return {k: out[k] for k in names}
 
 
 # --- case_status ------------------------------------------------------------------
@@ -53,9 +56,10 @@ def test_case_status_names_findings_and_events_that_dont_verify(approved):  # no
         "Not approved as recorded: F-rig-002 ALTERED_AFTER_APPROVAL, "
         f"T-rig-002 ALTERED_AFTER_APPROVAL, T-rig-004 APPROVED_NO_LINE. {NOT_RECORDED}"
     )
-    # the counts are by status, unchanged
-    assert _counts(out) == _counts(_case_status_data(approved))
-    assert (out["finding_approved"], out["timeline_approved"]) == (2, 3)
+    # The counts other than approved are by status, unchanged
+    assert _counts(out, BY_STATUS) == _counts(_case_status_data(approved), BY_STATUS)
+    # Approved counts only F-rig-001 and T-rig-001, which verify (was 2, 3)
+    assert (out["finding_approved"], out["timeline_approved"]) == (1, 1)
 
 
 def test_no_warning_when_every_approval_verifies(tmp_path, monkeypatch):
@@ -100,8 +104,9 @@ def test_an_approved_item_with_no_ledger_line_is_named(tmp_path, monkeypatch):
         out["warning"]
         == f"Not approved as recorded: F-rig-001 APPROVED_NO_LINE. {NOT_RECORDED}"
     )
-    assert out["finding_approved"] == 1  # counted by status, as documented
-    assert _counts(out) == _counts(_case_status_data(d))
+    # An approval that doesn't verify isn't counted (was 1, by status)
+    assert out["finding_approved"] == 0
+    assert _counts(out, BY_STATUS) == _counts(_case_status_data(d), BY_STATUS)
 
 
 def _with_odd_id(tmp_path, monkeypatch, where, odd):
@@ -136,9 +141,8 @@ def test_an_approved_item_with_a_list_or_dict_id_is_named_not_a_raise(
         out["warning"]
         == f"Not approved as recorded: {ODD_IDS[shape]} UNVERIFIED. {NOT_RECORDED}"
     )
-    assert (out["finding_approved"], out["timeline_approved"]) == (
-        (2, 1) if where == "finding" else (1, 2)
-    )
+    # The odd-id item reads UNVERIFIED and isn't counted (was (2, 1) or (1, 2))
+    assert (out["finding_approved"], out["timeline_approved"]) == (1, 1)
 
 
 @pytest.mark.parametrize("shape", list(ODD_IDS))
@@ -160,7 +164,11 @@ def test_the_tool_list_says_the_counts_are_by_status():
 
     tools = {t.name: t for t in asyncio.run(cms.create_server().list_tools())}
     text = " ".join(tools["case_status"].description.split())
-    assert "The counts are by status; `warning` names any APPROVED finding" in text
+    # The approved counts are of approvals that verify
+    assert (
+        "The approved counts are of approvals that verify; the other counts are by "
+        "status. `warning` names any APPROVED finding"
+    ) in text
 
 
 # --- an error is an error, not a row ---------------------------------------------

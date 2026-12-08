@@ -197,9 +197,10 @@ def _graded(r) -> tuple:
 
 
 def _stored(server) -> tuple:
-    """The stored artifact, as get_findings gives it (what the portal and
-    `vhir review` show)."""
-    r = server.call("get_findings", {})
+    """The stored artifact, as get_findings gives the finding whole (what the
+    portal and `vhir review` show)."""
+    (f,) = (server.call("get_findings", {}) or {}).get("findings") or [{}]
+    r = server.call("get_findings", {"finding_id": f.get("id", "")})
     (f,) = (r or {}).get("findings") or [{}]
     (a,) = f.get("artifacts") or [{}]
     return (

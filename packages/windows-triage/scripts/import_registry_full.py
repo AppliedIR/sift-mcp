@@ -39,6 +39,8 @@ import zipfile
 from pathlib import Path
 from typing import NamedTuple
 
+import update_sources
+
 
 class RegistryJsonSource(NamedTuple):
     """Represents a registry JSON file, either on disk or inside a zip."""
@@ -518,17 +520,11 @@ def main():
         # Record the sync commit only for an import with no errors: a failed
         # import keeps the old commit, so the next update tries again
         if conn and args.sync_commit and not total_stats["errors"]:
-            conn.execute(
-                "UPDATE sources SET last_sync_commit = ?, last_sync_time = datetime('now') WHERE name = ?",
-                (args.sync_commit, "vanilla_windows_registry"),
-            )
-            if conn.execute("SELECT changes()").fetchone()[0] == 0:
-                conn.execute(
-                    "INSERT INTO sources (name, source_type, url, last_sync_commit, last_sync_time) "
-                    "VALUES (?, 'git', 'https://github.com/AndrewRathbun/VanillaWindowsRegistryHives', ?, datetime('now'))",
-                    ("vanilla_windows_registry", args.sync_commit),
-                )
             conn.commit()
+            source = update_sources.SOURCES["registry"]
+            update_sources.set_last_sync(
+                db_path, source["db_source_key"], args.sync_commit, source["url"]
+            )
 
     finally:
         if conn:

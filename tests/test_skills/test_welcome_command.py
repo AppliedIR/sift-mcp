@@ -45,3 +45,17 @@ def test_the_skill_does_not_call_pecmd_windows_only():
     paras = [p for p in skill.split("\n\n") if "only run" in p and "Windows" in p]
     assert paras  # the Windows-only paragraph is still there
     assert not any("PECmd" in p for p in paras)
+
+
+def test_the_welcome_names_claude_only_in_a_per_client_line():
+    import re
+
+    skill = (ROOT / "skills/vhir-welcome/SKILL.md").read_text()
+    hits, codex, under = [], False, False
+    for n, line in enumerate(skill.splitlines(), 1):
+        codex = line.strip() == "### Codex" if line.startswith("#") else codex
+        under = line.startswith("Under Codex") or (under and bool(line.strip()))
+        labelled = line.lstrip().startswith(("Claude Code:", "Codex:", "LibreChat:"))
+        if re.search(r"ask claude|claude --continue", line, re.I):
+            hits += [] if codex or under or labelled else [n]
+    assert hits == []

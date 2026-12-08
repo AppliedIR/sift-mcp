@@ -18,6 +18,7 @@ import asyncio
 import inspect
 import itertools
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -28,17 +29,29 @@ import report_mcp.server as rms
 from sift_common import audit as audit_mod
 from sift_common.audit import AuditWriter
 
-NO_CASE = "not recorded: no case was active for this call"
+NO_CASE = (
+    "not recorded: no case was active, not a failure, but this reply can never be "
+    "cited; ask the examiner to activate a case, then run the call again if it "
+    "changed nothing."
+)
+RAN = (
+    "The call itself ran, but this reply is the only record that it did, and it has "
+    'no audit_id. Stop and tell the examiner, as "When a tool or the harness fails" '
+    "in your instructions says; calling it again repeats the call and "
+)
+RAN_SAVED = (
+    "The call itself ran, but its audit entry may not have been saved, and this "
+    'reply has no audit_id. Stop and tell the examiner, as "When a tool or the '
+    'harness fails" in your instructions says; calling it again repeats the call '
+    "and "
+)
 GONE_PATH = "/cases/moved-away"
 GONE = (
-    f"not recorded: {GONE_PATH} is no longer a case (no CASE.yaml). "
-    "The call itself ran; calling it again repeats it."
+    f"not recorded: {GONE_PATH} is no longer a case (no CASE.yaml). {RAN}isn't recorded "
+    "either."
 )
 REASON = "[Errno 28] No space left on device"
-FAILED = (
-    f"Audit write failed — not recorded: {REASON}. "
-    "The call itself ran; calling it again repeats it."
-)
+FAILED = f"Audit write failed — not recorded: {REASON}. {RAN_SAVED}fails the same way."
 OUTCOMES = ("recorded", "no_case", "case_gone", "write_failed")
 DETAIL = {"case_gone": GONE_PATH, "write_failed": REASON}
 OWN = "sift-tester-20261027-001"
@@ -219,7 +232,8 @@ SITES = [
     ("generate_report", "generate_report", _report("generate_report", case_id="case-a")),
     ("set_case_metadata", "set_case_metadata", _report(
         "set_case_metadata", field="client", value="Stark Research Labs")),
-    ("save_report", "save_report", _report("save_report", filename="r.md", content="# Report\n")),
+    ("save_report", "save_report", _report(  # no approved record: a status report
+        "save_report", filename="r.md", content="# Report\n", profile="status")),
     ("get_tool_help", "get_tool_help", _sift("get_tool_help", tool_name="PECmd")),
     ("suggest_tools", "suggest_tools", _sift("suggest_tools", artifact_type="prefetch")),
     ("run_command", "run_command", _sift(
@@ -314,6 +328,139 @@ def test_a_rejected_finding_carries_no_audit_note(kind, case, monkeypatch):
         assert said not in text, reply
 
 
+# --- what each note tells the AI ------------------------------------------
+
+# A note gives what wasn't recorded, what to do in plain words and where to
+# look, never a written call: a call written out goes stale when it changes.
+# The same test as opensearch-mcp's test_reply_notes.
+WRITTEN = re.compile(r"\w\s*:?=|\w\(|<\w[^>]*>|[\w.]+:[^\s,;)']|\"\w+\"\s*:")
+ROOT = Path(__file__).resolve().parents[2]
+SECTION = "When a tool or the harness fails"
+# The longest no_case may be as a reply's "audit" field: the case summary at
+# its hosts edge (opensearch-mcp's test_reply_fits) was measured with this one
+NO_CASE_FIELD = 182
+TOOL = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")  # a tool's name, e.g. case_status
+ENDS = {
+    "case_gone": RAN + "isn't recorded either.",
+    "write_failed": RAN_SAVED + "fails the same way.",
+}
+
+
+@pytest.mark.parametrize("kind", ["no_case", "case_gone", "write_failed"])
+def test_each_note_says_what_to_do_and_where_with_no_written_call(kind):
+    said = audit_mod.AuditOutcome(kind, detail=DETAIL.get(kind, "")).note({})
+    text = said.get("audit") or said["warning"]
+    words = text.replace(DETAIL.get(kind, ""), "")  # the cause's own words aside
+    assert not WRITTEN.findall(words), (WRITTEN.findall(words), text)
+    assert "not recorded" in text and "this reply" in text, text
+    if kind == "no_case":  # not a failure, never citable: activate, then run it again
+        assert "not a failure" in text and "can never be cited" in text, text
+        assert "activate a case, then run the call again if it changed nothing" in text
+        assert not TOOL.findall(text), text  # an install may have none of the tools
+        assert ". " not in text and len(json.dumps(said)) - 2 <= NO_CASE_FIELD, said
+    else:  # a failure: stop, as the section that owns that advice says, and no more
+        assert text.endswith(ENDS[kind]), text
+        if kind == "write_failed":  # the entry may be in the file, whole or in part
+            assert "only record" not in text and "may not have been saved" in text, text
+        for rules in ("AGENTS.md", "claude-code/lite/CLAUDE.md"):
+            assert f"\n## {SECTION}\n" in (ROOT / rules).read_text(), rules
+
+
+def test_a_lite_install_with_no_case_is_told_no_tool_by_name(tmp_path, monkeypatch):
+    # A lite install has no case-mcp: its VHIR_CASE_DIR is the project folder,
+    # which is no case, so each of its servers answers no_case to each call
+    home, project = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("VHIR_CASE_DIR", str(project))
+    for var in ("VHIR_AUDIT_DIR", "VHIR_ACTIVE_CASE"):
+        monkeypatch.delenv(var, raising=False)
+    out = AuditWriter("windows-triage-mcp").record(
+        tool="check_file", params={"path": "C:\\x"}, result_summary={}
+    )
+    said = out.note({})
+    assert out.kind == "no_case" and not TOOL.findall(said["audit"]), said
+    assert said == {"audit": NO_CASE}
+
+
+# A run_command whose command never started: its note says the call ran
+# nothing, never that it ran and that calling it again repeats it
+RAN_NOTHING = (
+    "The call itself ran nothing, and this reply has no audit_id. Stop and tell the "
+    'examiner, as "When a tool or the harness fails" in your instructions says; '
+    "calling it again "
+)
+GONE_NOTHING = (
+    f"not recorded: {GONE_PATH} is no longer a case (no CASE.yaml). {RAN_NOTHING}"
+    "isn't recorded either."
+)
+FAILED_NOTHING = (
+    f"Audit write failed — not recorded: {REASON}. {RAN_NOTHING}fails the same way."
+)
+SAYS = {
+    ("case_gone", True): GONE,
+    ("case_gone", False): GONE_NOTHING,
+    ("write_failed", True): FAILED,
+    ("write_failed", False): FAILED_NOTHING,
+}
+
+
+@pytest.mark.parametrize("ran", [True, False], ids=["ran", "ran nothing"])
+@pytest.mark.parametrize("kind", ["case_gone", "write_failed"])
+def test_a_note_says_whether_its_call_ran(kind, ran):
+    said = audit_mod.AuditOutcome(kind, detail=DETAIL[kind]).note({}, ran=ran)
+    assert said == {"warning": SAYS[kind, ran]}, said
+
+
+def _no_time(case, monkeypatch):
+    """Its time limit leaves no time to run: the executor never starts it."""
+    import sift_mcp.tools.generic as generic
+    from sift_mcp.executor import execute
+    from sift_mcp.server import create_server
+
+    def none_left(command, **kwargs):
+        return execute(command, timeout=0)
+
+    monkeypatch.setattr(generic, "run_command", none_left)
+    return _call(create_server(), "run_command", command=["echo", "x"], purpose="t")
+
+
+def _below_zero(case, monkeypatch):
+    """Its own time limit is below zero: nothing stubbed but the writer, the
+    real run in the case reaches the executor, which never starts it."""
+    from sift_mcp.server import create_server
+
+    return _call(
+        create_server(), "run_command", command=["echo", "x"], purpose="t", timeout=-1
+    )
+
+
+def _queue_full(case, monkeypatch):
+    """The queue is full: it is never queued."""
+    from sift_mcp.runs import Runs
+    from sift_mcp.server import create_server
+
+    monkeypatch.setattr(Runs, "full", lambda self: True)
+    return _call(create_server(), "run_command", command=["echo", "x"], purpose="t")
+
+
+@pytest.mark.parametrize("kind", ["case_gone", "write_failed"])
+@pytest.mark.parametrize(
+    "start", [_no_time, _below_zero, _queue_full], ids=["no time", "below zero", "full"]
+)
+def test_a_run_that_never_started_says_its_call_ran_nothing(
+    start, kind, case, monkeypatch
+):
+    _fix(monkeypatch, kind, {"run_command"})
+    reply = start(case, monkeypatch)
+    warning = reply.get("warning") or ""
+    assert warning.endswith(SAYS[kind, False]), reply
+    assert "The call itself ran," not in warning, reply
+    assert "repeats the call" not in warning, reply
+    assert warning.count("not recorded") == 1, reply
+
+
 # --- the census: the texts live in one place ------------------------------
 
 SRC = Path(__file__).resolve().parents[2] / "packages"
@@ -324,6 +471,8 @@ ALLOWED = {
     'report-mcp/src/report_mcp/server.py: _TEXT_ONLY = "Found in text, not recorded"',
     "sift-common/src/sift_common/file_identity.py:"
     ' logger.warning("%s (%s) was not recorded", tool, job_id)',
+    "sift-common/src/sift_common/file_identity.py:"
+    ' logger.warning("hash_started (%s) was not recorded", job_id)',
     "sift-common/src/sift_common/host_gate.py: if not recorded:",
     'sift-common/src/sift_common/provenance.py: and not recorded.startswith("pending:")',
     'sift-common/src/sift_common/provenance.py: return _broken("no-recorded-origin",'

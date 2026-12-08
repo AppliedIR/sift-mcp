@@ -4,9 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "case-dashboard"
-version = "0.6.6.2"
+version = "0.6.6.3"
 description = "Valhuntir case dashboard — web-based finding review interface"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [{name = "AppliedIncidentResponse.com"}]
 keywords = ["mcp", "forensics", "dashboard", "dfir"]
@@ -14,7 +14,6 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Security",
@@ -22,7 +21,7 @@ classifiers = [
 dependencies = [
     "sift-common",
     "starlette>=0.49.1",
-    "vhir-cli>=0.6.4",
+    "vhir-cli>=0.6.6.3.dev0",
 ]
 
 [tool.hatch.build.targets.wheel]

@@ -116,7 +116,8 @@ def violations(P, Q, door) -> list:
             spelled = hi.spelling(p[1])
             homes = [m for m in P.machines.values() if m.state in SETTLED and spelled in {
                 hi.spelling(m.canonical), *(hi.spelling(n) for n in m.former),
-                *(hi.spelling(q[1]) for q in m.pairs if not _nah(P, q))}]  # fmt: skip
+                *(hi.spelling(q[1]) for q in m.pairs if q[0] == p[0] and not _nah(P, q)
+                  and hi.FLAG_MATCHED_DURING_INGEST not in P.pair_flags.get(q, []))}]  # fmt: skip
             short, domain = hi.split_name(p[1])
             joined = next((x for x in P.machines.values()  # (not its unit's own)
                            if Q.bindings.get(p) in x.keys and x.pairs
@@ -167,7 +168,11 @@ def violations(P, Q, door) -> list:
                     if Q.bindings.get(p) in existing:
                         out.append(("ambiguous bare late name joined", door, p[1], ""))
                     continue  # fmt: skip
-            if len(homes) != 1:
+            rivals = [x for x in P.machines.values() if x.state in SETTLED and spelled in {
+                hi.spelling(x.canonical), *(hi.spelling(n) for n in x.former),
+                *(hi.spelling(q[1]) for q in x.pairs if not _nah(P, q)
+                  and hi.FLAG_MATCHED_DURING_INGEST not in P.pair_flags.get(q, []))}]  # fmt: skip
+            if len(homes) != 1 or len(rivals) > 1:  # two settled holders: ambiguous
                 continue
             m = homes[0]
             other = {  # a not-a-host name counts for nothing

@@ -326,28 +326,22 @@ def create_backend_mcp_server(gateway: Any, backend_name: str) -> Server:
     # joinable backend's endpoint exists before its first join.
     @server.list_tools()
     async def _list_tools() -> list[Tool]:
-        backend = gateway.backends.get(backend_name)
+        try:  # the backend as read once no start runs: it may be new
+            backend, _ = await gateway.ensure_backend_started(backend_name)
+        except (asyncio.TimeoutError, RuntimeError, ConnectionError, OSError) as e:
+            raise RuntimeError(f"{backend_name} is not available: {e}") from None
         if backend is None:
             raise RuntimeError(gateway.not_loaded_text(backend_name))
-        if not backend.started:
-            try:
-                await gateway.ensure_backend_started(backend_name)
-            except (asyncio.TimeoutError, RuntimeError, ConnectionError, OSError) as e:
-                raise RuntimeError(f"{backend_name} is not available: {e}") from None
-        backend.last_tool_call = time.monotonic()
         return await backend.list_tools()
 
     @server.call_tool()
     async def _call_tool(name: str, arguments: dict) -> Sequence[TextContent]:
-        backend = gateway.backends.get(backend_name)
-        if backend is None:
-            return _error(f"Error: {gateway.not_loaded_text(backend_name)}")
-        try:
-            if not backend.started:
-                await gateway.ensure_backend_started(backend_name)
+        try:  # a start still syncing the case holds its lock: wait for it
+            backend, _ = await gateway.ensure_backend_started(backend_name)
         except (asyncio.TimeoutError, RuntimeError, ConnectionError, OSError) as e:
             return _error(f"Error: {backend_name} is not available: {e}")
-        backend.last_tool_call = time.monotonic()
+        if backend is None:
+            return _error(f"Error: {gateway.not_loaded_text(backend_name)}")
 
         examiner = None
         try:

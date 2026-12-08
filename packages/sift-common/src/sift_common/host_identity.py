@@ -201,7 +201,7 @@ def _log_lock(case_dir: Path):
 
 def _encode(record: dict) -> bytes:
     line = json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return (line + "\n").encode("utf-8")
+    return (line + "\n").encode("utf-8", "surrogatepass")
 
 
 def _append_locked(path: Path, record: dict) -> int:
@@ -236,29 +236,53 @@ def append_observations(case_dir: str | os.PathLike, records: list[dict]) -> int
     return size
 
 
+def append_run_started(case_dir: str | os.PathLike, run_id: str) -> bool:
+    """Record that ``run_id`` starts writing, unless the examiner cancelled
+    it: checked and written under the log lock, so a cancel is in first or
+    refused after. Returns whether it was recorded."""
+    root = Path(case_dir)
+    with _log_lock(root):
+        if run_id in load(root).cancelled:
+            return False
+        rec = {"t": _now(), "kind": "run_started", "run_id": run_id}
+        _append_locked(root / OBSERVATIONS, rec)
+    return True
+
+
 def append_decision(
-    case_dir: str | os.PathLike, record: dict, seen_offset: int, door: str = "portal"
+    case_dir: str | os.PathLike,
+    record: dict,
+    seen_offset: int,
+    door: str = "portal",
+    seen_decisions: int | None = None,
 ) -> int:
     """Append one decision line that was made on a view of the observation log
-    up to ``seen_offset``: all of it, or none (refused when that offset is
-    past the log's end, or when any item breaks the invariants that
-    host_guard checks). ``door`` is who asks: the portal, Start now, R."""
-    return _append_decision(Path(case_dir), record, seen_offset, door, partial=False)[
-        "size"
-    ]
+    up to ``seen_offset`` (and of the decision log up to ``seen_decisions``,
+    when given): all of it, or none (refused when an offset is past its log's
+    end, or when any item breaks the invariants that host_guard checks).
+    ``door`` is who asks: the portal, Start now, R."""
+    return _append_decision(
+        Path(case_dir), record, seen_offset, door, False, seen_decisions
+    )["size"]
 
 
 def append_decision_items(
-    case_dir: str | os.PathLike, record: dict, seen_offset: int, door: str = "portal"
+    case_dir: str | os.PathLike,
+    record: dict,
+    seen_offset: int,
+    door: str = "portal",
+    seen_decisions: int | None = None,
 ) -> dict:
     """As append_decision, for a request of many items (confirm-all, Start
     now): the items the invariants refuse are left out and reported, the
     rest appended. Returns {"size", "appended", "refused": [{index, reason}]}."""
-    return _append_decision(Path(case_dir), record, seen_offset, door, partial=True)
+    return _append_decision(
+        Path(case_dir), record, seen_offset, door, True, seen_decisions
+    )
 
 
 def _append_decision(
-    root: Path, record: dict, seen_offset, door: str, partial: bool
+    root: Path, record: dict, seen_offset, door: str, partial: bool, seen_decisions
 ) -> dict:
     from sift_common import host_guard
 
@@ -269,6 +293,17 @@ def _append_decision(
                 f"decision refused: it refers to observation-log offset {seen_offset}, "
                 f"past the log's end ({size} bytes)"
             )
+        seen_dec = {}
+        if seen_decisions is not None:
+            dec_size = os.stat(root / DECISIONS).st_size
+            if not isinstance(seen_decisions, int) or not (
+                0 <= seen_decisions <= dec_size
+            ):
+                raise HostLogError(
+                    "decision refused: it refers to decision-log offset "
+                    f"{seen_decisions!r}, outside the log (0 to {dec_size} bytes)"
+                )
+            seen_dec = {"dec_offset": seen_decisions}
         host_guard.refuse_while_operating(root, door)
         state = load(root)
         if record.get("action") not in (
@@ -300,7 +335,8 @@ def _append_decision(
             # in since the examiner's view: one of them never overrides it
             new_size = _append_locked(
                 root / DECISIONS,
-                {"t": _now(), **out_record, "offset": seen_offset, "at": size},
+                {"t": _now(), **out_record, "offset": seen_offset, "at": size}
+                | seen_dec,
             )
     return {
         "size": new_size,
@@ -542,8 +578,12 @@ class HostState:
     canon: dict[str, str] = field(default_factory=dict)  # compare form -> machine id
     waits: dict[str, list[str]] = field(default_factory=dict)  # run id -> its units
     cancelled: set[str] = field(default_factory=set)  # runs the examiner cancelled
+    # runs past their hosts, not yet writing -> whether they wait for a place
+    placing: dict[str, bool] = field(default_factory=dict)
     # pairs a confirm or Start now bound before any evidence named them
     examiner_named: set[tuple[str, str]] = field(default_factory=set)
+    # a pair a split by unit moved -> the key its records were first stored under
+    first_key: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def machine_of_key(self, key: str) -> Machine | None:
         mid = self.key_machine.get(key)
@@ -594,7 +634,7 @@ def _lines(data: bytes):
 
 def _parse(raw: bytes):
     try:
-        rec = json.loads(raw.decode("utf-8"))
+        rec = json.loads(raw.decode("utf-8", "surrogatepass"))
     except (UnicodeDecodeError, ValueError):
         return None
     return rec if isinstance(rec, dict) else None
@@ -616,6 +656,11 @@ def _add_flag(flags: list[str], flag: str) -> None:
 class _Folder:
     def __init__(self) -> None:
         self.s = HostState()
+        # pair -> log offset after the bind that last flagged it matched
+        self._matched_at: dict[tuple[str, str], int] = {}
+        # pair -> decision-log offset after the decision that last joined it
+        # to another machine's (a merge, or a confirm taking a machine in)
+        self._joined_at: dict[tuple[str, str], int] = {}
 
     # -- machines
 
@@ -660,8 +705,9 @@ class _Folder:
         if m is not None and pair not in m.pairs:
             m.pairs.append(pair)
 
-    def _absorb(self, into: Machine, other: Machine) -> None:
-        """Relabel: every key and pair of ``other`` joins ``into``."""
+    def _absorb(self, into: Machine, other: Machine, pos: int | None) -> None:
+        """Relabel: every key and pair of ``other`` joins ``into``, by the
+        decision that ends at ``pos`` in the decision log."""
         s = self.s
         if other.id == into.id:
             return
@@ -672,6 +718,8 @@ class _Folder:
         for p in other.pairs:
             if p not in into.pairs:
                 into.pairs.append(p)
+            if pos is not None:
+                self._joined_at[p] = pos
         for name in (*other.former, other.canonical):
             if name not in into.former and name != into.canonical:
                 into.former.append(name)
@@ -690,7 +738,7 @@ class _Folder:
 
     # -- observations
 
-    def observation(self, rec: dict) -> None:
+    def observation(self, rec: dict, pos: int | None = None) -> None:
         s = self.s
         kind = rec.get("kind")
         if kind == "case":
@@ -734,6 +782,8 @@ class _Folder:
             self._bind(p, key)
             for f in rec.get("flags") or ():
                 _add_flag(s.pair_flags.setdefault(p, []), f)
+                if f == FLAG_MATCHED_DURING_INGEST and pos is not None:
+                    self._matched_at[p] = pos
             if m.state != CONFIRMED and rec.get("state") == CONFIRMED:
                 m.state = CONFIRMED
         elif kind == "list":
@@ -750,10 +800,25 @@ class _Folder:
             run, units = rec.get("run_id"), rec.get("units")
             if isinstance(run, str) and isinstance(units, list):
                 s.waits[run] = [u for u in units if isinstance(u, str)]
+                s.placing.pop(run, None)
+        elif kind == "run_passed":  # past its hosts: cancellable until it starts
+            run = rec.get("run_id")
+            if isinstance(run, str) and s.waits.pop(run, None) is not None:
+                s.placing[run] = False
+        elif kind == "run_place_wait":
+            run = rec.get("run_id")
+            if isinstance(run, str):
+                s.waits.pop(run, None)
+                s.placing[run] = True
+        elif kind == "run_started":  # it writes: a cancel no longer ends it
+            run = rec.get("run_id")
+            if isinstance(run, str):
+                s.waits.pop(run, None)
+                s.placing.pop(run, None)
 
     # -- decisions
 
-    def decision(self, rec: dict) -> None:
+    def decision(self, rec: dict, pos: int | None = None) -> None:
         s = self.s
         action = rec.get("action")
         args = rec.get("args") if isinstance(rec.get("args"), dict) else {}
@@ -789,7 +854,7 @@ class _Folder:
                 for p in pairs:
                     bound = s.machine_of_pair(*p)
                     if bound is not None and bound.id != m.id:
-                        self._absorb(m, bound)
+                        self._absorb(m, bound, pos)
                     elif bound is None:
                         self._bind(p, key)
                         # no evidence names it: the examiner's, whatever comes later
@@ -797,6 +862,26 @@ class _Folder:
                             s.examiner_named.add(p)
                 # after absorbing: the name it gives is free of the machines it took in
                 self._set_canonical(m, canonical)
+                if action == "confirm":
+                    # the examiner confirmed the machine as its row lists it,
+                    # late names included: each is now one of its own names.
+                    # Not a name bound after the offset the page was read at:
+                    # the row never showed it (no offset: an older log, all).
+                    # Nor one a merge brought after the page's decision-log
+                    # offset; one this confirm takes in itself is lifted
+                    seen = rec.get("offset")
+                    seen_dec = rec.get("dec_offset")
+                    for p in m.pairs:
+                        if isinstance(seen, int) and self._matched_at.get(p, 0) > seen:
+                            continue
+                        joined = self._joined_at.get(p, 0)
+                        if isinstance(seen_dec, int) and seen_dec < joined != pos:
+                            continue
+                        flags = s.pair_flags.get(p)
+                        if flags and FLAG_MATCHED_DURING_INGEST in flags:
+                            flags.remove(FLAG_MATCHED_DURING_INGEST)
+                            if not flags:
+                                del s.pair_flags[p]
         elif action == "cancel_run":
             run = args.get("run_id")
             if isinstance(run, str):
@@ -823,8 +908,10 @@ class _Folder:
             for other_id in args.get("from") or ():
                 other = s.machine_of_key(str(other_id))
                 if other is not None:
-                    self._absorb(into, other)
+                    self._absorb(into, other, pos)
             into.state = CONFIRMED
+        elif action == "split" and "units" in args:
+            self._split_units(args)
         elif action == "split":
             src = s.machine_of_key(str(args.get("machine") or ""))
             keys = [k for k in args.get("keys") or () if isinstance(k, str)]
@@ -853,6 +940,34 @@ class _Folder:
             )
             s.canon[spelling(m.canonical)] = new_id
 
+    def _split_units(self, args: dict) -> None:
+        """Some of a machine's evidence units, with every name on them, move to
+        a new machine under ``key``. Each moved name keeps the key its records
+        were first stored under, so their ids stay put. Ignored unless it moves
+        some of the machine's units, never none and never all, to a new key."""
+        s = self.s
+        src = s.machine_of_key(str(args.get("machine") or ""))
+        key, units = args.get("key"), args.get("units")
+        if src is None or not isinstance(key, str) or not key or key in s.key_machine:
+            return
+        if not isinstance(units, list):
+            return
+        wanted = {u for u in units if isinstance(u, str)}
+        if not wanted or not wanted < {u for u, _ in src.pairs}:
+            return
+        moved = [p for p in src.pairs if p[0] in wanted]
+        for p in moved:
+            s.first_key.setdefault(p, s.bindings.get(p, src.id))
+            s.bindings[p] = key
+        src.pairs = [p for p in src.pairs if p[0] not in wanted]
+        m = Machine(id=key, canonical="", state=CONFIRMED, keys=[key], pairs=moved)
+        s.machines[key] = m
+        s.key_machine[key] = key
+        m.canonical = s.unique_canonical(
+            str(args.get("canonical") or key), except_machine=key
+        )
+        s.canon[spelling(m.canonical)] = key
+
 
 def fold(observations: bytes, decisions: bytes) -> HostState:
     """Machines, bindings and names from the two host logs.
@@ -878,23 +993,25 @@ def fold(observations: bytes, decisions: bytes) -> HostState:
             continue
         obs_records.append((pos, rec))
     dec_records = []
+    pos = 0
     for raw in dec_lines:
+        pos += len(raw) + 1
         rec = _parse(raw)
         if rec is None:
             folder.s.unreadable_lines += 1
             continue
-        dec_records.append(rec)
+        dec_records.append((pos, rec))
 
     i = 0
-    for dec in dec_records:
+    for dec_pos, dec in dec_records:
         at = dec.get("at", dec.get("offset"))
         limit = at if isinstance(at, int) else obs_end
         while i < len(obs_records) and obs_records[i][0] <= limit:
-            folder.observation(obs_records[i][1])
+            folder.observation(obs_records[i][1], obs_records[i][0])
             i += 1
-        folder.decision(dec)
-    for _, rec in obs_records[i:]:
-        folder.observation(rec)
+        folder.decision(dec, dec_pos)
+    for pos, rec in obs_records[i:]:
+        folder.observation(rec, pos)
     return folder.s
 
 
@@ -937,28 +1054,54 @@ def load(case_dir: str | os.PathLike) -> HostState:
     return state
 
 
+def id_key(case_dir: str | os.PathLike, unit: str, raw: str) -> str | None:
+    """The key a record of ``(unit, raw)`` takes its id from: the key the
+    pair's records were first stored under, else its binding (None: unbound)."""
+    state = load(case_dir)
+    pair = (unit, raw)
+    return state.first_key.get(pair) or state.bindings.get(pair)
+
+
 # --------------------------------------------------------------------------
 # Get-or-mint while ingesting
 
 
-def _match_confirmed(state: HostState, raw: str) -> Machine | None:
-    """The one machine the examiner settled (confirmed, or started now) whose
-    name equals ``raw`` after spelling normalization; None when there is none
-    or more than one."""
+def _match_confirmed(state: HostState, unit: str, raw: str) -> Machine | None:
+    """The one machine the examiner settled (confirmed, or started now) that
+    ``unit``'s late name ``raw`` names; None when there is none or more than
+    one. A machine's names for the unit are its canonical, its former names
+    and the unit's own pairs the examiner bound: another unit's pair, or one
+    marked not a host or matched during ingest, never counts. The name
+    matches one of them after spelling normalization or, when neither it nor
+    its short name is flagged, through its short name with a domain that
+    fits, if the machine is the one holder of that short name in the case.
+    A name two settled machines hold (as a canonical, a former name or any
+    unit's name, but never one marked not a host or matched during ingest)
+    is ambiguous: it joins neither, and the examiner merges them if they are
+    one."""
+    from sift_common.host_proposal import domains_compatible, name_flags
+
     target = spelling(raw)
     if not target:
         return None
-    found = []
+    short = split_name(raw)[0]
+    plain = short and not name_flags(raw) and not name_flags(short)
+    holders = short_name_holders(state, raw) if plain else set()
+    skip = {FLAG_NOT_A_HOST, FLAG_MATCHED_DURING_INGEST}  # a pair that never counts
+    found, holding = [], 0  # holding: settled machines with the name, any unit's
     for m in state.machines.values():
         if m.state not in (CONFIRMED, STARTED_NOW):
             continue
-        names = {spelling(m.canonical)}  # a name marked not a host never matches
-        names |= {spelling(p[1]) for p in m.pairs
-                  if FLAG_NOT_A_HOST not in state.pair_flags.get(p, [])}  # fmt: skip
-        names |= {spelling(n) for n in m.former}
-        if target in names:  # the exact name: its domain is the machine's own
+        pairs = [p for p in m.pairs if not skip & set(state.pair_flags.get(p, []))]
+        names = {spelling(n) for n in (m.canonical, *m.former)}
+        holding += target in (names | {spelling(p[1]) for p in pairs})
+        names |= {spelling(p[1]) for p in pairs if p[0] == unit}
+        fits = any(
+            split_name(n)[0] == short and domains_compatible(n, raw) for n in names
+        )
+        if target in names or (holders == {("machine", m.id)} and fits):
             found.append(m)
-    return found[0] if len(found) == 1 else None
+    return found[0] if len(found) == 1 and holding < 2 else None
 
 
 def short_name_holders(state: HostState, raw: str, but_unit: str = "") -> set:
@@ -1004,9 +1147,10 @@ def get_or_mint(
     workers meet it.
 
     A pair already bound keeps its machine. A name read from evidence that
-    equals exactly one confirmed machine's name joins that machine, flagged
-    "matched during ingest". Anything else becomes its own machine in state
-    ``new``; a name with only AI-origin support is flagged as such.
+    names exactly one settled machine for its unit (``_match_confirmed``)
+    joins that machine, flagged "matched during ingest". Anything else
+    becomes its own machine in state ``new``; a name with only AI-origin
+    support is flagged as such.
     """
     root = Path(case_dir)
     pair = (unit, raw)
@@ -1097,7 +1241,7 @@ def get_or_mint(
                 # a name without a domain joins only what nothing else in the
                 # case could also be: one machine or unit holds its short name
                 late = len(short_name_holders(state, raw)) == 1
-            match = _match_confirmed(state, raw) if late else None
+            match = _match_confirmed(state, unit, raw) if late else None
             domain = split_name(raw)[1]
             if (
                 match is not None
@@ -1116,24 +1260,6 @@ def get_or_mint(
                 - {"", domain}
             ):
                 match = None  # a machine holding a name in another domain: not this one
-            if match is not None:
-                from sift_common.host_proposal import FLAG_GENERIC, name_flags
-
-                # a template name joins only the machine it names, or the one
-                # this unit already holds it on, confirmed and not read late
-                if (
-                    FLAG_GENERIC in name_flags(raw)
-                    and spelling(raw)
-                    not in {spelling(n) for n in (match.canonical, *match.former)}
-                    and not any(
-                        p[0] == unit
-                        and spelling(p[1]) == spelling(raw)
-                        and not {FLAG_NOT_A_HOST, FLAG_MATCHED_DURING_INGEST}
-                        & set(state.pair_flags.get(p, []))
-                        for p in match.pairs
-                    )
-                ):
-                    match = None
             listed = (
                 _late_list_binding(state, unit, raw) if late and match is None else None
             )

@@ -38,6 +38,19 @@ _shipped() {
     git -C "$SCRIPT_DIR" log HEAD --follow --format= --raw --no-abbrev -- "${2#"$SCRIPT_DIR"/}" 2>/dev/null |
         awk '/^:/ { print $3; print $4 }' | grep -x "$blob" >/dev/null
 }
+# Whether $1 is a version of $2 that Valhuntir shipped, as an earlier quickstart-lite
+# wrote it: with this project's folder in place of $CLAUDE_PROJECT_DIR.
+_shipped_filled_in() {
+    local text tmp ph='$CLAUDE_PROJECT_DIR' found=1
+    text=$(cat "$1" && printf x) || return 1
+    text=${text%x}
+    [[ "$text" == *"$PROJECT_DIR"* ]] || return 1
+    tmp=$(mktemp) || return 1
+    printf '%s' "${text//"$PROJECT_DIR"/"$ph"}" > "$tmp"
+    if _shipped "$tmp" "$2"; then found=0; fi
+    rm -f "$tmp"
+    return "$found"
+}
 # A file in the user's project: absent or identical, deployed quietly; a version
 # Valhuntir shipped, replaced; one the user changed, replaced only with -y or a
 # "y" at a terminal, after a backup, and otherwise left alone.
@@ -397,11 +410,11 @@ if ! command -v uv &>/dev/null; then
 fi
 
 # Older uv installs from the lock without checking its hashes, and says
-# nothing; --torch-backend (the CPU PyTorch lock) first appears in 0.6.9.
+# nothing; --torch-backend (the CPU PyTorch lock) first appears in 0.6.9 and
+# `python install --no-bin` (the private Python) in 0.8.0.
 UV_VERSION=$(uv --version 2>/dev/null | awk '{print $2}')
-if ! awk -v v="${UV_VERSION:-0}" 'BEGIN { split(v, p, "."); a = p[1] + 0; b = p[2] + 0; c = p[3] + 0
-        exit !(a > 0 || b > 6 || (b == 6 && c >= 9)) }'; then
-    fail "uv ${UV_VERSION:-unknown} is older than 0.6.9, which this installer needs for --torch-backend and hash checks. Update it: uv self update (or reinstall: curl -LsSf https://astral.sh/uv/install.sh | sh)"
+if ! awk -v v="${UV_VERSION:-0}" 'BEGIN { split(v, p, "."); exit !(p[1] + 0 > 0 || p[2] + 0 >= 8) }'; then
+    fail "uv ${UV_VERSION:-unknown} is older than 0.8.0, which this installer needs for a private Python, --torch-backend and hash checks. Update it: uv self update (or reinstall: curl -LsSf https://astral.sh/uv/install.sh | sh)"
 fi
 
 # Third-party packages install at the versions and hashes in the lock. The
@@ -428,26 +441,30 @@ torch_index_hint() {
 # Bridge existing pip mirror config
 [ -n "${PIP_INDEX_URL:-}" ] && export UV_INDEX_URL="$PIP_INDEX_URL"
 
-# Verify Python 3.10+ (required by all packages)
-PY_VERSION=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>/dev/null || echo "0.0")
-PY_MAJOR=${PY_VERSION%%.*}
-PY_MINOR=${PY_VERSION##*.}
-if (( PY_MAJOR < 3 || (PY_MAJOR == 3 && PY_MINOR < 10) )); then
-    fail "Python 3.10+ required (found $PY_VERSION). Install Python 3.10 or later."
-fi
-
+# The venv's interpreter comes from deps/python-choice.sh: a final 3.11 or
+# 3.12 in /usr/bin, else a private 3.12. An existing venv is kept as it is.
 if [[ ! -f "$VENV_PYTHON" ]]; then
-    uv venv "$VENV_DIR" --seed --quiet
-    ok "Created venv at $VENV_DIR (Python $PY_VERSION)"
+    source "$SCRIPT_DIR/deps/python-choice.sh"
+    pc_pick || fail "No final Python 3.11 or 3.12 in /usr/bin, and a private Python 3.12 could not be downloaded."
+    uv venv "$VENV_DIR" --python "$PC_PYTHON" --no-python-downloads --seed --quiet
+    ok "Created venv at $VENV_DIR ($PC_PYTHON)"
+    pc_download_note
 else
     ok "Venv exists at $VENV_DIR"
 fi
 
 # Packages already in the venv that the lock names (pip's seeds, or what an
 # earlier OpenCTI install pulled in) join the first locked install, so it
-# moves them to the lock too.
-LOCK_HELD_LIST=$("$VENV_PYTHON" "$SCRIPT_DIR/deps/check-lock.py" --installed --lock "$LOCK") \
-    || fail "Cannot read the venv's packages against the dependency lock."
+# moves them to the lock too. Exit code 3: the venv's Python is too old, and
+# check-lock.py printed why and the run that makes a new venv.
+LOCK_HELD_RC=0
+LOCK_HELD_LIST=$("$VENV_PYTHON" "$SCRIPT_DIR/deps/check-lock.py" --installed --lite \
+    --lock "$LOCK") || LOCK_HELD_RC=$?
+if [[ $LOCK_HELD_RC -eq 3 ]]; then
+    exit 1
+elif [[ $LOCK_HELD_RC -ne 0 ]]; then
+    fail "Cannot read the venv's packages against the dependency lock."
+fi
 read -ra LOCK_HELD <<< "$LOCK_HELD_LIST"
 
 # sift-common always installed
@@ -646,16 +663,20 @@ if [[ -f "$hook_src" ]]; then
     fi
 fi
 
-# Deploy settings.json with path fixup
+# Deploy settings.json as shipped: Claude Code sets CLAUDE_PROJECT_DIR for each hook
+# command it runs, and the commands quote it
 mkdir -p "$PROJECT_DIR/.claude"
 settings_src="$LITE_DIR/settings.json"
 if [[ -f "$settings_src" ]]; then
-    # compared after the path is filled in, so a re-run finds it identical
-    rm -f "$PROJECT_DIR/.claude/settings.json.vhir-new"  # never written through a link
-    sed "s|\\\$CLAUDE_PROJECT_DIR|$PROJECT_DIR|g" "$settings_src" > "$PROJECT_DIR/.claude/settings.json.vhir-new"
-    _deploy_file "$PROJECT_DIR/.claude/settings.json.vhir-new" "$PROJECT_DIR/.claude/settings.json" "" \
-        "settings.json (hook path resolved)"
-    rm -f "$PROJECT_DIR/.claude/settings.json.vhir-new"
+    rm -f "$PROJECT_DIR/.claude/settings.json.vhir-new"  # an earlier version's staging file
+    settings_dest="$PROJECT_DIR/.claude/settings.json"
+    if [[ -f "$settings_dest" ]] && ! cmp -s "$settings_src" "$settings_dest" &&
+        _shipped_filled_in "$settings_dest" "$settings_src"; then
+        cp "$settings_src" "$settings_dest"
+        ok "Updated settings.json (an earlier Valhuntir version)"
+    else
+        _deploy_file "$settings_src" "$settings_dest" "$settings_src" settings.json
+    fi
 fi
 
 # Deploy skills
@@ -739,7 +760,11 @@ if os.path.isfile(mcp_path):
 merged = {k: v for k, v in existing.items() if k not in managed}
 merged.update(new_core.get('mcpServers', {}))
 
-with open(mcp_path, 'w') as f:
+# Its entries can hold tokens: only its owner's (0600) before anything is written
+fd = os.open(mcp_path, os.O_WRONLY | os.O_CREAT, 0o600)
+os.fchmod(fd, 0o600)
+os.ftruncate(fd, 0)
+with os.fdopen(fd, 'w') as f:
     json.dump({'mcpServers': merged}, f, indent=2)
     f.write('\n')
 " "$_MANAGED_SERVERS" "$_NEW_CORE" "$MCP_JSON" || MCP_RC=$?
@@ -749,7 +774,6 @@ if [[ "${MCP_RC:-0}" -eq 3 ]]; then
 elif [[ "${MCP_RC:-0}" -ne 0 ]]; then
     fail "Could not update $MCP_JSON"
 else
-    chmod 600 "$MCP_JSON"
     ok "Updated .mcp.json (preserved non-managed servers)"
 fi
 
@@ -763,7 +787,7 @@ _add_mcp_server() {
     local name="$1" json_fragment="$2" rc=0
     # the path as an argument, the entry (it can hold a token) on stdin, not in argv
     printf '%s' "$json_fragment" | "$VENV_PYTHON" -c "
-import json, sys
+import json, os, sys
 entry = json.load(sys.stdin)
 try:
     with open(sys.argv[2]) as f:
@@ -773,7 +797,11 @@ except ValueError:
 if not isinstance(data, dict) or not isinstance(data.setdefault('mcpServers', {}), dict):
     sys.exit(3)
 data['mcpServers'][sys.argv[1]] = entry
-with open(sys.argv[2], 'w') as f:
+# the entry can hold a token: the file is only its owner's (0600) before it goes in
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT, 0o600)
+os.fchmod(fd, 0o600)
+os.ftruncate(fd, 0)
+with os.fdopen(fd, 'w') as f:
     json.dump(data, f, indent=2)
     f.write('\n')
 " "$name" "$MCP_JSON" || rc=$?

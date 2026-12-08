@@ -34,7 +34,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .schemas import REGISTRY_FULL_SCHEMA
+from .schemas import REGISTRY_FULL_SCHEMA, data_version
 
 
 class RegistryDB:
@@ -57,6 +57,7 @@ class RegistryDB:
         self.read_only = read_only
         self.cache_size = cache_size
         self._conn: sqlite3.Connection | None = None
+        self._stats: tuple[tuple, dict] | None = None  # read-only counts, by version
 
         # Configure LRU cache sizes based on cache_size parameter
         if cache_size > 0:
@@ -372,7 +373,7 @@ class RegistryDB:
         }
 
     def get_stats(self) -> dict[str, Any]:
-        """Get database statistics."""
+        """Get database statistics, counted again for a read-only file only after a write."""
         if not self.is_available():
             return {
                 "available": False,
@@ -380,6 +381,9 @@ class RegistryDB:
             }
 
         conn = self.connect()
+        version = data_version(conn)
+        if self._stats is not None and self._stats[0] == version:
+            return dict(self._stats[1])
 
         stats = {"available": True}
 
@@ -397,4 +401,6 @@ class RegistryDB:
         cursor = conn.execute("SELECT COUNT(*) FROM baseline_os")
         stats["os_versions"] = cursor.fetchone()[0]
 
+        if self.read_only:
+            self._stats = (version, dict(stats))
         return stats

@@ -138,7 +138,7 @@ def mode_use(spec: dict) -> dict:
             paths=[],
         )
     version = spec["version"]
-    sources.get_latest_commit = lambda repo, branch: version
+    sources.get_latest_commit = lambda repo, branch, **_: version
     build_release.MIN_RECORD_COUNT = 1
 
     def load_index():
@@ -269,7 +269,12 @@ def mode_members(spec: dict) -> dict:
         skipped.extend(download_index._extract_bundle(bundle, dest))
 
     inst = _call(install)
-    return {"pack": pack, "install": inst, "skipped": skipped}
+    return {
+        "pack": pack,
+        "install": inst,
+        "skipped": skipped,
+        "rag_mcp": constants.__file__,
+    }
 
 
 def main() -> int:

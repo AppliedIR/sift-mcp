@@ -43,11 +43,14 @@ def hash_in_case(case_dir: Path, files: list[dict], requested_by: str) -> list[d
         hash_for_call,
         registered_hash,
     )
+    from sift_common.provenance import case_relative
 
     root = os.path.realpath(case_dir)
     out = []
     for f in files:
-        rel = str(f.get("sift_path") or f.get("share_path") or "").replace("\\", "/")
+        # a sift_path not relative to the case is read as absent: the share path
+        sift_path = case_relative(f.get("sift_path"))
+        rel = str(sift_path or f.get("share_path") or "").replace("\\", "/")
         record = {
             "role": f["role"],
             "sift_path": rel,

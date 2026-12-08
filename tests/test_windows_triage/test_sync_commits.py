@@ -77,7 +77,9 @@ WRAPPER = textwrap.dedent(
     """
     import importlib.util
     import sys
+    from pathlib import Path
 
+    sys.path.insert(0, str(Path(sys.argv[1]).parent))  # as `python <script>` does
     spec = importlib.util.spec_from_file_location("import_registry_full", sys.argv[1])
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

@@ -200,8 +200,14 @@ def _join_reason(state: hi.HostState, mid, canonical: str, had, added, planned) 
         if domain and domains - {domain}:
             return f"{p[1]!r} would join a machine with a name in another domain"
         # matched through its short name (it has none, or the machine holds it
-        # bare only): only when no other machine or unit in the case holds it
-        exact = hi.spelling(p[1]) in {hi.spelling(n) for n in names}
+        # bare only): only when no other machine or unit in the case holds it.
+        # The unit's own confirmed spelling on the machine holds it exactly
+        exact = hi.spelling(p[1]) in {
+            *(hi.spelling(n) for n in names),
+            *(hi.spelling(n) for n in getattr(state.machines.get(mid), "former", ())),
+            *(hi.spelling(q[1]) for q in had if q[0] == p[0] and _own(state, q)
+              and hi.FLAG_MATCHED_DURING_INGEST not in state.pair_flags.get(q, [])),
+        }  # fmt: skip
         if (not domain or not exact) and _other_holders(
             state, p, mid, set(had) | planned
         ):
@@ -375,6 +381,11 @@ def check_decision(state: hi.HostState, record: dict, door: str) -> list[tuple]:
         if door != "R":
             return [(None, "a host operation comes from R only")]
         return [(None, ADDRESS)] if is_address(str(args.get("canonical") or "")) else []
+    if action == "cancel_run":  # judged again here: the run may have started since
+        run = args.get("run_id")
+        if isinstance(run, str) and (run in state.waits or run in state.placing):
+            return []
+        return [(None, f"no run {run!r} is waiting for host confirmation")]
     if action not in ("confirm", "start_now"):
         return []
     automatic = action == "start_now" or bool(args.get("proposed"))

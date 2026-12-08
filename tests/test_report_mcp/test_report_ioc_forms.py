@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sift_common import ioc_types
 from vhir_cli import keys, ledger
 from vhir_cli.case_io import signed_text
+from vhir_signing import hold
 
 FINDING = "F-tester-001"
 AT = "2026-10-08T10:00:00+00:00"
@@ -47,15 +48,6 @@ ROWS = [  # (id, the IOC, the forms the finding cites)
       for name, (_, _, forms) in CORPUS.items()),
 ]  # fmt: skip
 IDS = [r[0] for r in ROWS]
-KNOWN = {  # forms a saved report writes as cited, host live, as public main (0.6.5) does
-    "hxxp://evil-s.example.com/a", "HXXP://EVIL-S.EXAMPLE.COM/A",
-    "hxxp://user[[@]]evil-u.example.org/x", "hxxp://user[[[@]]]evil-u.example.org/x",
-    "HXXP://USER[@]EVIL-U.EXAMPLE.ORG/X",
-}  # fmt: skip
-WRITTEN_LIVE = pytest.mark.xfail(strict=True, reason=(
-    "known issue, as at public main (0.6.5): a URL cited with its host's dots live "
-    "(only the scheme defanged, or a nested [@] the defanger doesn't read) is written "
-    "as cited; there: AssertionError: assert ['evil-s.example.com'] == []"))  # fmt: skip
 
 
 def stored(forms: list[str], kind: str) -> list[dict]:
@@ -104,6 +96,7 @@ def _case(case, name: str, forms: list[str], status: str) -> list[dict]:
             r.update(approved_by="tester", approved_at=AT)
     key = Ed25519PrivateKey.generate()
     pub = keys.b64(keys.public_raw(key))
+    hold("tester", pub)
     decisions = [{"item_id": FINDING, "type": "finding", "decision": "approve",
                   "status_after": "APPROVED", "coupled_from": None,
                   "content_snapshot": signed_text(finding, "finding"),
@@ -142,8 +135,7 @@ def _saved(case, content: str, profile: str) -> str:
 
 
 @pytest.mark.parametrize(("name", "forms", "profile"), [
-    pytest.param(name, forms, profile, id=f"{row}-{profile}",
-                 marks=[WRITTEN_LIVE] if KNOWN & set(forms) else [])
+    pytest.param(name, forms, profile, id=f"{row}-{profile}")
     for profile in ["full", "ioc"] for row, name, forms in ROWS
 ])  # fmt: skip
 def test_a_saved_report_writes_no_form_of_an_ioc_live(case, name, forms, profile):
@@ -155,8 +147,7 @@ def test_a_saved_report_writes_no_form_of_an_ioc_live(case, name, forms, profile
 
 
 @pytest.mark.parametrize(("name", "forms", "profile"), [
-    pytest.param(name, forms, profile, id=f"{row}-{profile}",
-                 marks=[WRITTEN_LIVE] if KNOWN & set(forms) else [])
+    pytest.param(name, forms, profile, id=f"{row}-{profile}")
     for profile in ["full", "ioc"] for row, name, forms in ROWS
 ])  # fmt: skip
 def test_a_signed_rejection_keeps_every_form_out_of_the_listing_not_live(

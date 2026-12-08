@@ -33,8 +33,9 @@ ALLOWED = {
     ("skills/vhir-welcome/SKILL.md", "vhir config --setup-password"): "own CLI",
     ("skills/vhir-welcome/SKILL.md", "vhir config --reset-password"): "own CLI",
     ("skills/vhir-welcome/SKILL.md", "6. Sign: `vhir approve --review`"): "own CLI",
-    ("skills/vhir-welcome/SKILL.md", "Tip: claude --continue"): "client",
-    ("skills/vhir-welcome/SKILL.md", "claude --resume"): "client",
+    ("skills/vhir-welcome/SKILL.md", "Claude Code: /exit or Ctrl+C"): "client",
+    ("skills/vhir-welcome/SKILL.md", "your most recent session; claude"): "client",
+    ("skills/vhir-welcome/SKILL.md", "Codex: codex -p valhuntir"): "client",
     ("skills/vhir-welcome/SKILL.md", "bwrap --ro-bind / / --unshare-net"): "check",
     ("skills/vhir-welcome/SKILL.md", "Valhuntir MCP servers (it was started"): "client",
     ("skills/vhir-welcome/SKILL.md", 'If not: "Start Codex with'): "client",
@@ -44,6 +45,8 @@ ALLOWED = {
     ("claude-code/lite/TOOL_REFERENCE.md", "| threatintel-mcp | No | `--opencti`"): (
         "installer option"
     ),
+    # a form the procedure forbids, named so the AI doesn't use it
+    ("skills/vhir-start-case/SKILL.md", "ALLOWED before the go-ahead:"): "forbidden",
 }
 
 # The names the procedures give a server, mapped to the one it serves as

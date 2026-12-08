@@ -58,11 +58,29 @@ def resolve_examiner() -> str:
 
 # Why a call's entry was not recorded, as its reply says it (one copy)
 _UNRECORDED = {
-    "no_case": "not recorded: no case was active for this call",
-    "case_gone": "not recorded: {} is no longer a case (no CASE.yaml). "
-    "The call itself ran; calling it again repeats it.",
-    "write_failed": "Audit write failed — not recorded: {}. "
-    "The call itself ran; calling it again repeats it.",
+    "no_case": "not recorded: no case was active, not a failure, but this reply "
+    "can never be cited; ask the examiner to activate a case, then run the call "
+    "again if it changed nothing.",
+    "case_gone": "not recorded: {} is no longer a case (no CASE.yaml). The call "
+    "itself ran, but this reply is the only record that it did, and it has no "
+    'audit_id. Stop and tell the examiner, as "When a tool or the harness fails" '
+    "in your instructions says; calling it again repeats the call and isn't "
+    "recorded either.",
+    "write_failed": "Audit write failed — not recorded: {}. The call itself ran, "
+    "but its audit entry may not have been saved, and this reply has no audit_id. "
+    'Stop and tell the examiner, as "When a tool or the harness fails" in your '
+    "instructions says; calling it again repeats the call and fails the same way.",
+}
+# The same, for a call whose command never started: it ran nothing
+_RAN_NOTHING = {
+    "case_gone": "not recorded: {} is no longer a case (no CASE.yaml). The call "
+    "itself ran nothing, and this reply has no audit_id. Stop and tell the "
+    'examiner, as "When a tool or the harness fails" in your instructions says; '
+    "calling it again isn't recorded either.",
+    "write_failed": "Audit write failed — not recorded: {}. The call itself ran "
+    "nothing, and this reply has no audit_id. Stop and tell the examiner, as "
+    '"When a tool or the harness fails" in your instructions says; calling it '
+    "again fails the same way.",
 }
 
 
@@ -88,12 +106,14 @@ class AuditOutcome:
     audit_id: str | None = None
     detail: str = ""
 
-    def note(self, reply: dict) -> dict:
+    def note(self, reply: dict, ran: bool = True) -> dict:
         """Say in `reply` why its call was not recorded: no case under
-        `audit`, otherwise after any `warning` it has, joined by " | "."""
+        `audit`, otherwise after any `warning` it has, joined by " | ".
+        `ran` False: the call's command never started, and the note says so."""
         if self.kind == "recorded":
             return reply
-        text = _UNRECORDED[self.kind].format(self.detail)
+        said = _UNRECORDED if ran or self.kind not in _RAN_NOTHING else _RAN_NOTHING
+        text = said[self.kind].format(self.detail)
         warning = reply.get("warning") or ""
         if self.kind == "no_case":
             reply["audit"] = text
@@ -226,20 +246,6 @@ class AuditWriter:
         prefix = self.mcp_name.replace("-mcp", "").replace("-", "")
         return f"{prefix}-{self.examiner}-{today}-{new_ulid()}"
 
-    def _read_active_case_id(self) -> str:
-        """Read case_id from ~/.vhir/active_case file.
-
-        Re-reads on every call to handle mid-session case switches.
-        The file is ~50 bytes and OS page-cached, so effectively free.
-        """
-        try:
-            raw = (Path.home() / ".vhir" / "active_case").read_text().strip()
-            if raw:
-                return Path(raw).name
-        except (OSError, UnicodeDecodeError):
-            pass
-        return ""
-
     def record(
         self,
         tool: str,
@@ -266,8 +272,8 @@ class AuditWriter:
         audit_dir = self._make_audit_dir(res)
         if isinstance(audit_dir, AuditOutcome):
             return audit_dir
-        if not case_id and case_dir and res.outcome == "case":
-            case_id = _case_id_of(res.path)
+        into = _written_into(res, audit_dir)
+        into_id = _case_id_of(into) if into else ""
         if audit_id is None:
             audit_id = self._next_audit_id(audit_dir)
 
@@ -277,13 +283,14 @@ class AuditWriter:
             "tool": tool,
             "audit_id": audit_id,
             "examiner": self.examiner,
-            "case_id": case_id
-            or os.environ.get("VHIR_ACTIVE_CASE", "")
-            or self._read_active_case_id(),
+            # the case it is written into ("" for none), never the active one
+            "case_id": into_id,
             "source": source,
             "params": params,
             "result_summary": _summarize(result_summary),
         }
+        if case_id and case_id != into_id:  # kept, so the mismatch shows
+            entry["caller_case_id"] = case_id
         if elapsed_ms is not None:
             entry["elapsed_ms"] = round(elapsed_ms, 1)
         if input_files:
@@ -415,6 +422,14 @@ def new_ulid() -> str:
     return "".join(_ULID_ALPHABET[(n >> s) & 31] for s in range(125, -1, -5))
 
 
+def _written_into(res: CaseResolution, audit_dir: Path) -> str:
+    """The case an entry is written into: the one whose audit folder it is,
+    else the resolved case (an audit_dir elsewhere keeps its id), else none."""
+    if res.audit_dir and is_case(audit_dir.parent):
+        return str(audit_dir.parent)
+    return res.path if res.outcome == "case" else ""
+
+
 def _case_id_of(case_dir: str | Path) -> str:
     """A case's id: its CASE.yaml case_id, else its folder's name."""
     import yaml
@@ -424,7 +439,7 @@ def _case_id_of(case_dir: str | Path) -> str:
         if isinstance(meta, dict) and isinstance(meta.get("case_id"), str):
             if meta["case_id"].strip():
                 return meta["case_id"].strip()
-    except (OSError, ValueError, yaml.YAMLError) as e:
+    except Exception as e:  # unreadable or unparsable, RecursionError too
         logger.debug("No case_id in %s/CASE.yaml: %s", case_dir, e)
     return Path(case_dir).name
 

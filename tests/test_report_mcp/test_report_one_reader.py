@@ -1,7 +1,8 @@
 """report-mcp reads a case's record files with vhir-cli's one reader,
 `vhir_cli.case_io`, and keeps no copy of it: generate_report reads findings,
 timeline, iocs and todos through it in every profile, and save_report reads
-findings.json and iocs.json through it, as `vhir report` does. The IOCs a saved
+findings.json and iocs.json through it, as `vhir report` does, then todos.json
+(a TODO a paragraph cites grounds its values). The IOCs a saved
 report defangs are picked by vhir-cli's own `_report_iocs`."""
 
 from __future__ import annotations
@@ -69,6 +70,7 @@ def test_generate_report_reads_every_record_file_through_it(case, reads, profile
 def test_save_report_reads_findings_and_iocs_through_it(case, reads):
     tool = {t.name: t for t in rs.create_server()._tool_manager.list_tools()}
     reads.clear()
-    got = tool["save_report"].fn(filename="r.md", content="# R\n", profile="full")
+    # the case has no approved record: only a status report saves
+    got = tool["save_report"].fn(filename="r.md", content="# R\n", profile="status")
     assert got.get("status") == "saved", got
-    assert reads == ["findings.json", "iocs.json"], reads
+    assert reads == ["findings.json", "iocs.json", "todos.json"], reads

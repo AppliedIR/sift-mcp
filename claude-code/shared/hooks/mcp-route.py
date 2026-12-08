@@ -1,14 +1,16 @@
 """Whether a shell command has an MCP route, for the audit hooks.
 
-Reads the command on stdin. When its first executable is in mcp-routes.tsv
+Reads the command on stdin. When it runs an executable in mcp-routes.tsv
 (beside this file), prints one JSON object: {"mcp_route", "tool", "command",
 "advisory"}. Otherwise prints nothing. Exits 0 either way: the hooks mark and
 advise, never block. Run as `python3 -I mcp-route.py`; standard library only.
 
-Only the first command is looked at, by its executable's basename, after
-sudo, env, nohup, nice, time, command, exec and VAR=value prefixes. A routed
-tool later in a pipe or chain, or run through another interpreter or script,
-isn't marked.
+Every simple command is looked at, by its executable's basename: those split
+by ; && || | & and newlines, after a loop body's do, the wrappers below
+(timeout with its duration) and VAR=value prefixes. The first routed one marks
+the line. Not scanned: $( ), backticks, if and while bodies, what xargs, find
+-exec, bash -c or sh -c runs, or a script or another interpreter. A heredoc
+body's lines are read as commands.
 """
 
 import json
@@ -26,8 +28,10 @@ WRAPPERS = {
     "time": {"-f", "-o"},
     "command": set(),
     "exec": {"-a"},
+    "timeout": {"-s", "-k"},
 }
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+SEPARATORS = set(";&|\n")
 
 
 def _routes():
@@ -45,15 +49,26 @@ def _routes():
     return out
 
 
-def _first_command(command):
+def _commands(command):
+    """Each simple command's words, split on ; && || | & and newlines."""
+    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
+    lex.whitespace, lex.commenters, lex.whitespace_split = " \t\r", "", True
     try:
-        words = shlex.split(command, posix=True)
-    except ValueError:
-        words = command.split()
-    for i, w in enumerate(words):
-        if w in (";", "&&", "||", "|", "&"):
-            words = words[:i]
-            break
+        tokens = list(lex)
+    except ValueError:  # an unclosed quote
+        tokens = re.findall(r"[;&|\n]+|[^\s;&|]+", command)
+    words = []
+    for token in [*tokens, ";"]:
+        if token and set(token) <= SEPARATORS:
+            if words:
+                yield words
+            words = []
+        else:
+            words.append(token)
+
+
+def _executable(words):
+    words = words[1:] if words[:1] == ["do"] else words  # a loop body
     while words:
         w = words[0]
         if ASSIGNMENT.match(w):
@@ -66,6 +81,8 @@ def _first_command(command):
                     words = words[1:]
                     break
                 words = words[2:] if words[0] in takes_value else words[1:]
+            if w.rsplit("/", 1)[-1] == "timeout":
+                words = words[1:]
         else:
             break
     return words
@@ -73,15 +90,15 @@ def _first_command(command):
 
 def route(command):
     """The route for a command, as the hooks report it, or None."""
-    words = _first_command(command)
-    if not words:
-        return None
-    name = words[0].rsplit("/", 1)[-1]
     routes = _routes()
-    key = name
-    if name == "vhir" and len(words) > 1:
-        key = f"vhir {words[1]}"
-    if key not in routes:
+    for words in map(_executable, _commands(command)):
+        if not words:
+            continue
+        name = words[0].rsplit("/", 1)[-1]
+        key = f"vhir {words[1]}" if name == "vhir" and len(words) > 1 else name
+        if key in routes:
+            break
+    else:
         return None
     mcp_route, tool = routes[key]
     server, _, mcp_tool = mcp_route.partition(" ")

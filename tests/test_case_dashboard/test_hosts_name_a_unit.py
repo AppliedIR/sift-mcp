@@ -411,7 +411,8 @@ def _node(script: str) -> str:
 
 
 def _runs_html(runs) -> str:
-    names = ["safeStr", "escapeHtml", "escapeAttr", "hostRunsHtml"]
+    names = ["safeStr", "shownText", "escapeRaw", "escapeHtml", "escapeAttr",
+             "hostRunsHtml"]  # fmt: skip
     return _node(_DOCUMENT + "".join(_js_function(n) for n in names)
                  + f"process.stdout.write(hostRunsHtml({json.dumps(runs)}));")  # fmt: skip
 

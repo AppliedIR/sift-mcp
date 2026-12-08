@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-_VIEW_KEYS = {"finding": "findings", "timeline": "timeline"}
+_VIEW_KEYS = {"finding": "findings", "timeline": "timeline", "ioc": "iocs"}
 
 
 def _an_id(value) -> bool:
@@ -17,18 +17,29 @@ def _an_id(value) -> bool:
     return value is None or isinstance(value, (str, int))
 
 
-def mark_approvals(case_dir, items: list, kind: str = "finding", *, timeline=()) -> str:
+def mark_approvals(
+    case_dir,
+    items: list,
+    kind: str = "finding",
+    *,
+    timeline=(),
+    iocs=(),
+    verified: dict | None = None,
+) -> str:
     """Set `approval_verification` on each APPROVED item in `items` (of
-    `kind`, finding or timeline) and in `timeline` (events), with one check
-    and one warning for both: "VALID"
+    `kind`, finding or timeline), in `timeline` (events) and in `iocs` (IOC
+    records), with one check and one warning for all: "VALID"
     only when the item is the record the check verified (same id, same
     content hash, same approved_by and approved_at), the check's own wording for one approved under 0.6, its
     status when the check lists it as not verified, and UNVERIFIED for
     anything else (an id the check didn't judge, content that differs from
     what it verified, or the check not running). Returns a one-line warning
-    naming those that aren't approved as recorded ("" when all are)."""
+    naming those that aren't approved as recorded ("" when all are).
+    `verified`, when given, gets the count of items approved as recorded, by
+    kind (`kind`, "timeline" and "ioc"): the approved counts a status reports."""
+    groups = ((items, kind), (timeline, "timeline"), (iocs, "ioc"))
     approved = [
-        (i, k) for group, k in ((items, kind), (timeline, "timeline")) for i in group
+        (i, k) for group, k in groups for i in group
         if isinstance(i, dict) and i.get("status") == "APPROVED"
     ]  # fmt: skip
     if not approved:
@@ -63,11 +74,13 @@ def mark_approvals(case_dir, items: list, kind: str = "finding", *, timeline=())
         )
         ok = False
         if isinstance(mark, tuple):  # verified: only if this is that record
-            verified, sha, view_n, label = mark
+            checked, sha, view_n, label = mark
             ok = _record_sha(item, item_kind, view_n) == sha and all(
-                item.get(k) == verified.get(k) for k in ("approved_by", "approved_at"))  # fmt: skip
+                item.get(k) == checked.get(k) for k in ("approved_by", "approved_at"))  # fmt: skip
             mark = label if ok else "UNVERIFIED"
         item["approval_verification"] = mark
+        if ok and verified is not None:
+            verified[item_kind] = verified.get(item_kind, 0) + 1
         if not ok:
             bad.append(f"{item.get('id')} {mark}")
     if not bad:

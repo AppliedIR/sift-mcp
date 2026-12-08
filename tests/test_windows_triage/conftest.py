@@ -293,7 +293,7 @@ def temp_context_db():
         ("postex_*", 1, "cobalt_strike", "Cobalt Strike post-exploitation"),
         ("status_*", 1, "cobalt_strike", "Cobalt Strike status pipe"),
         ("meterpreter", 0, "metasploit", "Metasploit named pipe"),
-        ("psexecsvc", 0, "psexec", "PsExec service pipe"),
+        ("psexesvc", 0, "psexec", "PsExec service pipe"),
     ]
     for pattern, is_regex, tool_name, description in suspicious_pipes:
         cursor.execute(

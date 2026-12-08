@@ -58,6 +58,13 @@ class _Gateway:
                 pass
 
         self._reload_event = _Event()
+        self.holds = []  # the examiner's stops (True) and starts (False), by name
+        self.hold_fails = None  # an OSError: the hold file can't be written
+
+    def hold(self, name, held):
+        if self.hold_fails is not None:
+            raise self.hold_fails  # as Gateway.hold: nothing changed
+        self.holds.append((name, held))
 
 
 @pytest.fixture
@@ -104,6 +111,7 @@ def gateway(tmp_path, monkeypatch):
         )
 
     make.wintools, make.api_keys = wintools, api_keys
+    make.config_path = vhir / "gateway.yaml"
     return make
 
 
@@ -148,6 +156,7 @@ def test_a_joined_examiner_cannot_repoint_the_wintools_backend(gateway):
         _wintools_join(client, r.json()["code"], OTHER_URL, "other")
     assert gateway.wintools() == before
     assert "wintools-mcp" not in gw._pending_backends
+    assert gw.holds == []  # a refused mint sends no join
 
 
 def test_the_owner_mints_and_an_examiner_joins(gateway):
@@ -191,6 +200,53 @@ def test_the_owner_mints_and_a_wintools_host_joins(gateway, existing, url, cert)
     pending = gw._pending_backends["wintools-mcp"]
     assert pending["url"] == url and pending["bearer_token"] == token
     assert pending.get("tls_cert_pem") == cert
+    assert gateway.wintools() == before
+    # the examiner's join brings it in, as a start does: it ends the hold
+    assert gw.holds == [("wintools-mcp", False)]
+
+
+@pytest.mark.parametrize(
+    "refusal, status",
+    [("wrong code", 403), ("ftp url", 400), ("damaged gateway.yaml", 500)],
+)
+def test_a_wintools_join_refused_by_the_join_route_ends_no_hold(
+    gateway, refusal, status
+):
+    """A wintools join the join route refuses (a wrong code, a URL scheme it won't use, or
+    a gateway.yaml it can't read, its last check before the hold is ended) hands nothing
+    to the loader and ends no hold."""
+    client, gw = gateway(dict(TWO_KEYS))
+    r = _mint(client, OWNER)
+    assert r.status_code == 200
+    code, url = r.json()["code"], "https://192.0.2.11:4624/mcp"
+    if refusal == "wrong code":
+        code = "not-a-join-code"
+    elif refusal == "ftp url":
+        url = "ftp://192.0.2.11:4624/mcp"
+    else:
+        gateway.config_path.write_text("- not a mapping\n")
+    joined = _wintools_join(client, code, url, "vhir_wt_" + "d" * 24, CERT)
+    assert joined.status_code == status, joined.text
+    assert "wintools-mcp" not in gw._pending_backends
+    assert gw.holds == []
+
+
+def test_a_wintools_join_whose_hold_end_cant_be_recorded_is_refused(gateway):
+    """The hold file can't be written: the join answers why, and nothing is handed to
+    the loader."""
+    client, gw = gateway(dict(TWO_KEYS))
+    before = gateway.wintools()
+    r = _mint(client, OWNER)
+    assert r.status_code == 200
+    gw.hold_fails = PermissionError(13, "Permission denied")
+    url, token = "https://192.0.2.11:4624/mcp", "vhir_wt_" + "d" * 24
+    joined = _wintools_join(client, r.json()["code"], url, token, CERT)
+    assert joined.status_code == 500, joined.text
+    assert joined.json()["error"].startswith(
+        "wintools-mcp not started: the start couldn't be recorded (PermissionError"
+    ), joined.text
+    assert "wintools-mcp" not in gw._pending_backends
+    assert gw.holds == []
     assert gateway.wintools() == before
 
 

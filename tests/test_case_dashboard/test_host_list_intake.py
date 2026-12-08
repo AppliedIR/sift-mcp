@@ -231,7 +231,7 @@ def test_no_mcp_tool_records_a_host_list():
 
 
 def _draft_html(draft) -> str:
-    names = ["safeStr", "escapeHtml", "hostDraftHtml"]
+    names = ["safeStr", "shownText", "escapeRaw", "escapeHtml", "hostDraftHtml"]
     start = [PORTAL.index(f"function {n}(") for n in names]
     fns = "".join(PORTAL[s : PORTAL.index("\n}\n", s) + 3] for s in start)
     script = (

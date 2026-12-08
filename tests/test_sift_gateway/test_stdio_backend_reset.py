@@ -181,14 +181,14 @@ async def test_health_during_a_long_call_is_busy_and_the_call_completes(backend)
 
 async def test_a_call_that_times_out_leaves_the_backend(backend, monkeypatch):
     """A timeout is never "gone" (on 3.12 it's an OSError): the busy child stays."""
-    from sift_gateway.backends import stdio_backend
+    from sift_deadline import patch_deadline
 
     pid = await _pid(backend)
-    monkeypatch.setattr(stdio_backend, "_TOOL_CALL_TIMEOUT", 0.5)
+    patch_deadline(monkeypatch, deadline=0.5)
     with pytest.raises((asyncio.TimeoutError, TimeoutError)):
         await backend.call_tool("slow", {"seconds": 2})
     assert backend.started is True
-    monkeypatch.setattr(stdio_backend, "_TOOL_CALL_TIMEOUT", 30)
+    patch_deadline(monkeypatch, deadline=30)
     assert await _pid(backend) == pid
 
 

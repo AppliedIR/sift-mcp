@@ -9,17 +9,29 @@ from rag_mcp.server import RAGServer
 from sift_common import audit as audit_mod
 from sift_common.audit import AuditWriter
 
-NO_CASE = "not recorded: no case was active for this call"
+NO_CASE = (
+    "not recorded: no case was active, not a failure, but this reply can never be "
+    "cited; ask the examiner to activate a case, then run the call again if it "
+    "changed nothing."
+)
+RAN = (
+    "The call itself ran, but this reply is the only record that it did, and it has "
+    'no audit_id. Stop and tell the examiner, as "When a tool or the harness fails" '
+    "in your instructions says; calling it again repeats the call and "
+)
+RAN_SAVED = (
+    "The call itself ran, but its audit entry may not have been saved, and this "
+    'reply has no audit_id. Stop and tell the examiner, as "When a tool or the '
+    'harness fails" in your instructions says; calling it again repeats the call '
+    "and "
+)
 GONE_PATH = "/cases/moved-away"
 GONE = (
-    f"not recorded: {GONE_PATH} is no longer a case (no CASE.yaml). "
-    "The call itself ran; calling it again repeats it."
+    f"not recorded: {GONE_PATH} is no longer a case (no CASE.yaml). {RAN}isn't recorded "
+    "either."
 )
 REASON = "[Errno 28] No space left on device"
-FAILED = (
-    f"Audit write failed — not recorded: {REASON}. "
-    "The call itself ran; calling it again repeats it."
-)
+FAILED = f"Audit write failed — not recorded: {REASON}. {RAN_SAVED}fails the same way."
 DETAIL = {"case_gone": GONE_PATH, "write_failed": REASON}
 
 

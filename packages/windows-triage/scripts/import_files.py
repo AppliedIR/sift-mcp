@@ -47,6 +47,7 @@ from pathlib import Path
 src_path = Path(__file__).parent.parent / "src"
 sys.path.insert(0, str(src_path))
 
+import update_sources
 from windows_triage.db import KnownGoodDB
 
 logging.basicConfig(
@@ -417,21 +418,10 @@ def main():
                 "vanilla_windows_reference", total_stats["files_new"]
             )
             if args.sync_commit:
-                import sqlite3
-
-                conn = sqlite3.connect(db_path)
-                conn.execute(
-                    "UPDATE sources SET last_sync_commit = ?, last_sync_time = datetime('now') WHERE name = ?",
-                    (args.sync_commit, "vanilla_windows_reference"),
+                source = update_sources.SOURCES["files"]
+                update_sources.set_last_sync(
+                    db_path, source["db_source_key"], args.sync_commit, source["url"]
                 )
-                if conn.execute("SELECT changes()").fetchone()[0] == 0:
-                    conn.execute(
-                        "INSERT INTO sources (name, source_type, url, last_sync_commit, last_sync_time) "
-                        "VALUES (?, 'git', 'https://github.com/AndrewRathbun/VanillaWindowsReference', ?, datetime('now'))",
-                        ("vanilla_windows_reference", args.sync_commit),
-                    )
-                conn.commit()
-                conn.close()
             db.close()
 
     # Print summary

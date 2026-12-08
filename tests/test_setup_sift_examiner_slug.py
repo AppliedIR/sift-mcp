@@ -19,7 +19,7 @@ import pytest
 
 SCRIPT = (Path(__file__).parent.parent / "setup-sift.sh").read_text()
 _I = SCRIPT.index('header "Examiner Identity"')
-BLOCK = SCRIPT[_I : SCRIPT.index("# Write VHIR_EXAMINER to shell profile", _I)]
+BLOCK = SCRIPT[_I : SCRIPT.index('export VHIR_EXAMINER="$EXAMINER_NAME"', _I)]
 HELPERS = "\n".join(re.findall(r"^(?:info|ok|warn|err)\(\).*$", SCRIPT, re.M))
 PROMPTS = SCRIPT[SCRIPT.index("prompt() {") : SCRIPT.index("prompt_yn_strict() {")]
 PRELUDE = (

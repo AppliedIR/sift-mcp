@@ -80,7 +80,7 @@ DISCIPLINE_REMINDERS = [
     "Stop at HITL checkpoints — stage as DRAFT and tell the examiner before: attribution, root cause, exclusion, scope",
     "Query tools before conclusions — run the relevant tool first, cite the audit_id, never guess when you can check",
     "UNKNOWN from triage is neutral — investigate further with other tools, do not escalate based on UNKNOWN alone",
-    "Verify field meanings — cross-check values against documentation, flag anomalies, do not assume field semantics",
+    "Verify field meanings — cross-check values against documentation, flag anomalies, do not assume field semantics (search_knowledge on forensic-rag-mcp; get_tool_help on sift-mcp for the fields a tool writes; get_windows_tool_help for a Windows tool)",
     "Consider alternatives — after forming a hypothesis, search for contradicting evidence before corroborating evidence",
     "Surface findings as you discover them — present evidence to the examiner, get approval, call record_finding(); do not batch findings at the end of the investigation",
     "Log your reasoning at decision points — call log_reasoning() when choosing direction, forming hypotheses, or ruling things out; it costs nothing (no approval needed) and unrecorded reasoning is lost during context compaction",
@@ -128,7 +128,8 @@ def build_response(
         fk_tool_name: FK tool name override (e.g., "AmcacheParser")
         tool_version, resolved_path: the version of the tool that ran, and its
             path, as top-level keys in every reply shape
-        stopped: why the server stopped the run ("timeout", "output limit")
+        stopped: why the server stopped the run ("timeout", "output limit",
+            "disk floor", "saved limit", "write error")
     """
     call_num = next(_call_counter)
 

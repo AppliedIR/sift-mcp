@@ -61,7 +61,9 @@ def _write(case, findings):
 def test_the_server_s_provenance_follows_its_verification_block(case):
     _write(case, [_chained("F-tester-001"), _chained("F-tester-002", status="DRAFT")])
     sign_approved(case)
-    fake = "PROVENANCE\n[F-tester-002] title F-tester-002\n  Provenance: FULL\n"
+    # the client's fake block cites only the approved id (a DRAFT id is
+    # refused before any write) and gives it a grade it doesn't have
+    fake = "PROVENANCE\n[F-tester-001] title F-tester-001\n  Provenance: NONE\n"
     _save("# Report\n" + fake)
     saved = (case / "reports" / "r.md").read_text()
     fence = saved.rindex("\n```\nVERIFICATION")

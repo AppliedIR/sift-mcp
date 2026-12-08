@@ -511,7 +511,7 @@ def _knowledge_dir() -> Path:
 def _sync_examiner_store(dest: Path) -> int:
     """Commit the examiner store from the knowledge folder; returns its
     record count. The model is the index's, and another is refused."""
-    from ..stores import guard_model, sync_examiner_store
+    from ..stores import guard_model, sync_examiner_store, unread_lines
 
     model_name = guard_model(dest)
     model = None
@@ -532,6 +532,8 @@ def _sync_examiner_store(dest: Path) -> int:
     ):
         for rel in rels:
             print(f"  {label}: {rel}")
+    for line in unread_lines(sync):  # as the refresh result names them
+        print(f"  {line}")
     return sync.record_count
 
 

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/case-dir-check.sh"
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/case-dir-check.sh"
           }
         ]
       }
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/case-data-guard.sh"
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/case-data-guard.sh"
           }
         ]
       }
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/forensic-audit.sh"
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/forensic-audit.sh"
           }
         ]
       },
@@ -48,7 +48,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/forensic-audit.sh"
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/forensic-audit.sh"
           }
         ]
       }
@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/forensic-audit.sh"
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/forensic-audit.sh"
           }
         ]
       }
@@ -70,7 +70,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/forensic-audit.sh"
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/forensic-audit.sh"
           }
         ]
       }
@@ -97,6 +97,7 @@
       "Edit(**/findings.json)",
       "Edit(**/timeline.json)",
       "Edit(**/iocs.json)",
+      "Edit(**/reports/**)",
       "Edit(**/approvals.jsonl)",
       "Edit(**/todos.json)",
       "Edit(**/CASE.yaml)",
@@ -104,6 +105,7 @@
       "Edit(**/audit/*.jsonl)",
       "Edit(**/evidence.json)",
       "Edit(**/evidence-verified.json)",
+      "Edit(**/evidence.json.lock)",
       "Edit(**/pending-reviews.json)",
       "Read(//var/lib/vhir/**)",
       "Edit(//var/lib/vhir/**)",

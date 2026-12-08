@@ -1,6 +1,7 @@
 """Tests for sift-mcp security utilities — path validation, denylist, rm protection."""
 
 import os
+import re
 
 import pytest
 from sift_mcp.security import (
@@ -259,7 +260,7 @@ class TestValidateOutputPath:
         monkeypatch.setattr("sift_mcp.security.resolve_case_dir", lambda: "")
 
     def test_blocks_etc(self):
-        with pytest.raises(ValueError, match="Output denied"):
+        with pytest.raises(ValueError, match="under protected path '/etc'"):
             validate_output_path("/etc/cron.d/")
 
     def test_blocks_usr(self):
@@ -324,7 +325,7 @@ class TestValidateOutputPath:
     def test_symlink_to_blocked_dir(self, tmp_path):
         link = tmp_path / "sneaky_link"
         os.symlink("/etc/cron.d", str(link))
-        with pytest.raises(ValueError, match="Output denied"):
+        with pytest.raises(ValueError, match="under protected path '/etc'"):
             validate_output_path(str(link))
 
 
@@ -396,19 +397,11 @@ class TestZeekScriptBlocking:
 
 
 class TestSanitizeExtraArgs:
-    """Verify dangerous flag and shell metacharacter blocking."""
+    """Verify dangerous flag blocking."""
 
     def test_blocks_exec_flag(self):
         with pytest.raises(ValueError, match="Blocked dangerous flag"):
             sanitize_extra_args(["-e", "malicious"], "some_tool")
-
-    def test_blocks_shell_metacharacter(self):
-        with pytest.raises(ValueError, match="Blocked shell metacharacter"):
-            sanitize_extra_args(["--flag; rm -rf /"], "some_tool")
-
-    def test_blocks_command_substitution(self):
-        with pytest.raises(ValueError, match="Blocked shell metacharacter"):
-            sanitize_extra_args(["$(whoami)"], "some_tool")
 
     def test_allows_safe_flags(self):
         result = sanitize_extra_args(
@@ -471,6 +464,102 @@ class TestSanitizeExtraArgs:
     def test_find_fprintf_blocked(self):
         with pytest.raises(ValueError, match="Blocked dangerous flag.*find"):
             sanitize_extra_args(["/cases", "-fprintf", "/tmp/output", "%p"], "find")
+
+
+# --- Bundled short options (tar, sed, unzip read clustered flags) ---
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("tar", ["-xf", "a.tar"]),
+        ("tar", ["xf", "a.tar"]),
+        ("tar", ["-zxvf", "a.tgz"]),
+        ("tar", ["xzvf", "a.tgz"]),
+        ("tar", ["-cf", "o.tar", "d"]),
+        ("tar", ["cf", "o.tar", "d"]),
+        ("tar", ["-rf", "a.tar", "m"]),
+        ("sed", ["-i.bak", "s/a/b/", "f"]),
+        ("sed", ["-ni", "p", "f"]),
+        ("sed", ["-Ei", "s/a/b/", "f"]),
+        ("unzip", ["-qo", "a.zip"]),
+        ("unzip", ["-on", "a.zip"]),
+    ],
+)
+def test_a_blocked_flag_inside_a_cluster_is_refused(tool, args):
+    with pytest.raises(ValueError, match=f"Blocked dangerous flag.*{tool}"):
+        sanitize_extra_args(args, tool)
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("tar", ["-tf", "a.tar", "-C", "/tmp"]),
+        ("tar", ["-tf", "a.tar", "-X", "excl.txt"]),
+        ("unzip", ["-O", "CP932", "-l", "a.zip"]),
+    ],
+)
+def test_an_uppercase_option_is_not_its_blocked_lowercase(tool, args):
+    assert sanitize_extra_args(args, tool) == args
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("tar", ["-tvf", "a.tar"]),
+        ("tar", ["tvf", "a.tar"]),
+        ("tar", ["-tzvf", "a.tgz"]),
+        ("tar", ["--list", "-f", "a.tar"]),
+        ("tar", ["-tf", "a.tar", "--checkpoint=10"]),
+        ("tar", ["-tfx.tar"]),  # the archive is named x.tar: f takes the rest
+        ("tar", ["-t", "-f", "-x"]),  # the archive is named -x: f takes the next word
+        ("sed", ["-n", "p", "f"]),
+        ("sed", ["-E", "s/a/b/", "f"]),
+        ("sed", ["-e", "s/a/b/", "f"]),
+        ("unzip", ["-l", "a.zip"]),
+    ],
+)
+def test_reads_and_lists_still_pass(tool, args):
+    assert sanitize_extra_args(args, tool) == args
+
+
+@pytest.mark.parametrize(
+    "tool,args,option",
+    [
+        # before the zipfile, unzip's x takes no value
+        ("unzip", ["-x", "-o", "a.zip"], "-o"),
+        # unzip has no long options: "--qo" is minus, q, o
+        ("unzip", ["--qo", "a.zip"], "-o"),
+        ("unzip", ["-xo", "a.zip"], "-o"),
+        # old style: f takes a.tar, and x is still an extract
+        ("tar", ["fx", "a.tar"], "-x"),
+        # a value letter, then a blocked option
+        ("tar", ["-C", "d", "-xf", "a.tar"], "-x"),
+        ("sed", ["-e", "p", "-i", "f"], "-i"),
+    ],
+)
+def test_the_blocked_option_found_is_named(tool, args, option):
+    found = f"Blocked dangerous flag '{re.escape(option)}' .*{tool}"
+    with pytest.raises(ValueError, match=found):
+        sanitize_extra_args(args, tool)
+
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        # after --, -x is a member name
+        ("tar", ["-tf", "a.tar", "--", "-x"]),
+        # old style: b takes 20, f takes a.tar
+        ("tar", ["tbf", "20", "a.tar"]),
+        # the script file is named -i.sed; the script is the word -ibak
+        ("sed", ["-f", "-i.sed", "f"]),
+        ("sed", ["-e", "-ibak", "f"]),
+        ("unzip", ["-d", "/tmp/out", "a.zip"]),
+        ("unzip", ["-l", "a.zip", "-x", "skip.txt"]),
+    ],
+)
+def test_option_values_and_the_end_of_options_still_pass(tool, args):
+    assert sanitize_extra_args(args, tool) == args
 
 
 # --- Security policy YAML ---

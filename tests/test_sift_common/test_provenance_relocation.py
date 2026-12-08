@@ -145,7 +145,7 @@ def test_an_output_hashed_by_a_background_job_traces_full_at_the_new_folder(m):
 
 def test_a_saved_query_response_and_a_reference_lookup_are_found_at_the_new_folder(m):
     disk = m.at_old(m.disk)
-    m.op("opensearch-ingest", ING, tool="ingest_delimited", input_files=[disk],
+    m.op("opensearch-ingest-1", ING, tool="ingest_delimited", input_files=[disk],
          input_sha256s=[""], input_detection_method="parsed")  # fmt: skip
     doc = {"_index": "case-x-evtx", "_id": "d1", "msg": "line-a"}
     resp = m.file(f"extractions/{QUERY}/response.json", json.dumps({"results": [doc]}))
@@ -156,7 +156,7 @@ def test_a_saved_query_response_and_a_reference_lookup_are_found_at_the_new_fold
                                   "original_sha256": sha(m.disk)}]},
          response={"path": m.at_old(resp), "sha256": sha(resp)})  # fmt: skip
     ref = m.file("extractions/ref/reply.json", json.dumps({"ioc": "line-a"}))
-    m.op("threatintel-mcp", "threatintel-tester-20261011-001", tool="lookup_ioc",
+    m.op("opencti-mcp", "threatintel-tester-20261011-001", tool="lookup_ioc",
          reference={"source": "opencti", "response": {"path": m.at_old(ref),
                                                        "sha256": sha(ref)}})  # fmt: skip
     m.relocate(m.old)

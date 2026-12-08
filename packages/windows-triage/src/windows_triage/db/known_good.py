@@ -33,13 +33,40 @@ Usage:
 """
 
 import json
+import re
 import sqlite3
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from ..analysis.paths import extract_directory, extract_filename, normalize_path
-from .schemas import KNOWN_GOOD_SCHEMA
+from .schemas import KNOWN_GOOD_SCHEMA, data_version
+
+# \windows\winsxs\<arch>_<name>_<key>_<four-number version>_<culture>_<folder hash>
+_COMPONENT = re.compile(
+    r"\\windows\\winsxs\\(?P<arch>[a-z0-9]+)_(?P<name>[^_\\]+)_(?P<key>[0-9a-f]{16})"
+    r"_(?P<version>[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)_(?P<culture>[^_\\]+)"
+    r"_(?P<hash>[0-9a-f]{16})",
+    re.ASCII,
+)
+
+
+def _component(directory: str) -> tuple[tuple[str, ...], str] | None:
+    """(identity, version) of a whole WinSxS component folder, or None."""
+    m = _COMPONENT.fullmatch(directory)
+    if not m:
+        return None
+    return (m["arch"], m["name"], m["key"], m["culture"]), m["version"]
+
+
+def _build_key(build_number: str | None) -> tuple[int, ...]:
+    """A build number as numbers, to order builds (19045.2486 -> (19045, 2486))."""
+    return tuple(int(n) for n in re.findall(r"\d+", build_number or ""))
+
+
+def _on_build(os_versions, os_version: str | None) -> bool:
+    """A row is on the build os_version names (any build when none is given)."""
+    return not os_version or any(os_version.lower() in ov.lower() for ov in os_versions)
 
 
 class KnownGoodDB:
@@ -59,6 +86,8 @@ class KnownGoodDB:
         self.read_only = read_only
         self.cache_size = cache_size
         self._conn: sqlite3.Connection | None = None
+        self._stats: tuple[tuple, dict] | None = None  # read-only counts, by version
+        self._builds: dict[str, tuple[int, ...]] | None = None  # name -> build number
 
         # Configure LRU cache sizes based on cache_size parameter
         if cache_size > 0:
@@ -150,6 +179,7 @@ class KnownGoodDB:
             ),
         )
         conn.commit()
+        self._builds = None
         return cursor.lastrowid
 
     def get_os_version_id(self, short_name: str) -> int | None:
@@ -177,6 +207,7 @@ class KnownGoodDB:
 
         If path exists: adds os_short_name to os_versions JSON array
         If path is new: creates entry with os_versions = [os_short_name]
+        Doesn't commit: the caller commits.
 
         Returns:
             The file ID
@@ -520,18 +551,64 @@ class KnownGoodDB:
         )
         return cursor.fetchone() is not None
 
-    def is_directory_known_for_file(self, filename: str, directory: str) -> bool:
+    def _build_numbers(self) -> dict[str, tuple[int, ...]]:
+        """Each baseline build's name and its build number as numbers, read once."""
+        if self._builds is None:
+            self._builds = {
+                o["short_name"]: _build_key(o["build_number"])
+                for o in self.get_os_versions()
+            }
+        return self._builds
+
+    def names_a_build(self, os_version: str | None) -> bool:
+        """os_version names a build in the baseline."""
+        return bool(os_version) and _on_build(self._build_numbers(), os_version)
+
+    def _rows_on_build(self, filename: str, os_version: str | None) -> list[dict]:
+        """A file's rows on the build os_version names; all of them when it names
+        no build in the baseline (a host's spelling no baseline tag contains)."""
+        rows = self.lookup_by_filename(filename)
+        if os_version and not self.names_a_build(os_version):
+            return rows
+        return [r for r in rows if _on_build(r["os_versions"], os_version)]
+
+    def builds_with_file_in(self, filename: str, directory: str) -> list[str]:
+        """The baseline builds that hold this file name in this directory, newest
+        first (by build number, then by name)."""
+        builds = {
+            ov
+            for r in self.lookup_by_filename(filename)
+            if r["directory"] == directory.lower()
+            for ov in r["os_versions"]
+        }
+        numbers = self._build_numbers()
+        return sorted(builds, key=lambda b: (numbers.get(b, ()), b), reverse=True)
+
+    def is_directory_known_for_file(
+        self, filename: str, directory: str, os_version: str | None = None
+    ) -> bool:
         """Check if this directory is a known location for this filename."""
-        conn = self.connect()
-        cursor = conn.execute(
-            "SELECT 1 FROM baseline_files "
-            "WHERE filename_lower = ? AND directory_normalized = ? LIMIT 1",
-            (filename.lower(), directory.lower()),
-        )
-        return cursor.fetchone() is not None
+        rows = self._rows_on_build(filename, os_version)
+        return any(r["directory"] == directory.lower() for r in rows)
+
+    def winsxs_component_unverified(
+        self, filename: str, directory: str, os_version: str | None = None
+    ) -> bool:
+        """A WinSxS folder of the file's own baseline component, at an unlisted build."""
+        parsed = _component(directory)
+        if parsed is None:
+            return False
+        identity, version = parsed
+        versions = {  # the baseline's versions of the identity, on the build
+            known[1]
+            for row in self._rows_on_build(filename, os_version)
+            if (known := _component(row["directory"] or "")) and known[0] == identity
+        }
+        return bool(versions) and version not in versions
 
     def clear_cache(self) -> None:
         """Clear all LRU caches."""
+        self._builds = None
         if self.cache_size > 0:
             self._lookup_by_path_cached.cache_clear()
             self._lookup_by_filename_cached.cache_clear()
@@ -913,9 +990,30 @@ class KnownGoodDB:
 
     # ==================== Statistics ====================
 
-    def get_stats(self) -> dict[str, Any]:
-        """Get database statistics."""
+    _STATS_TABLES = (
+        ("baseline_os", "os_versions"),
+        ("baseline_files", "files"),
+        ("baseline_hashes", "hashes"),
+        ("baseline_services", "services"),
+        ("baseline_tasks", "tasks"),
+        ("baseline_autoruns", "autoruns"),
+    )
+
+    def probe(self) -> None:
+        """Read one row of each table: liveness without counting."""
         conn = self.connect()
+        for table, _ in self._STATS_TABLES:
+            try:
+                conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+            except sqlite3.OperationalError:
+                pass  # a missing table counts as 0 in get_stats too
+
+    def get_stats(self) -> dict[str, Any]:
+        """Get database statistics, counted again for a read-only file only after a write."""
+        conn = self.connect()
+        version = data_version(conn)
+        if self._stats is not None and self._stats[0] == version:
+            return dict(self._stats[1])
 
         stats = {
             "os_versions": 0,
@@ -926,20 +1024,15 @@ class KnownGoodDB:
             "autoruns": 0,
         }
 
-        for table, key in [
-            ("baseline_os", "os_versions"),
-            ("baseline_files", "files"),
-            ("baseline_hashes", "hashes"),
-            ("baseline_services", "services"),
-            ("baseline_tasks", "tasks"),
-            ("baseline_autoruns", "autoruns"),
-        ]:
+        for table, key in self._STATS_TABLES:
             try:
                 cursor = conn.execute(f"SELECT COUNT(*) FROM {table}")
                 stats[key] = cursor.fetchone()[0]
             except sqlite3.OperationalError:
                 stats[key] = 0
 
+        if self.read_only:
+            self._stats = (version, dict(stats))
         return stats
 
     def update_source_stats(self, source_name: str, record_count: int):

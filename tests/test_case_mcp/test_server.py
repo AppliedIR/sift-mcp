@@ -733,6 +733,34 @@ class TestOpenCaseDashboard:
         assert result["status"] == "opened"
         mock_open.assert_called_once_with("http://127.0.0.1:4508/portal/")
 
+    # The portal opens on this box: a bind on all addresses opens it on the loopback
+    # of the family the gateway listens on ("::" listens on IPv6 only), an IPv6
+    # address in brackets (RFC 3986); documentation addresses
+    HOSTS = {
+        "all ipv6": ("::", "http://[::1]:4508/portal/"),
+        "ipv6": ("2001:db8::5", "http://[2001:db8::5]:4508/portal/"),
+        "ipv6 loopback": ("::1", "http://[::1]:4508/portal/"),
+        "all ipv4": ("0.0.0.0", "http://127.0.0.1:4508/portal/"),
+        "ipv4": ("192.0.2.7", "http://192.0.2.7:4508/portal/"),
+        "name": ("sift.example.org", "http://sift.example.org:4508/portal/"),
+    }
+
+    @pytest.mark.parametrize("host,url", HOSTS.values(), ids=HOSTS.keys())
+    def test_the_portal_url_names_an_address_the_gateway_listens_on(
+        self, case_dir, tmp_path, monkeypatch, host, url
+    ):
+        home = tmp_path / "home"
+        (home / ".vhir").mkdir(parents=True)
+        config = {"gateway": {"host": host, "port": 4508}}
+        (home / ".vhir" / "gateway.yaml").write_text(yaml.dump(config))
+        monkeypatch.setattr(Path, "home", lambda: home)
+
+        with patch("webbrowser.open") as mock_open:
+            result = self._call_tool(case_dir)
+
+        assert result["url"] == url
+        mock_open.assert_called_once_with(url)
+
     def test_builds_url_with_token(self, case_dir, tmp_path, monkeypatch):
         """api_keys present → URL includes #token= fragment."""
         home = tmp_path / "home"

@@ -14,16 +14,21 @@ installed. Both ends of each block exist on the pre-fix revision, so it fails
 these rows on behaviour.
 """
 
+import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
+from setup_sift_script import address_helpers, fake_box, make_cert
 
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 START = "# Phase 13b"
 START_GATEWAY = "# Check if gateway is already running"
+START_READ = "# The host and TLS gateway.yaml has"
 END = 'rm -f "$CLIENT_LOG"'
+SUMMARY_END = "# The backend is registered either way"
 TIMEOUT = "The gateway didn't answer within"
 REMEDY = (
     "[WARN] The finding challenger needs the per-backend servers. Once the "
@@ -49,6 +54,8 @@ PROLOGUE = (
     'GATEWAY_START="$HOME/.vhir/start-gateway.sh"; READ_FROM=/dev/null\n'
     'GATEWAY_CONFIG="$HOME/.vhir/gateway.yaml"\n'
     'EXAMINER_NAME=examiner; CASE_DIR="$HOME/cases"\n'
+    f'VENV_PYTHON="{sys.executable}"; TIER_DISPLAY=Standard\n'
+    "TOKEN=vhir_gw_0123456789abcdef01234567\n"
 )
 
 # The stub curl's answer, by kind: "up" answers any check; "503" is a gateway
@@ -72,13 +79,21 @@ def _run(
     answer_from,
     *,
     remote=False,
+    tls=None,
     manual=False,
     bound=None,
     kind="up",
     start=START,
+    end=END,
     pre="",
     dies=False,
     timeout=60,
+    config=None,
+    client_edit=":",
+    serves=None,
+    holder="",
+    systemd=False,
+    unreadable=False,
 ):
     """Run the block; curl answers from its answer_from-th check on (None: never).
 
@@ -86,8 +101,25 @@ def _run(
     gateway stood then), the number of /health checks and the elapsed time.
     bound shrinks the wait for speed; on the pre-fix revision there is no local
     wait to shrink, so it is left unchanged. dies makes the direct start's
-    gateway process exit at once (a gateway that crashes on start).
+    gateway process exit at once (a gateway that crashes on start). config is
+    gateway.yaml's text; client_edit is a command the stub's setup client runs.
+    serves is the scheme the gateway on the port speaks ("http" or "https"): a
+    check by the other scheme fails as curl's TLS failure would (None: either).
+    holder is what `ss -Hltnp` prints for the port (a process still holding
+    it); systemd gives the box a systemd user session; unreadable makes
+    gateway.yaml unreadable once written.
     """
+    if config is not None:
+        (tmp_path / ".vhir").mkdir()
+        (tmp_path / ".vhir" / "gateway.yaml").write_text(config)
+        if unreadable:
+            (tmp_path / ".vhir" / "gateway.yaml").chmod(0)
+    if remote:  # the certificate a fresh --remote install makes for the box's address
+        make_cert(
+            tmp_path, "IP:192.0.2.10", "DNS:sift", "DNS:localhost", "IP:127.0.0.1"
+        )
+    # the box's address on its route out, whatever network the test machine has
+    box_python = fake_box(tmp_path / "box", routes={"4": "192.0.2.10"})
     stub = tmp_path / "venv"
     (stub / "bin").mkdir(parents=True)
     vhir = stub / "bin" / "vhir"
@@ -95,7 +127,18 @@ def _run(
         "#!/bin/bash\n"
         f'r=no; [ -e "{tmp_path}/up" ] && r=yes\n'
         f'echo "$1 $2 ready=$r" >> "{tmp_path}/calls"\n'
-        '[ "$2" = join-code ] && echo "Join code: ABCD-EFGH (expires in 2 hours)"\n'
+        'if [ "$2" = join-code ]; then\n'
+        # setup's join-code, under -y or on Enter at its prompt: a gateway on
+        # 127.0.0.1 with no TLS is rebound to 0.0.0.0, still without TLS, and
+        # restarted
+        '  g="$HOME/.vhir/gateway.yaml"\n'
+        '  if [ -f "$g" ] && grep -q "host: 127.0.0.1" "$g" && ! grep -q "tls:" "$g"; then\n'
+        '    sed -i "s/host: 127.0.0.1/host: 0.0.0.0/" "$g"\n'
+        f'    echo "rebind and restart" >> "{tmp_path}/calls"\n'
+        "  fi\n"
+        '  echo "Join code: ABCD-EFGH (expires in 2 hours)"\n'
+        "fi\n"
+        f'if [ "$2" = client ]; then {client_edit}; fi\n'
         "exit 0\n"
     )
     vhir.chmod(0o755)
@@ -106,28 +149,49 @@ def _run(
     curlbin = tmp_path / "curlbin"
     curlbin.mkdir()
     first = 10**6 if answer_from is None else answer_from
+    scheme = (
+        f'for a; do case "$a" in http://*|https://*) [ "${{a%%://*}}" = {serves} ] || exit 35;; esac; done\n'
+        if serves
+        else ""
+    )
     stubs = {
         "curl": (
-            f'n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "{tmp_path}/n"\n'
+            scheme
+            + f'n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "{tmp_path}/n"\n'
             f'[ "$n" -ge {first} ] || exit 7\n'
             + CURL_KINDS[kind]
             + f': > "{tmp_path}/up"; exit 0\n'
         ),
-        # No systemd user session: the direct start keeps serving.
-        "systemctl": "exit 1",
+        # No systemd user session: the direct start keeps serving. A str is
+        # the stub's own body (a session whose enable fails, say).
+        "systemctl": systemd
+        if isinstance(systemd, str)
+        else ("exit 0" if systemd else "exit 1"),
+        "loginctl": "exit 0",
+        # the port's holder as `ss -Hltnp "sport = :4508"` lists it
+        "ss": f"printf '%s' {shlex.quote(holder)}",
+        # the box's addresses, whatever network the test machine has
+        "hostname": '[ "${1:-}" = -I ] && echo "192.0.2.10 " || echo sift',
     }
     for name, body in stubs.items():
         (curlbin / name).write_text(f"#!/bin/bash\n{body}")
         (curlbin / name).chmod(0o755)
 
-    block = TEXT[TEXT.index(start) : TEXT.index(END)]
+    block = TEXT[TEXT.index(start) : TEXT.index(end)]
     if bound is not None:
         block = block.replace("GW_WAIT_BOUND=240", f"GW_WAIT_BOUND={bound}")
     proto = "https" if remote else "http"
     script = tmp_path / "block.sh"
     script.write_text(
         PROLOGUE
+        + f'VENV_PYTHON="{box_python}"\n'
+        + address_helpers()
         + f"REMOTE_MODE={'true' if remote else 'false'}\n"
+        # gateway.yaml's TLS as the installer read it: a fresh --remote install's
+        # has it; tls=False is a --remote re-run that kept a local config
+        + f"GW_TLS={'yes' if (remote if tls is None else tls) else 'no'}\n"
+        # and its bind, as the installer writes it
+        + f"GW_HOST={'0.0.0.0' if remote else '127.0.0.1'}\n"
         + f"MANUAL_START={'true' if manual else 'false'}\n"
         + f'HEALTH_URL="{proto}://127.0.0.1:4508/health"\n'
         + f'CURL_EXTRA="{"-k" if remote else ""}"\n'
@@ -251,6 +315,13 @@ def test_remote_timeout_is_one_message_covering_join_codes_and_client(tmp_path):
     assert calls == ["setup client ready=no"], (calls, out)
 
 
+def test_a_remote_rerun_on_a_gateway_without_tls_gives_the_client_http(tmp_path):
+    rc, out, _, _, _ = _run(tmp_path, None, remote=True, tls=False, bound=3, timeout=90)
+    assert rc == 0, out
+    assert "--sift=http://127.0.0.1:4508" in out, out
+    assert "--sift=https://" not in out, out
+
+
 def test_manual_start_with_a_gateway_answering_carries_on_as_ready(tmp_path):
     rc, out, calls, _, _ = _run(tmp_path, 1, manual=True)
     assert rc == 0, out
@@ -319,7 +390,196 @@ def test_a_direct_start_that_dies_ends_the_wait_and_says_it_isnt_running(tmp_pat
     assert elapsed < 15.0, f"waited for the bound: {elapsed:.2f}s\n{out}"
 
 
+LOCAL_YAML = "gateway:\n  host: 127.0.0.1\n  port: 4508\n"
+REMOTE_YAML = (
+    "gateway:\n  host: 0.0.0.0\n  port: 4508\n  tls:\n"
+    "    certfile: ~/.vhir/tls/gateway-cert.pem\n    keyfile: ~/.vhir/tls/gateway-key.pem\n"
+)
+
+
+def _to_summary(
+    tmp_path, config, *, auto_yes=True, client_edit=":", answer_from=1, pre=None, **kw
+):
+    """--remote, from gateway.yaml's read to the summary's token lines."""
+    return _run(
+        tmp_path,
+        answer_from,
+        remote=True,
+        start=START_READ,
+        end=SUMMARY_END,
+        config=config,
+        pre=pre or f"MODE=recommended; AUTO_YES={'true' if auto_yes else 'false'}\n",
+        client_edit=client_edit,
+        **kw,
+    )
+
+
+@pytest.mark.parametrize("auto_yes", [True, False], ids=["-y", "enter-at-the-prompt"])
+def test_a_remote_rerun_on_a_local_gateway_never_opens_it_and_says_so(
+    tmp_path, auto_yes
+):
+    # An existing local install, setup-sift.sh --remote run again: no join-code,
+    # so no rebind to 0.0.0.0 without TLS and no restart, and a true summary.
+    rc, out, calls, _, _ = _to_summary(tmp_path, LOCAL_YAML, auto_yes=auto_yes)
+    assert rc == 0, out
+    assert [c.split(" ready=")[0] for c in calls] == ["setup client"], (calls, out)
+    assert (tmp_path / ".vhir" / "gateway.yaml").read_text() == LOCAL_YAML
+    assert "--code=" not in out, out
+    assert "[WARN] --remote not applied:" in out, out
+    assert "setup-sift.sh --uninstall" in out, out
+    assert "Gateway:     http://127.0.0.1:4508\n" in out, out
+    kept = "--remote not applied: the existing gateway.yaml kept its host and TLS"
+    assert kept in out, out
+    assert "TLS CA certificate" not in out and "Bearer token" not in out, out
+    assert "--sift=https://" not in out, out
+
+
+def test_a_fresh_remote_install_gets_join_codes_and_an_https_summary(tmp_path):
+    rc, out, calls, _, _ = _to_summary(tmp_path, REMOTE_YAML)
+    assert rc == 0, out
+    assert [c.split(" ready=")[0] for c in calls] == [
+        "setup join-code",
+        "setup client",
+    ], (calls, out)
+    assert "--sift=https://" in out and "--code=ABCD-EFGH" in out, out
+    assert "Gateway:     https://0.0.0.0:4508\n" in out, out
+    assert "TLS CA certificate" in out, out
+    assert "not applied" not in out, out
+
+
+def test_the_summary_says_what_gateway_yaml_has_at_the_end(tmp_path):
+    # A step after the first read changes gateway.yaml (a stand-in, run by the
+    # stub's setup client): the summary shows the file as it ends.
+    edit = (
+        'printf "gateway:\\n  host: 192.0.2.7\\n  port: 4508\\n"'
+        ' > "$HOME/.vhir/gateway.yaml"'
+    )
+    rc, out, _, _, _ = _to_summary(tmp_path, REMOTE_YAML, client_edit=edit)
+    assert rc == 0, out
+    assert "Gateway:     http://192.0.2.7:4508\n" in out, out
+    assert "TLS CA certificate" not in out, out
+
+
 def test_the_install_waits_as_long_as_vhir_update_does():
     """The install's bound is a copy of vhir update's 240 s /health deadline
     (vhir_cli.gateway.DEADLINE, which its own row pins): change both or neither."""
     assert "\nGW_WAIT_BOUND=240\n" in TEXT
+
+
+# What `ss -Hltnp "sport = :4508"` lists for a gateway an earlier install
+# started directly (no systemd), still serving plain HTTP on 127.0.0.1
+OLD_GATEWAY = 'LISTEN 0 2048 127.0.0.1:4508 0.0.0.0:* users:(("python",pid=4242,fd=6))'
+HELD = "[ERROR] Port 4508 is still held by python (PID 4242)"
+
+
+def test_an_old_http_gateway_does_not_answer_an_https_check(tmp_path):
+    # The stub speaks the scheme it's told: an https check of an HTTP gateway
+    # fails, so a protocol mismatch shows as no answer.
+    rc, out, calls, checks, _ = _run(
+        tmp_path, 1, remote=True, serves="http", manual=True
+    )
+    assert rc == 0, out
+    assert checks == 0, (checks, out)
+    assert MANUAL in out, out
+    assert calls == ["setup client ready=no"], (calls, out)
+
+
+def test_a_remote_reinstall_with_the_port_held_stops_and_names_the_holder(tmp_path):
+    # uninstall [6] then --remote, no systemd, the old HTTP gateway still on the
+    # port: the new TLS gateway can't bind and exits; setup stops and says who
+    # holds the port, before join codes, client setup or a summary.
+    rc, out, calls, _, _ = _to_summary(
+        tmp_path,
+        REMOTE_YAML,
+        answer_from=1,
+        serves="http",
+        dies=True,
+        holder=OLD_GATEWAY,
+    )
+    assert rc == 1, out
+    assert HELD in out and "kill 4242" in out, out
+    assert calls == [], (calls, out)
+    assert "Remote clients:" not in out and "Gateway:     https" not in out, out
+
+
+def test_with_systemd_a_held_port_is_left_to_the_service_restart(tmp_path):
+    # systemd's restart loads the new config into the unit that holds the port
+    rc, out, _, _, _ = _to_summary(
+        tmp_path, REMOTE_YAML, serves="http", dies=True, holder=OLD_GATEWAY,
+        systemd=True, bound=3, timeout=90,
+    )  # fmt: skip
+    assert rc == 0, out
+    assert "still held by" not in out, out
+
+
+def test_an_unreadable_gateway_yaml_makes_no_join_code(tmp_path):
+    rc, out, calls, _, _ = _to_summary(tmp_path, REMOTE_YAML, unreadable=True)
+    assert rc == 0, out
+    assert [c.split(" ready=")[0] for c in calls] == ["setup client"], (calls, out)
+    assert "--code=" not in out, out
+    assert "[WARN] --remote not applied:" in out, out
+
+
+def test_the_not_applied_warning_names_opensearch_and_a_gateway_without_systemd(
+    tmp_path,
+):
+    rc, out, _, _, _ = _to_summary(tmp_path, LOCAL_YAML)
+    assert rc == 0, out
+    assert "copy ~/.vhir/opensearch.yaml aside" in out, out
+    assert "On a box without systemd" in out and "ss -ltnp 'sport = :4508'" in out, out
+
+
+SYSTEMD_LINE = "Auto-start:  enabled (systemd)"
+
+
+def test_with_no_systemd_the_summary_names_the_startup_script_not_systemd(tmp_path):
+    rc, out, _, _, _ = _to_summary(tmp_path, REMOTE_YAML)
+    assert rc == 0, out
+    assert "[WARN] systemd user sessions not available" in out, out
+    assert SYSTEMD_LINE not in out, out
+    assert f"Start:       {tmp_path}/.vhir/start-gateway.sh\n" in out, out
+
+
+def test_with_systemd_the_summary_says_the_service_starts_it(tmp_path):
+    rc, out, _, _, _ = _to_summary(tmp_path, REMOTE_YAML, systemd=True)
+    assert rc == 0, out
+    assert "[OK] Systemd service enabled" in out, out
+    assert SYSTEMD_LINE + "\n" in out, out
+    assert "Start:       " not in out, out
+
+
+def test_a_service_that_wasnt_enabled_isnt_named_in_the_summary(tmp_path):
+    # a user session whose `systemctl --user enable` fails
+    enable_fails = 'for a; do [ "$a" = enable ] && exit 1; done; exit 0'
+    rc, out, _, _, _ = _to_summary(tmp_path, REMOTE_YAML, systemd=enable_fails)
+    assert rc == 0, out
+    assert "[OK] Systemd service enabled" not in out, out
+    assert SYSTEMD_LINE not in out, out
+    assert f"Start:       {tmp_path}/.vhir/start-gateway.sh\n" in out, out
+
+
+@pytest.mark.parametrize(
+    ("manual", "pre"),
+    [(True, None), (False, "MODE=custom; AUTO_YES=false\n")],
+    ids=["--manual-start", "manual-start-choice"],
+)
+def test_a_manual_start_names_the_startup_script_in_the_summary(tmp_path, manual, pre):
+    # no service is asked for, and none from an earlier install is enabled
+    rc, out, _, _, _ = _to_summary(
+        tmp_path, REMOTE_YAML, manual=manual, pre=pre, systemd="exit 1"
+    )
+    assert rc == 0, out
+    assert f"[OK] Manual start: {tmp_path}/.vhir/start-gateway.sh" in out, out
+    assert SYSTEMD_LINE not in out, out
+    assert f"Start:       {tmp_path}/.vhir/start-gateway.sh\n" in out, out
+
+
+def test_a_manual_rerun_with_an_earlier_unit_enabled_warns_and_names_the_script(
+    tmp_path,
+):
+    # an earlier install enabled the service; this run is --manual-start
+    rc, out, _, _, _ = _to_summary(tmp_path, REMOTE_YAML, manual=True, systemd=True)
+    assert rc == 0, out
+    assert "[WARN] Auto-start is still on from an earlier install" in out, out
+    assert SYSTEMD_LINE not in out, out
+    assert f"Start:       {tmp_path}/.vhir/start-gateway.sh\n" in out, out

@@ -137,7 +137,18 @@ def _hand_bundle(path: Path, src: Path) -> None:
 
 @pytest.fixture(scope="module")
 def added_member_run(tmp_path_factory):
-    root = tmp_path_factory.mktemp("rag-members")
+    root = tmp_path_factory.mktemp("rag-members").resolve()
+    # The probe imports a copy of the installed rag_mcp (through PYTHONPATH),
+    # never the installed one, so nothing it does reaches the package data dir.
+    installed = Path(build_release.__file__).resolve().parents[1]
+    pkg_src = root / "pkg" / "src"
+    shutil.copytree(
+        installed, pkg_src / "rag_mcp", ignore=shutil.ignore_patterns("__pycache__")
+    )
+    attribution = installed.parents[1] / "ATTRIBUTION.md"
+    if attribution.is_file():
+        shutil.copyfile(attribution, root / "pkg" / "ATTRIBUTION.md")
+    (root / "pkg" / "data").mkdir()
     d = _data_dir(root)
     (d / "extra").mkdir()
     (d / "extra" / "fixture.json").write_text('{"extra": true}', encoding="utf-8")
@@ -153,11 +164,13 @@ def added_member_run(tmp_path_factory):
         "out_dir": str(out_dir),
         "bundle": str(bundle),
         "dest": str(dest),
+        "pkg_src": str(pkg_src),
     }
     spec_path = root / "members-spec.json"
     out_path = root / "members-out.json"
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("RAG_")}
+    env["PYTHONPATH"] = str(pkg_src)
     proc = subprocess.run(
         [sys.executable, str(PROBE), "members", str(spec_path), str(out_path)],
         env=env,
@@ -172,7 +185,13 @@ def added_member_run(tmp_path_factory):
     result = json.loads(out_path.read_text(encoding="utf-8"))
     result["bundle"] = out_dir / "rag-index.tar.zst"
     result["dest"] = dest
+    result["pkg_src"] = pkg_src
     return result
+
+
+def test_the_members_probe_imports_the_package_copy(added_member_run):
+    where = Path(added_member_run["rag_mcp"])
+    assert added_member_run["pkg_src"] in where.parents, where
 
 
 def test_an_added_member_is_packed(added_member_run):

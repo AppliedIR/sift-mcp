@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from urllib.parse import urlparse
 
+import sift_common
 from anyio import BrokenResourceError, ClosedResourceError
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
@@ -28,7 +29,6 @@ logger = logging.getLogger(__name__)
 
 # Timeout (seconds) for backend operations
 _TOOL_LIST_TIMEOUT = 30
-_TOOL_CALL_TIMEOUT = 300
 _STOP_TIMEOUT = 15
 # Connecting and the first answer, for a start or a reconnect
 _CONNECT_TIMEOUT = 5.0
@@ -264,6 +264,8 @@ class HttpMCPBackend(MCPBackend):
                         url,
                         headers=headers if headers else None,
                         timeout=_CONNECT_TIMEOUT,
+                        # the SSE read waits as long as a call may take
+                        sse_read_timeout=sift_common.DEADLINE,
                         terminate_on_close=False,
                         httpx_client_factory=self.client_factory(),
                     )
@@ -419,6 +421,8 @@ class HttpMCPBackend(MCPBackend):
             self._in_flight -= 1
 
     async def _send(self, name: str, arguments: dict) -> list:
+        # read per call: a patch of sift_common.DEADLINE moves this bound
+        deadline = sift_common.DEADLINE
         for attempt in range(2):
             generation = self._generation
             try:
@@ -426,13 +430,13 @@ class HttpMCPBackend(MCPBackend):
                     await self._reconnect_since(generation, "not connected")
                 result = await asyncio.wait_for(
                     self._session.call_tool(name, arguments),
-                    timeout=_TOOL_CALL_TIMEOUT,
+                    timeout=deadline,
                 )
                 return ToolResult(result.content, is_error=bool(result.isError))
             except asyncio.TimeoutError:
                 # before OSError, which a TimeoutError is from Python 3.11: the
                 # call may still be running on the remote, so it's never sent again
-                raise call_timeout(self.name, name, _TOOL_CALL_TIMEOUT) from None
+                raise call_timeout(self.name, name, deadline) from None
             except Exception as exc:
                 text = str(exc).lower()
                 # Sent again only when the remote refused the session before

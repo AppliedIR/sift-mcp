@@ -36,6 +36,9 @@ def _title(description):
         _fn(page, n)
         for n in (
             "safeStr",
+            "shownText",  # escapeHtml draws a byte in its shown form
+            "cutText",  # the title's cut, never through an emoji
+            "escapeRaw",
             "escapeHtml",
             "escapeJsString",
             "timelineOrder",  # the ruler's sort, when the page has it
@@ -87,3 +90,9 @@ def test_ruler_title_any_description_shape():
         .replace('"', "&quot;")
         .replace("'", "&#39;"),
     }
+
+
+def test_ruler_title_is_never_cut_through_an_emoji():
+    """The title is the description's first 60 units: an emoji across the cut
+    goes whole, never half of it, which would draw as \\ud83d."""
+    assert _title("x" * 59 + "\U0001f600" + "y" * 10) == "x" * 59

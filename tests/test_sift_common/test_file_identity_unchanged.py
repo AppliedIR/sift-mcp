@@ -42,7 +42,7 @@ def _closed(case, job_id, timeout=30.0):
         if log.exists():
             for line in log.read_text().splitlines():
                 e = json.loads(line)
-                if e.get("job_id") == job_id:
+                if e.get("job_id") == job_id and e.get("tool") != "hash_started":
                     return e
         time.sleep(0.05)
     raise AssertionError(f"{job_id} never closed")

@@ -13,11 +13,11 @@ RIGHT: User asks about IOC -> Query tools FIRST -> Write response based on resul
 ```
 
 ### 2. Parallel Tool Calls
-When multiple queries needed, call ALL in a single message:
-```
-WRONG: [Tool 1] -> wait -> [Tool 2] -> wait -> [Tool 3]
-RIGHT: [Tool 1, Tool 2, Tool 3] -> wait once -> all results
-```
+When several independent queries are needed, make them together in one turn
+rather than one after another. Calls to different backends then overlap, so
+the turn waits for the slowest rather than the sum; calls to one backend
+still take turns, as most backends answer one call at a time. A query that
+needs an earlier result waits for it.
 
 ### 3. Syntax From the Installed Tool
 Before building a tool's command line, call get_tool_help (get_windows_tool_help on Windows) and use a recipe for the installed version, or the tool's own help. Exit codes differ by tool and version: judge a run from its output and the files it wrote.

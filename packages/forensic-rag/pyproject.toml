@@ -4,19 +4,18 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rag-mcp"
-version = "0.6.6.2"
+version = "0.6.6.3"
 description = "MCP server for IR knowledge base semantic search over 23 authoritative sources"
 license = "MIT"
 authors = [
     { name = "AppliedIncidentResponse.com" }
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["mcp", "rag", "security", "incident-response", "semantic-search"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Security",

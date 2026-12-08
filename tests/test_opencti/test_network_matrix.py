@@ -46,7 +46,6 @@ def _make_config(**overrides):
         timeout_seconds=60,
         max_results=100,
         rate_limit_queries=60,
-        rate_limit_enrichment=10,
         circuit_breaker_threshold=5,
         circuit_breaker_timeout=60,
         max_retries=3,

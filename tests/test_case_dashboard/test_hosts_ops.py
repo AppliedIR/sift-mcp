@@ -583,7 +583,8 @@ class TestHostDecisionsWaitWhileAnOperationIsUnfinished:
         acts = set(json.loads(listed.replace("'", '"')))
         drawn = set(re.findall(r'data-host-act="(\w+)"', PORTAL))
         corrections = {"page", "ppage", "lpage", "section", "detail", "impacted", "op_resume",
-                       "op_rename", "op_merge", "op_split", "draft_dismiss"}  # fmt: skip
+                       "op_rename", "op_merge", "op_split", "op_split_units",
+                       "draft_dismiss"}  # fmt: skip
         assert drawn - corrections == acts  # every decision control the tab draws
 
 
@@ -616,3 +617,151 @@ class TestEveryJournalFieldIsText:
         assert (
             out.count("&lt;img") >= 4
         )  # id, kind, name and relabelled, plus the reason
+
+
+# -- a split by evidence unit: one key on units of two machines
+
+
+def joined(case) -> tuple[str, dict[str, str]]:
+    """RD01's and WKSTN05's units, wrongly confirmed as one machine under
+    one key: the key and each unit by name."""
+    recs, units = [], {}
+    for name, loc in (("RD01", "evidence/rd01.E01"), ("WKSTN05", "evidence/wk05.zip")):
+        u = units[name] = hi.unit_key(loc)
+        recs += [{"kind": "unit", "unit": u, "locator": loc},
+                 {"kind": "name", "unit": u, "raw": name, "evidence": "SYSTEM",
+                  "origin": "artifact"}]  # fmt: skip
+    size = hi.append_observations(case, recs)
+    key = hi.new_machine_key()
+    pairs = [[units["RD01"], "RD01"], [units["WKSTN05"], "WKSTN05"]]
+    hi.append_decision(case, {"action": "confirm", "examiner": "t", "args": {"machines": [
+        {"key": key, "canonical": "RD01", "pairs": pairs}]}}, size)  # fmt: skip
+    return key, units
+
+
+class TestASplitByUnitIsGivenItsNewKey:
+    """The portal mints the split-out machine's key, so the job's decision
+    line and its relabel name the same machine (a re-run keeps it)."""
+
+    def test_a_split_by_unit_gets_a_new_key_and_the_op_is_not_changed(self, case):
+        key, units = joined(case)
+        asked = {"kind": "split", "machine": key, "units": [units["WKSTN05"]],
+                 "canonical": "WKSTN05"}  # fmt: skip
+        op, expect, why = H._as_seen(hi.load(case), asked, {key: "RD01"})
+        assert why == "" and expect == {key: "RD01"}
+        assert re.fullmatch(r"[0-9a-f]{16}", op["key"]) and op["key"] != key
+        assert {k: v for k, v in op.items() if k != "key"} == asked
+        assert "key" not in asked
+
+    def test_a_split_by_keys_gets_none(self, case, wks):
+        op, _, _ = H._as_seen(hi.load(case), {"kind": "split", "machine": wks["WKS01"],
+                              "keys": [wks["WKS01"]], "canonical": "X"}, {})  # fmt: skip
+        assert "key" not in op
+
+    def test_a_key_the_client_sends_is_passed_on_for_the_job_to_check(self, case):
+        # os host_ops.plan refuses a malformed or used key (its rows, not these)
+        key, units = joined(case)
+        asked = {"kind": "split", "machine": key, "units": [units["WKSTN05"]],
+                 "canonical": "WKSTN05", "key": "0123456789abcdef"}  # fmt: skip
+        op, _, why = H._as_seen(hi.load(case), asked, {key: "RD01"})
+        assert why == "" and op == asked
+
+    def test_an_empty_key_is_replaced_by_a_new_one(self, case):
+        key, units = joined(case)
+        asked = {"kind": "split", "machine": key, "units": [units["WKSTN05"]],
+                 "canonical": "WKSTN05", "key": ""}  # fmt: skip
+        op, _, _ = H._as_seen(hi.load(case), asked, {key: "RD01"})
+        assert re.fullmatch(r"[0-9a-f]{16}", op["key"]) and asked["key"] == ""
+
+    def test_the_job_is_sent_the_key_and_its_decision_makes_that_machine(
+        self, case, client, launch
+    ):  # noqa: F811
+        key, units = joined(case)
+        body = {"op": {"kind": "split", "machine": key, "units": [units["WKSTN05"]],
+                       "canonical": "WKSTN05"}, "seen": {key: "RD01"}}  # fmt: skip
+        r = client.post("/api/hosts/ops", json=body)
+        assert r.status_code == 200, r.text
+        (call,) = _calls(case)
+        sent = json.loads(call[call.index("--op") + 1])
+        new = sent["key"]
+        assert re.fullmatch(r"[0-9a-f]{16}", new)
+        assert sent["units"] == [units["WKSTN05"]]
+        assert json.loads(call[call.index("--expect") + 1]) == {key: "RD01"}
+        s = hi.load(case)
+        assert s.machine_of_key(new).canonical == "WKSTN05"
+        assert s.bindings[(units["WKSTN05"], "WKSTN05")] == new
+        assert s.bindings[(units["RD01"], "RD01")] == key
+
+    def test_the_machine_row_lists_its_units(self, case, client):  # noqa: F811
+        key, units = joined(case)
+        (m,) = client.get("/api/hosts").json()["machines"]
+        assert m["keys"] == [key] and m["units"] == sorted(units.values())
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+class TestTheTabOffersASplitByUnit:
+    EVIL = "evidence/<img src=x onerror=alert(1)>.zip"
+
+    def _machine(self, units):
+        names = [{"unit": "u1", "raw": "RD01", "locator": "evidence/rd01.E01"},
+                 {"unit": "u2", "raw": "WKSTN05", "locator": self.EVIL}]  # fmt: skip
+        return {"id": "m1", "canonical": "RD01", "keys": ["k1"], "units": units,
+                "names": [n for n in names if n["unit"] in units], "history": []}  # fmt: skip
+
+    def test_a_machine_with_one_key_on_two_units_offers_it(self):
+        out = _render("hostCorrectionsHtml(data)", self._machine(["u1", "u2"]))
+        assert 'data-host-act="op_split_units"' in out
+        assert 'data-op-unit="u1"' in out and 'data-op-unit="u2"' in out
+        assert 'data-op-field="split_unit_canonical"' in out
+        assert "evidence/rd01.E01" in out  # each unit by its evidence
+        assert "<img" not in out and "&lt;img src=x onerror=alert(1)&gt;" in out
+        assert 'data-host-act="op_split"' not in out  # one key: no split by keys
+
+    def test_a_machine_on_one_unit_does_not(self):
+        out = _render("hostCorrectionsHtml(data)", self._machine(["u1"]))
+        assert "op_split_units" not in out
+
+    def test_it_sends_the_checked_units_and_the_name_seen(self):
+        body = """
+        const fields = {split_unit_canonical: 'WKSTN05'};
+        const boxes = {
+          'data-op-unit': [{checked: false, getAttribute: () => 'u1'},
+                           {checked: true, getAttribute: () => 'u2'}],
+          'data-op-key': [{checked: true, getAttribute: () => 'k1'}],
+        };
+        const box = {
+          getAttribute: (a) => ({'data-machine': 'm1', 'data-seen': 'RD01'})[a],
+          querySelector: (q) => ({value: fields[q.match(/"(.*)"/)[1]]}),
+          querySelectorAll: (q) => boxes[q.match(/\\[([\\w-]+)/)[1]],
+        };
+        process.stdout.write(JSON.stringify(hostOpFrom({closest: () => box}, 'op_split_units')));
+        """
+        got = json.loads(_run_js(["hostOpFrom"], body))
+        assert got == {"op": {"kind": "split", "machine": "m1", "units": ["u2"],
+                              "canonical": "WKSTN05"}, "seen": {"m1": "RD01"}}  # fmt: skip
+
+    def test_the_click_sends_it(self):
+        from .test_hosts_tab import PORTAL
+
+        (line,) = [x for x in PORTAL.splitlines() if "hostOp(hostOpFrom(el, act))" in x]
+        assert "'op_split_units'" in line
+
+    def test_a_refused_split_shows_why(self):
+        why = "a split moves some of the machine's units, never none and never all"
+        body = (
+            _PAGE
+            + f"""
+        global.setTimeout = () => 0; global.clearTimeout = () => 0;
+        async function fetch() {{
+          return {{status: 409, ok: false,
+                   json: async () => ({{state: 'refused', reason: {json.dumps(why)}}})}};
+        }}
+        async function apiFetch() {{ return {{unfinished: null, launch: null}}; }}
+        hostOp({{op: {{}}}}).then(() => process.stdout.write(
+          JSON.stringify([hostsView.failed, calls])));
+        """
+        )
+        failed, calls = json.loads(
+            _run_js(["hostOpEnded", "hostOp", "renderHostOps"], body)
+        )
+        assert failed == why and f"toast refused: {why}" in calls

@@ -123,7 +123,7 @@ Misinterpreting a field (e.g., assuming "Time" means filesystem modification whe
 ### Required Steps
 
 1. **Identify the field** - What column/attribute are you interpreting?
-2. **Verify meaning** - Check tool documentation, not assumptions
+2. **Verify meaning** - Check tool documentation, not assumptions (search_knowledge on forensic-rag-mcp; get_tool_help on sift-mcp for the fields a tool writes; get_windows_tool_help for a Windows tool)
 3. **Cite source** - Include documentation reference in findings
 4. **Note uncertainty** - If meaning unclear after research, state this
 

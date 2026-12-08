@@ -296,17 +296,9 @@ class OpenCTIClient:
         self.config = config
         self._client: Any = None
         self._client_lock = threading.Lock()
-        # Both limiters are per-minute as of UAT 2026-04-23. The
-        # enrichment limiter previously used a 1-hour window with a
-        # cap of 10 (effectively 1/6 requests/min), which blocked
-        # bulk write paths — the 4 enrichment/write call sites in
-        # this class are real writes, not deprecated code. Harmonising
-        # on a 60s window makes operator tuning predictable.
+        # Per-minute query limit; the client only reads from OpenCTI.
         self._query_limiter = RateLimiter(
             max_calls=config.rate_limit_queries, window_seconds=60
-        )
-        self._enrichment_limiter = RateLimiter(
-            max_calls=config.rate_limit_enrichment, window_seconds=60
         )
         # Health check cache
         self._health_cache: tuple[bool, float] | None = None
@@ -2190,64 +2182,6 @@ class OpenCTIClient:
         except Exception as e:
             logger.error(f"Failed to list connectors: {e}")
             raise QueryError(f"Failed to list connectors: {type(e).__name__}") from e
-
-    def trigger_enrichment(self, entity_id: str, connector_id: str) -> dict[str, Any]:
-        """Trigger enrichment for an entity via a specific connector.
-
-        Args:
-            entity_id: Entity to enrich
-            connector_id: Enrichment connector to use
-
-        Returns:
-            Status of enrichment request
-        """
-        validate_length(entity_id, 100, "entity_id")
-        validate_length(connector_id, 100, "connector_id")
-
-        # Use enrichment rate limiter (more restrictive)
-        self._check_rate_limit(self._enrichment_limiter, "enrichment")
-
-        try:
-            # Use GraphQL mutation to trigger enrichment
-            mutation = """
-            mutation AskForEnrichment($id: ID!, $connectorId: ID!) {
-              stixCoreObjectEdit(id: $id) {
-                askEnrichment(connectorId: $connectorId) {
-                  id
-                  connector {
-                    name
-                  }
-                  status
-                }
-              }
-            }
-            """
-            result = self._execute_with_retry(
-                "query", mutation, {"id": entity_id, "connectorId": connector_id}
-            )
-
-            enrichment_data = (
-                result.get("data", {})
-                .get("stixCoreObjectEdit", {})
-                .get("askEnrichment", {})
-            )
-
-            return {
-                "success": True,
-                "entity_id": entity_id,
-                "connector_id": connector_id,
-                "connector_name": enrichment_data.get("connector", {}).get("name", ""),
-                "work_id": enrichment_data.get("id", ""),
-                "status": enrichment_data.get("status", "pending"),
-            }
-
-        except Exception as e:
-            logger.error(f"Trigger enrichment failed: {e}")
-            raise QueryError(f"Trigger enrichment failed: {type(e).__name__}") from e
-
-    # =========================================================================
-    # Write Operations (with safety controls)
-    # =========================================================================
 
     # =========================================================================
     # Formatting Methods

@@ -23,11 +23,18 @@ The platforms are set in the backend's `env` block in `gateway.yaml`:
 | `MISP_SSL_VERIFY` | `true` (default), `false`, or the path of a CA bundle that signs MISP's certificate. |
 | `MISP_TIMEOUT` | Request timeout in seconds (default 30). |
 
+**Use a read-only account on each platform.** The account behind the OpenCTI
+token (`OPENCTI_TOKEN` or the token file) and behind `MISP_KEY` must be
+read-only, with no write, edit or enrichment rights. Set this on the platform
+itself, in that user's permissions, when you create the account and its token
+or key. It still needs API access: in MISP, the user's role must allow the API.
+
 Each lookup waits at most 12 seconds for each platform. A platform that is
 listed but can't be used (a missing setting, a bad key, a server that is down)
 is reported UNAVAILABLE with the reason on every lookup, and never hides
-another platform's answer. When OpenCTI isn't listed, the other OpenCTI tools
-answer `opencti_not_configured`.
+another platform's answer. When OpenCTI isn't listed, or is listed but its
+settings can't be loaded (no token, for one), the other OpenCTI tools answer
+`opencti_not_configured` with the reason.
 
 **To add MISP, edit the existing threat-intel backend's `env` block**
 (`threatintel-mcp`, or `opencti-mcp` in configurations from before); don't add

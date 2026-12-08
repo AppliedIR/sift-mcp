@@ -7,8 +7,9 @@ the same path with the same SHA-256; it was read through a recorded mount; an
 operation's recorded inputs. A path alone, a name, an order or a host never
 links. A trace is graded FULL (every link recorded, to its roots: an
 operation reading several registered files lists each), DECLARED (a link the
-AI asserted), AMBIGUOUS (one file with more than one recorded origin, all
-named) or BROKEN (with the kind of break, what's missing and how to fix it).
+AI or a non-backend writer asserted), AMBIGUOUS (one file with more than one
+recorded origin, all named) or BROKEN (with the kind of break, what's missing
+and how to fix it).
 """
 
 from __future__ import annotations
@@ -21,9 +22,10 @@ import os
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sift_common import file_identity
+from sift_common import file_identity, visible_surrogates
 from sift_common.file_identity import NotRegularFile, open_regular, read_regular
 
 NO_ORIGIN = "no recorded origin: made outside recorded tools"
@@ -34,9 +36,13 @@ _FIX_ORIGIN = (
     "in output_files. Declare first: reads made before the declaration don't link, "
     "so re-run them after it or cite the declaration's audit_id"
 )
+_FIX_CLOCK = ("; this input names the step that made it, but the two times are on different clocks: the case's audit/wintools-mcp.jsonl has the Windows "
+              "machine's time and the other logs in audit/ have this SIFT machine's. Ask the examiner to check the Windows machine's clock, then run the tool again")  # fmt: skip
+_FIX_UNHASHED = "once its hash job ends, run vhir evidence verify, then trace again"
 
 
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+_REMOTE_LOG, _SKEW = "wintools-mcp.jsonl", timedelta(minutes=5)  # the guest's clock
 
 
 def entry_sha256(line: bytes) -> str:
@@ -73,6 +79,12 @@ class Case:
     moves: dict[int, tuple] = field(default_factory=dict, repr=False)
     # audit logs that couldn't be read, each "audit/<name> (<why>)"
     skipped: list[str] = field(default_factory=list)
+    # id(entry) -> when a call the gateway proxied ended, on the SIFT clock (its
+    # gateway entry's ts); `order` holds the call's start
+    ends: dict[int, str] = field(default_factory=dict, repr=False)
+    remote: int | None = None  # the guest's log, by its place in the trail's order
+    # id(entry) -> its log's name, for an entry in a log no backend writes
+    unlisted: dict[int, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -91,6 +103,30 @@ class Trace:
                 "break": self.break_, "reason": self.reason}  # fmt: skip
 
 
+# The backends' own audit logs, each audit/<name> from AuditWriter(<name>) (audit.py)
+BACKEND_AUDIT_FILES = frozenset(
+    {
+        "case-mcp.jsonl",  # case_mcp/server.py
+        "forensic-mcp.jsonl",  # forensic_mcp/server.py
+        "forensic-rag-mcp.jsonl",  # rag_mcp/server.py
+        "opencti-mcp.jsonl",  # opencti_mcp/server.py
+        "report-mcp.jsonl",  # report_mcp/server.py
+        "sift-mcp.jsonl",  # sift_mcp/server.py
+        "windows-triage-mcp.jsonl",  # windows_triage/server.py
+        "sift-gateway.jsonl",  # sift_gateway/server.py: each proxied call's result
+        "wintools-mcp.jsonl",  # wintools-mcp's wintools_mcp/audit.py
+        "opensearch-mcp.jsonl",  # opensearch-mcp's server.py and ops.py
+    }
+)
+# opensearch-mcp's ingest_cli.py: a log per ingest (0.6.2/0.6.3: preflight) pid
+_INGEST_LOG = re.compile(r"opensearch-(ingest|preflight)-[0-9]+\.jsonl")
+
+
+def is_backend_audit_file(name: str) -> bool:
+    """Whether audit/<name> is a backend's own audit log (exact, case-sensitive)."""
+    return name in BACKEND_AUDIT_FILES or bool(_INGEST_LOG.fullmatch(name))
+
+
 def load_case(case_dir) -> Case:
     """The registry's roots and every audit entry with its line bytes, read once."""
     d = Path(case_dir)
@@ -102,9 +138,11 @@ def load_case(case_dir) -> Case:
     roots = [e for e in files or [] if isinstance(e, dict) and e.get("path")]
     by_id: dict[str, list[tuple[dict, bytes]]] = defaultdict(list)
     order: dict[int, tuple] = {}
-    here, moves = os.path.realpath(d), {}
+    here, moves, remote = os.path.realpath(d), {}, None
     skipped: list[str] = []
+    unlisted: dict[int, str] = {}
     for n_log, log in enumerate(sorted((d / "audit").glob("*.jsonl"))):
+        remote = n_log if log.name == _REMOTE_LOG else remote
         try:
             data = read_regular(log)
         except NotRegularFile:
@@ -114,6 +152,8 @@ def load_case(case_dir) -> Case:
             skipped.append(f"audit/{log.name} ({e.strerror or type(e).__name__})")
             continue
         entries = []
+        own = log.name in ("claude-code.jsonl", "file-identity.jsonl")  # own grading
+        listed = own or is_backend_audit_file(log.name)
         for n, line in enumerate(data.splitlines()):
             try:
                 entry = json.loads(line)
@@ -121,6 +161,8 @@ def load_case(case_dir) -> Case:
                 continue
             if isinstance(entry, dict) and isinstance(entry.get("audit_id"), str):
                 by_id[entry["audit_id"]].append((entry, line))
+                if not listed:
+                    unlisted[id(entry)] = log.name
                 order[id(entry)] = (str(entry.get("ts", "")), n_log, n)
                 entries.append(entry)
         after: tuple = ()  # by position in the log, never by a recorded time
@@ -129,7 +171,15 @@ def load_case(case_dir) -> Case:
                 moves[id(entry)] = after
             if edge := _edge(entry, here):
                 after = (edge, *after)
-    return Case(d, roots, dict(by_id), order, here=here, moves=moves, skipped=skipped)
+    ends: dict[int, str] = {}
+    for aid, (start, end) in _gateway_spans(by_id).items():
+        for entry, _line in by_id.get(aid, ()):
+            order[id(entry)] = (start, *order[id(entry)][1:])
+            ends[id(entry)] = end
+    case = Case(d, roots, dict(by_id), order, here=here, moves=moves, skipped=skipped,
+                ends=ends, remote=remote)  # fmt: skip
+    case.unlisted = unlisted
+    return case
 
 
 def _root(path: str) -> str:
@@ -176,6 +226,34 @@ def relocated(case: Case, entry: dict, path):
     return p if last == case.here else path
 
 
+def _gateway_spans(by_id: dict) -> dict[str, tuple[str, str]]:
+    """Backend audit id -> (start, end) of its call on the SIFT clock: the end
+    is the ts of the one gateway entry naming it (backend_audit_id), the start
+    that ts less its elapsed_ms. None for an id two entries name, an
+    elapsed_ms that isn't a finite number, or a ts that isn't a time with its
+    offset: that backend entry is ordered by its own ts."""
+    naming: dict[str, list[dict]] = defaultdict(list)
+    for entries in by_id.values():
+        for e, _line in entries:
+            if isinstance(e.get("backend_audit_id"), str):
+                naming[e["backend_audit_id"]].append(e)
+    spans = {}
+    for aid, (*more, gw) in naming.items():
+        ms = gw.get("elapsed_ms")
+        if more or isinstance(ms, bool) or not isinstance(ms, int | float):
+            continue
+        try:
+            end = datetime.fromisoformat(str(gw.get("ts", "")))
+            start = end - timedelta(milliseconds=ms)
+        except (ValueError, OverflowError):
+            continue
+        if end.tzinfo is not None:
+            spans[aid] = tuple(
+                t.astimezone(timezone.utc).isoformat() for t in (start, end)
+            )
+    return spans
+
+
 def _when(case: Case, entry: dict) -> tuple:
     return case.order.get(id(entry), (str(entry.get("ts", "")), 0, 0))
 
@@ -187,16 +265,76 @@ def _before(case: Case, entry: dict, at: tuple) -> bool:
     return ts < at[0] or (ts == at[0] and log == at[1] and n < at[2])
 
 
-def _after(case: Case, entry: dict, at: tuple) -> bool:
+def _done(case: Case, entry: dict) -> tuple:
+    """When `entry`'s call was done: a proxied call at its end, so one still
+    running at a reader's start isn't done before it; any other as `_when`."""
     ts, log, n = _when(case, entry)
+    return case.ends.get(id(entry), ts), log, n
+
+
+def _after(case: Case, entry: dict, at: tuple, done: bool = False) -> bool:
+    ts, log, n = (_done if done else _when)(case, entry)
     return ts > at[0] or (ts == at[0] and log == at[1] and n > at[2])
 
 
 def _not_before(case: Case, entry: dict, at: tuple) -> bool:
-    """Whether `entry` came at or after `at`: later in time, or at the same time
-    and not earlier in the same log. Logs have no order between them."""
-    ts, log, n = _when(case, entry)
+    """Whether `entry`, an origin, wasn't done before `at`: done later in time,
+    or at the same time and not earlier in the same log. Logs have no order
+    between them."""
+    ts, log, n = _done(case, entry)
     return ts > at[0] or (ts == at[0] and log == at[1] and n >= at[2])
+
+
+def _same_clock(case: Case, entry: dict, at: tuple) -> bool:
+    """Whether `entry`'s time and the read's at `at`, one of them in the
+    guest's log, are on the same clock. The other side's time is always this
+    machine's; the guest side's is the guest's own clock unless the gateway
+    dates it (its span, on this machine's clock). So the guest side's span
+    decides, and the clock skew is allowed exactly when the two times are on
+    different clocks."""
+    if _when(case, entry)[1] == case.remote:
+        return id(entry) in case.ends
+    if "spanned" not in case.cache:  # the reads' places: (log, line) of each
+        case.cache["spanned"] = {case.order[i][1:] for i in case.ends if i in case.order}  # fmt: skip
+    return tuple(at[1:]) in case.cache["spanned"]
+
+
+def _named(case: Case, entry: dict, at: tuple, linked, late=False) -> bool:
+    """Whether the reading input names `entry` in ``produced_by``, one in the guest's
+    log and one not, done at most _SKEW after the read (`late`: more than that; its hash is still
+    tested). Done is `_done`: a call the gateway dates at its span's end, so one still running
+    past the _SKEW isn't earlier though it began first. When the two times are on one clock
+    (`_same_clock`), there's no _SKEW: named only when done before the read started, never late."""
+    log = _when(case, entry)[1]
+    if entry.get("audit_id") not in linked or (log == case.remote) == (at[1] == case.remote):  # fmt: skip
+        return False
+    same = _same_clock(case, entry, at)
+    read, made = _zoned(at[0]), _zoned(_done(case, entry)[0])
+    if read is None or made is None:  # a time that doesn't parse, or one with no zone
+        return False
+    if same:  # logs have no order between them: done at the read's start is before it
+        return not late and made <= read
+    try:
+        return (read >= made - _SKEW) != late
+    except OverflowError:  # a time too near the earliest one: unknown
+        return False
+
+
+def _zoned(ts) -> datetime | None:
+    """`ts` as a time, when it is one with its offset; None for any other
+    value: the step it dates is unknown, never named."""
+    try:
+        t = datetime.fromisoformat(ts)
+    except (TypeError, ValueError):
+        return None
+    return t if t.tzinfo is not None else None
+
+
+def _the_named(case: Case, found: list, at, linked, n: int) -> list:
+    """The one match the input names, if only one operation is (a folder staged
+    again; a file its writer recorded twice)."""
+    named = [c for c in found if at is not None and _named(case, c[n], at, linked)]
+    return named[:1] if len({id(c[n]) for c in named}) == 1 else found
 
 
 def _broken(kind: str, detail: str, fix: str = "", reason: str = "", links=()) -> Trace:
@@ -261,9 +399,13 @@ def _registered(case: Case, real: str, sha256: str) -> Trace | None:
     """FULL when the path is a registered root (a file, with the registry's
     hash, unread; or a folder, with its manifest's hash), or a file listed in a
     registered folder's manifest. A read recorded "pending:<job>" is compared
-    and linked with the hash its job closed with."""
+    and linked with the hash its job closed with. A file registered pending (a
+    job id, no hash yet) has no registry hash to link to: a named break."""
     for r in case.roots:
         if r["path"] == real:  # a file, or a folder root's own path
+            if r.get("kind") != "folder" and not r.get("sha256"):
+                why = f"hash pending (job {r.get('job_id', '')}): {real}"
+                return _broken("hash-pending", why, _FIX_UNHASHED)
             sha256 = _settled(case, real, sha256)
             frm = {"path": real, "sha256": sha256}
             sha = r.get(
@@ -298,11 +440,29 @@ def _registered(case: Case, real: str, sha256: str) -> Trace | None:
     return None
 
 
+def case_relative(sift_path) -> str:
+    """A record's sift_path when it is a path relative to the case, with '/'
+    separators as wintools writes it: no ":", no "\\" anywhere, no leading
+    "/", no ".." part. Anything else is "", read as absent.
+
+    A named limit: older wintools wrote a path outside its share with its
+    leading "/" stripped ("tmp/x"); that can't be told apart from a path in
+    the case, so it is read as one."""
+    if not isinstance(sift_path, str) or not sift_path:
+        return ""
+    if ":" in sift_path or "\\" in sift_path or sift_path.startswith("/"):
+        return ""
+    if ".." in sift_path.split("/"):
+        return ""
+    return sift_path
+
+
 def _where(case: Case, record: dict, e=None):
     """A record's path on this box: wintools records its SIFT path relative to
-    the case ('/' separators), never compared by its Windows path."""
-    rel = record.get("sift_path")
-    return str(case.dir.joinpath(*rel.split("/"))) if isinstance(rel, str) and rel else (
+    the case ('/' separators), never compared by its Windows path. One that
+    isn't relative to the case (case_relative) is read as absent."""
+    rel = case_relative(record.get("sift_path"))
+    return str(case.dir.joinpath(*rel.split("/"))) if rel else (
         relocated(case, e, record.get("path")))  # fmt: skip
 
 
@@ -396,9 +556,10 @@ def _mount_link(case, real, sha, st_dev, mnt_id, at, seen) -> Trace | None:
         ends = [u for u, _ in entries if u["umount"].get("realpath") == p["realpath"]
                 and u["umount"].get("mnt_id") == p.get("mnt_id")
                 and not _before(case, u, start)]  # fmt: skip
-        # live at the read: mounted not after it, and no unmount before it (a tie
-        # across logs counts as neither); with no read time, only if never unmounted
-        live = (not ends if at is None else not _after(case, e, at)
+        # live at the read: its mount call done not after it, and no unmount
+        # (dated by its start) before it (a tie across logs counts as neither);
+        # with no read time, only if never unmounted
+        live = (not ends if at is None else not _after(case, e, at, done=True)
                 and not any(_before(case, u, at) for u in ends))  # fmt: skip
         if (st_dev is not None and p.get("st_dev") == st_dev
                 and (mnt_id is None or p.get("mnt_id") is None or mnt_id == p["mnt_id"])
@@ -427,11 +588,13 @@ def _mount_link(case, real, sha, st_dev, mnt_id, at, seen) -> Trace | None:
                    "read from")  # fmt: skip
 
 
-def _folder_trace(case: Case, real: str, folder: dict, at, seen) -> Trace:
+def _folder_trace(case: Case, real: str, folder: dict, at, seen, linked=()) -> Trace:
     """A folder input recorded with its digest: FULL only when exactly one
     registered folder's manifest rows, or one earlier run's recorded outputs,
-    under it give that digest (the shared ``folder_digest``). A pending hash
-    is taken through its job; while one is open, that's the named break."""
+    under it give that digest (the shared ``folder_digest``). The digest is
+    over every member a run wrote there; of the runs that give it, those that
+    count (`_counted`) compete, as a file's producers do. A pending hash is
+    taken through its job; while one is open, that's the named break."""
     base, cands, waiting = str(case.dir.resolve()), [], None
     for r in case.roots:  # a registered folder root holding it
         root = os.path.realpath(r["path"])
@@ -446,33 +609,39 @@ def _folder_trace(case: Case, real: str, folder: dict, at, seen) -> Trace:
         (os.path.realpath(out), (e, line, h)) for out, h in _outputs(case, e)])  # fmt: skip
     if "output_keys" not in case.cache:  # sorted once per case: a prefix is a range
         case.cache["output_keys"] = sorted(outputs)
-    keys, runs = case.cache["output_keys"], {}
+    keys, runs, late = case.cache["output_keys"], {}, {}
     for key in keys[bisect.bisect_left(keys, real + os.sep) :]:
         if not key.startswith(real + os.sep):
             break
+        member = key[len(real) + 1 :]
         for e, line, h in outputs[key]:
-            if at is not None and _not_before(case, e, at):
-                continue  # only an earlier operation can be its origin
-            run = runs.setdefault(id(e), ({}, e, line, {}))
+            if at is not None and not _named(case, e, at, linked) and _not_before(case, e, at):  # fmt: skip
+                late.setdefault(id(e), (e, {}))[1][member] = _settled(case, key, h)
+                continue  # only an earlier operation, or the one named, can be its origin
+            job = None
             if h.startswith("pending:"):
-                h, got = _job(case, key, h.split(":", 1)[1])
+                h, job = _job(case, key, h.split(":", 1)[1])
                 if not h:
                     waiting = (
-                        got if waiting is None or got.grade == "AMBIGUOUS" else waiting
+                        job if waiting is None or job.grade == "AMBIGUOUS" else waiting
                     )
-                    run[0][key[len(real) + 1 :]] = None  # its digest can't be known
+                    runs.setdefault(id(e), ({}, e, line, {}))[0][member] = None  # its digest can't be known  # fmt: skip
                     continue
-                run[3].setdefault(got["audit_id"], got)
-            run[0][key[len(real) + 1 :]] = h
+            run = runs.setdefault(id(e), ({}, e, line, {}))  # every member it wrote
+            if job:
+                run[3].setdefault(job["audit_id"], job)
+            run[0][member] = h
     cands += [(list(m.items()), e, line, list(jobs.values()))
               for m, e, line, jobs in runs.values() if None not in m.values()]  # fmt: skip
     digest = folder["sha256"]
-    matches = [
-        c
-        for c in cands
-        if any(h != _EMPTY_SHA256 for _, h in c[0])
-        and file_identity.folder_digest(c[0]) == digest
-    ]  # an all-empty folder never links
+
+    def fits(pairs: list) -> bool:  # an all-empty folder never links
+        return any(h != _EMPTY_SHA256 for _, h in pairs) and file_identity.folder_digest(pairs) == digest  # fmt: skip
+
+    fit = [c for c in cands if fits(c[0])]
+    held, dropped = _counted(case, real, [(c[1], c) for c in fit if c[2] is not None])
+    matches = [c for c in fit if c[2] is None] + [c for _e, c in held]
+    matches = _the_named(case, matches, at, linked, 1)
     if len(matches) > 1:
         named = [{"audit_id": (e or {}).get("audit_id", ""), "path": real, "sha256": digest,
                   "entry_sha256": _line_sha256(case, line) if line else ""}
@@ -494,26 +663,97 @@ def _folder_trace(case: Case, real: str, folder: dict, at, seen) -> Trace:
     if matches:
         _p, e, line, jobs = matches[0]
         t = _trace_entry(case, e, line, seen, here)
+        if dropped:
+            t.reason = "; ".join(filter(None, [t.reason, *(f"{q} supersedes {p}" for q, p in dropped)]))  # fmt: skip
         for link in jobs:  # one per job that gave a member its hash
             t = _extend(t, link)
         return _extend(t, _link("folder-digest", here, here, e, line, case))
     why = (f"{real} is a folder of {folder.get('files')} files: no registered folder or "
            "single earlier recorded run holds exactly those files")  # fmt: skip
     return _broken("no-recorded-origin", why, "give the tool the files themselves, or a "
-                   "folder holding exactly what one recorded run wrote")  # fmt: skip
+                   "folder holding exactly what one recorded run wrote" + (_FIX_CLOCK if any(fits(list(p.items())) and _named(case, e, at, linked, True) for e, p in late.values()) else ""))  # fmt: skip
+
+
+def declared(e: dict) -> bool:
+    """An entry the AI declared (log_external_action): its account of a step,
+    never a tool's output. It links as declared."""
+    return e.get("declared") is True or e.get("tool") == "log_external_action"
+
+
+def _superseded(case: Case, producers: list) -> tuple[list, list]:
+    """The producers less each declaration a later declaration among them
+    names in `supersedes`: the AI correcting its own account of how this file
+    was made. A recorded run is never dropped, and what's left is still
+    declared; for the reason, each dropped id with the one that dropped it."""
+    pairs = sorted({
+        (q["audit_id"], p["audit_id"])
+        for p, *_ in producers
+        if declared(p)
+        for q, *_ in producers
+        if declared(q) and _after(case, q, _when(case, p))
+        and p["audit_id"] in _supersedes(q)
+    })  # fmt: skip
+    drop = {p for _, p in pairs}
+    return [x for x in producers if x[0]["audit_id"] not in drop], pairs
+
+
+def _supersedes(e: dict) -> list:  # a list of ids; any other value names none
+    return s if isinstance(s := e.get("supersedes"), list) and all(isinstance(x, str) for x in s) else []  # fmt: skip
+
+
+def _member(case: Case, e: dict, real: str) -> bool:
+    """Whether declaration `e` holds `real` only as a member of a folder it
+    named (`folders`): such a record never competes with an earlier one, nor
+    with any recorded run's."""
+    return declared(e) and any(isinstance(f, str) and _under(real, relocated(case, e, f))
+                               for f in e.get("folders") or [])  # fmt: skip
+
+
+def _counted(case: Case, real: str, found: list) -> tuple[list, list]:
+    """The recorded producers of `real` (each a tuple, its entry first) that
+    count: less each superseded declaration (`_superseded`), then each member
+    record another producer competes with (`_member`). With the dropped
+    pairs, for the reason."""
+    found, dropped = _superseded(case, found)
+    found = [x for x in found if not (_member(case, x[0], real) and any(
+        _before(case, q, _when(case, x[0])) or not declared(q) for q, *_ in found))]  # fmt: skip
+    return found, dropped
+
+
+def _producers(case: Case, real: str, found: list, at, linked) -> tuple[list, list]:
+    """The producers of file `real` with one content that count (`_counted`),
+    then the one the input names, if only one is (`_the_named`). With the
+    dropped pairs, for the reason."""
+    found, dropped = _counted(case, real, found)
+    return _the_named(case, found, at, linked, 0), dropped
+
+
+def _kept(case: Case, e: dict, i: dict) -> bool:
+    """Whether input `i` is `e`'s program with its text kept in the case: the
+    copy run_command made there holds the bytes the run read."""
+    p = i.get("program")
+    copy = relocated(case, e, p.get("copy")) if isinstance(p, dict) else None
+    if not isinstance(copy, str) or not _under(os.path.realpath(copy), case.here):
+        return False
+    try:
+        return file_identity.hash_file(copy).sha256 == p.get("sha256") == i["sha256"]
+    except (OSError, ValueError):
+        return False
 
 
 def trace_file(
     case: Case, path, sha256: str | None = None, *, realpath=None, st_dev=None, mnt_id=None,
-    folder=None, _at=None, _seen=frozenset(),
+    folder=None, _at=None, _seen=frozenset(), _linked=(),
 ) -> Trace:  # fmt: skip
     """The registered evidence a file came from: the file is a registered root,
     or in a registered folder's manifest; or it was read through a recorded
     mount of a registered image (its st_dev matching, inside the mount's life);
     or it's an earlier operation's recorded output at this path with this
     SHA-256, traced on through that operation's inputs ("earlier": before the
-    reading entry, in time, then in the trail's order). A hash at another path
-    never links.
+    reading entry, in time, then in the trail's order, unless the reading
+    input names it in ``produced_by``, ``_linked``, across the guest's clock:
+    see _named; when only one match is named, it's the origin). A hash at
+    another path never links.
 
     An ingest accepts an input whose trace is FULL, and refuses any other with
     the trace's `break_["fix"]`, or its `reason` when it has no break."""
@@ -525,7 +765,7 @@ def trace_file(
     if found:
         return found
     if not sha and isinstance(folder, dict) and isinstance(folder.get("sha256"), str):
-        return _folder_trace(case, real, folder, _at, _seen)
+        return _folder_trace(case, real, folder, _at, _seen, _linked)
     via = []  # the job link, when the file's own hash was recorded pending
     if sha.startswith("pending:"):
         sha, got = _job(case, real, sha.split(":", 1)[1])
@@ -534,11 +774,12 @@ def trace_file(
         via = [got]
     # each recorded output at this path; one recorded pending is taken through
     # its job, and while no job gives it a hash, that's the named break
-    producers, waiting = [], None
+    producers, waiting, late = [], None, False
     outputs = _index(case, "outputs", lambda e, line: [
         (os.path.realpath(out), (e, line, h)) for out, h in _outputs(case, e)])  # fmt: skip
     for e, line, out_sha in outputs.get(real, []):
-        if _at is not None and _not_before(case, e, _at):
+        if _at is not None and not _named(case, e, _at, _linked) and _not_before(case, e, _at):  # fmt: skip
+            late |= _settled(case, real, out_sha) == sha != _EMPTY_SHA256 and _named(case, e, _at, _linked, True)  # fmt: skip
             continue  # only an earlier operation can be its origin
         job_link = None
         if out_sha.startswith("pending:"):
@@ -552,6 +793,7 @@ def trace_file(
             producers.append((e, line, out_sha, job_link))
     if waiting is not None and waiting.grade == "AMBIGUOUS":
         return waiting  # an origin that can't be named isn't passed over for another
+    producers, dropped = _producers(case, real, producers, _at, _linked)
     if len(producers) > 1:  # never the last writer: each is named
         named = [{"audit_id": e["audit_id"], "entry_sha256": _line_sha256(case, line),
                   "path": real, "sha256": h} for e, line, h, _j in producers]  # fmt: skip
@@ -562,13 +804,15 @@ def trace_file(
         e, line, out_sha, job_link = producers[0]
         frm, to = {"path": real, "sha256": sha}, {"path": real, "sha256": out_sha}
         t = _trace_entry(case, e, line, _seen, to)
+        if dropped:
+            t.reason = "; ".join(filter(None, [t.reason, *(f"{q} supersedes {p}" for q, p in dropped)]))  # fmt: skip
         for link in ([job_link] if job_link else []) + via:  # the jobs' hashes
             t = _extend(t, link)
         return _extend(t, _link("hash+place", frm, to, e, line, case))
     if waiting is not None:
         return waiting
     return _broken("no-recorded-origin", f"{real} (SHA-256 {sha or 'not recorded'}) "
-                   "has no recorded origin", _FIX_ORIGIN, NO_ORIGIN)  # fmt: skip
+                   "has no recorded origin", _FIX_ORIGIN + (_FIX_CLOCK if late else ""), NO_ORIGIN)  # fmt: skip
 
 
 def trace_op(case: Case, audit_id: str) -> Trace:
@@ -624,9 +868,12 @@ def _inputs(case: Case, e: dict) -> list[dict]:
                  or reg.get(_where(case, i, e)) or "",
                  "realpath": r, "st_dev": i.get("st_dev"),
                  "mnt_id": i.get("mnt_id"), "folder": i.get("folder"),
-                 "declared": i.get("found") == "declared" or i.get("declared") is True}
+                 "linked": [x for x in ([p] if isinstance(p, str) else p if isinstance(p, list) else []) if isinstance(x, str)],
+                 "declared": i.get("found") == "declared" or i.get("declared") is True,
+                 "program": i.get("program")}
                 for i in e["inputs"] if isinstance(i, dict) and isinstance(_where(case, i, e), str)
-                for r in [relocated(case, e, i.get("realpath")) or _unopened(_where(case, i, e))]]  # fmt: skip
+                for r in [relocated(case, e, i.get("realpath")) or _unopened(_where(case, i, e))]
+                for p in [i.get("produced_by")]]  # fmt: skip
     files = e.get("input_files") or []
     shas = e.get("input_sha256s") or []
     reals = e.get("input_realpaths") or []
@@ -639,7 +886,7 @@ def _inputs(case: Case, e: dict) -> list[dict]:
     return [{"path": relocated(case, e, f), "sha256": shas[n] if n < len(shas) else "",
              "realpath": relocated(case, e, reals[n]) if n < len(reals) else None,
              "st_dev": devs[n] if n < len(devs) else None,
-             "mnt_id": mnts[n] if n < len(mnts) else None, "folder": None,
+             "mnt_id": mnts[n] if n < len(mnts) else None, "folder": None, "linked": [],
              "declared": llm and f not in said and os.path.realpath(f) not in said}
             for n, f in enumerate(files) if isinstance(f, str)]  # fmt: skip
 
@@ -655,41 +902,56 @@ def _trace_entry(
     if (twice := _one_entry(case, aid)) is not None:
         return twice
     inputs = _inputs(case, e)
-    if not inputs:
-        return _broken("no-inputs", f"{aid} recorded no inputs")
-    traces = []
+    bad = list(dict.fromkeys(map(str, e["undecodable"]))) if isinstance(e.get("undecodable"), list) else []  # fmt: skip
+    why = "".join(f"; {u} doesn't decode, so it names no file" for u in bad)
+    # what it read through such a URI has no origin, whatever else it read
+    if bad or not inputs:
+        said = "read a file it doesn't name" if inputs else "recorded no inputs"
+        names, do, files, of, on = ("names", "don't", "files they point", "each", "each") if len(bad) > 1 else ("name", "doesn't", "file it points", "it", "the")  # fmt: skip
+        fix = (f"the {names} in {' and '.join(bad)} {do} read as text, so this run's record can't name the {files} to. Ask the examiner to place a "
+               f"copy of {of} under a name that reads as text. Register it as evidence only if the examiner supplied it. Then run the command "
+               f"again on {on} copy's plain path") if bad else ""  # fmt: skip
+        return _broken("unnamed-input" if inputs else "no-inputs", f"{aid} {said}{why}", fix)  # fmt: skip
+    traces, used = [], []
     for i in inputs:
         t = trace_file(case, i["path"], i["sha256"], realpath=i["realpath"],
                        st_dev=i["st_dev"], mnt_id=i["mnt_id"], folder=i["folder"],
-                       _at=_when(case, e),
+                       _at=_when(case, e), _linked=() if i["declared"] else i["linked"],
                        _seen=seen | {aid})  # fmt: skip
+        if (
+            (t.break_ or {}).get("kind") == "no-recorded-origin"
+            and not t.links
+            and _kept(case, e, i)
+        ):
+            continue  # the program, with no origin of its own: its text is in the case
         if i["declared"] and t.grade == "FULL":  # an input only the AI named
             real = i["realpath"] or os.path.realpath(i["path"])
             f = {"path": real, "sha256": _settled(case, real, i["sha256"])}
             t = Trace("DECLARED", t.root, t.roots, t.links + [_link("declared", f, f, e, line, case)],
                       reason=f"declared by the AI: {f['path']}, an input of {aid}")  # fmt: skip
         traces.append(t)
+        used.append(i)
+    if not traces:
+        return _broken("no-inputs", f"{aid} recorded no inputs but its program")
     rs = e.get("result_summary") if isinstance(e.get("result_summary"), dict) else {}
-    first = inputs[0]
+    first = used[0]
     real = first["realpath"] or os.path.realpath(first["path"])
     frm = {"path": real, "sha256": _settled(case, real, first["sha256"])}
     to = output or {
         "path": rs.get("output_file", ""),
         "sha256": rs.get("output_sha256", ""),
     }
-    # an entry the AI declared (log_external_action) links as declared
-    declared = e.get("declared") is True or e.get("tool") == "log_external_action"
     # inputs from one image reach its steps once each
     links = _once([link for t in traces for link in t.links])
     links.append(
-        _link("declared" if declared else "recorded-id", frm, to, e, line, case)
+        _link("declared" if declared(e) else "recorded-id", frm, to, e, line, case)
     )
     worst = min(traces, key=lambda t: _WORST.index(t.grade))
     roots = list({r["path"]: r for t in traces for r in t.roots}.values())
     if worst.grade in ("BROKEN", "AMBIGUOUS"):
         return Trace(worst.grade, worst.root, roots, links, worst.candidates,
                      worst.break_, worst.reason)  # fmt: skip
-    if declared:
+    if declared(e):
         reason = f"declared by the AI: {aid} ({e.get('tool', '')})"
         return Trace("DECLARED", roots[0], roots, links, reason=reason)
     if worst.grade != "FULL":
@@ -745,14 +1007,14 @@ def _found_in(path, sha256, lines: list[str], cap: int | None) -> tuple[set, str
     if not sha256:
         return set(), ""
     digest = hashlib.sha256()
-    decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
+    decode = codecs.getincrementaldecoder("utf-8")(errors="surrogateescape").decode
     keep = max((len(q) for q in lines), default=0)
     found, carry = set(), ""
     try:
         with open_regular(path) as f:
             for chunk in iter(lambda: f.read(_CHUNK), b""):
                 digest.update(chunk)
-                text = re.sub(r"\s+", " ", decode(chunk))
+                text = re.sub(r"\s+", " ", visible_surrogates(decode(chunk)))
                 if carry.endswith(" ") and text.startswith(" "):
                     text = text[1:]
                 window = carry + text
@@ -778,9 +1040,9 @@ def _saved_values(path, sha256, pairs=None, shown=None) -> tuple[list[str] | Non
         return None, ""
     if not sha256 or hashlib.sha256(data).hexdigest() != sha256:
         return None, ""
-    text = data.decode("utf-8", errors="replace")
+    text = visible_surrogates(data.decode("utf-8", errors="surrogateescape"))
     try:
-        decoded = json.loads(text)
+        decoded = visible_surrogates(json.loads(text))
     except ValueError:
         return [_norm(text)], ""
     if pairs is not None:
@@ -897,10 +1159,17 @@ def _reference(case: Case, e: dict, line: bytes) -> Trace:
 
 
 def trace_artifact(case: Case, audit_id: str, content: str) -> Trace:
-    """`_trace_artifact`, and the audit logs it couldn't read: one could hold
+    """`_trace_artifact`, at most DECLARED when an entry in its chain is in a
+    log no backend writes, and the audit logs it couldn't read: one could hold
     another entry for any id, so with one skipped the trace is never better
     than AMBIGUOUS, and its reason names each skipped log."""
     t = _trace_artifact(case, audit_id, content)
+    ids = (audit_id, *(k["audit_id"] for k in t.links))
+    logs = [case.unlisted.get(id(e)) for a in ids for e, _ in case.by_id.get(a, ())]
+    if t.grade == "FULL" and any(logs):  # no backend wrote it: its writer's word
+        name = next(filter(None, logs))
+        t.grade = "DECLARED"
+        t.reason = f"recorded in audit/{name}, not a backend's audit file"
     if not case.skipped:
         return t
     why = (f"couldn't read {', '.join(case.skipped)}: an entry there could "

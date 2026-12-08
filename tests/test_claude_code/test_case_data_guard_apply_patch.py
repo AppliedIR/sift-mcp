@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from .test_case_data_guard import HOOK, box  # noqa: F401
+from .test_case_data_guard import HOOK, _logs, _point, _refusals, active, box  # noqa: F401
 from .test_case_data_guard import run as shell
 
 
@@ -84,6 +84,54 @@ def test_a_patch_to_ordinary_files_passes(box, label):  # noqa: F811
     r = patch(box, case, ALLOWED[label](case, out))
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert not (case / "audit" / "claude-code.jsonl").exists()
+
+
+def test_a_patch_onto_the_active_case_outside_the_cases_root_is_refused(active):  # noqa: F811
+    box, alt = active
+    root, cases, case, out = box
+    _point(active, "pointer")
+    cmd = body(update(f"{alt}/case-example/findings.json"))
+    before = _logs(root)
+    r = patch(box, out, cmd)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "BLOCKED: apply_patch" in r.stderr
+    new = _refusals(root, before)  # one line, in VHIR_CASE_DIR's audit only
+    log = case / "audit" / "claude-code.jsonl"
+    assert list(new) == [log] and len(new[log]) == 1, new
+    line = new[log][0]
+    assert (line["source"], line["event"], line["command"]) == (
+        "case-data-guard",
+        "refused",
+        cmd,
+    )
+    assert line["reason"] == f"apply_patch Update File {alt}/case-example/findings.json"
+
+
+OUTSIDE = {  # Add, Delete and Move to onto the active case outside the cases root
+    "Add File": lambda A, O: (body(f"*** Add File: {A}/host-observations.jsonl\n+{{}}\n"),
+                              f"{A}/host-observations.jsonl"),
+    "Delete File": lambda A, O: (body(f"*** Delete File: {A}/timeline.json\n"), f"{A}/timeline.json"),
+    "Move to": lambda A, O: (body(update(f"{O}/x") + f"*** Move to: {A}/findings.json\n"),
+                             f"{A}/findings.json"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("kind", sorted(OUTSIDE))
+def test_every_header_onto_the_active_case_outside_the_cases_root_is_refused(  # noqa: F811
+    active, kind
+):
+    box, alt = active
+    root, cases, case, out = box
+    _point(active, "pointer")
+    cmd, path = OUTSIDE[kind](alt / "case-example", out)
+    before = _logs(root)
+    r = patch(box, out, cmd)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "BLOCKED: apply_patch" in r.stderr
+    new = _refusals(root, before)  # one line, in VHIR_CASE_DIR's audit only
+    log = case / "audit" / "claude-code.jsonl"
+    assert list(new) == [log] and len(new[log]) == 1, new
+    assert new[log][0]["reason"] == f"apply_patch {kind} {path}"
 
 
 # --- every header form Codex applies is checked -------------------------------
@@ -292,28 +340,34 @@ def test_codex_splits_a_patch_at_lf_only(tmp_path):
 
 # --- apply_patch through the shell --------------------------------------------
 # Codex intercepts `apply_patch` (or `applypatch`) run in the shell and applies
-# the patch natively; its hook sees only "Bash" with the shell text. The guard
-# refuses that command word on any path: only the apply_patch tool is checked
-# by the paths it names. Other shell text that merely names a header passes.
+# the patch natively; its hook sees only "Bash" with the shell text. The whole
+# command apply_patch <<'EOF' ... EOF (after at most one cd DIR &&) is checked
+# like the tool, by its headers' paths; Codex never sends the hook the shell's
+# workdir, so its paths must be absolute or follow a cd to an absolute folder.
+# Every other shell form is refused. Shell text that merely names a header passes.
 
 HEREDOC = "apply_patch <<'EOF'\n*** Begin Patch\n{headers}*** End Patch\nEOF\n"
 DELETE = "*** Delete File: {path}\n"
-SHELL_BLOCKED = {  # label -> (cwd, command)
-    "heredoc, relative": ("case", HEREDOC.format(headers=DELETE.format(path="findings.json"))),
-    "heredoc, absolute": ("out", HEREDOC.format(headers=DELETE.format(path="{C}/findings.json"))),
-    "cd to the case first": ("out", "cd {C} && " + HEREDOC.format(headers=DELETE.format(path="timeline.json"))),
-    "cd to the case, double-quoted": ("out", 'cd "{C}" && ' + HEREDOC.format(headers=DELETE.format(path="timeline.json"))),
-    "cd to the case, single-quoted": ("out", "cd '{C}' && " + HEREDOC.format(headers=DELETE.format(path="timeline.json"))),
-    "applypatch": ("case", HEREDOC.replace("apply_patch", "applypatch").format(headers=DELETE.format(path="findings.json"))),
-    "a Move to into audit": ("case", HEREDOC.format(headers="*** Update File: notes.txt\n*** Move to: audit/x\n@@\n-x\n+y\n")),
-    "through env": ("case", "env A=1 " + HEREDOC.format(headers=DELETE.format(path="findings.json"))),
-    "by its path": ("case", "/usr/local/bin/" + HEREDOC.format(headers=DELETE.format(path="findings.json"))),
-    "piped into": ("case", "cat p.patch | apply_patch"),
-    "from a file": ("case", "apply_patch < p.patch"),
-    "an ANSI-C quoted argument": ("case", "apply_patch $'*** Begin Patch\\n*** Delete File: findings.json\\n*** End Patch'"),
-    "a quoted argument": ("case", "apply_patch '*** Begin Patch\n*** Delete File: findings.json\n*** End Patch'"),
-    "codex's own patch runner": ("case", "codex --codex-run-as-apply-patch '*** Begin Patch\n*** Delete File: CASE.yaml\n*** End Patch\n'"),
-    "the heredoc before the command": ("case", "<<'EOF' apply_patch\n*** Begin Patch\n*** Delete File: findings.json\n*** End Patch\nEOF\n"),
+SHELL = "apply_patch run through the shell"
+ADVICE = SHELL + " names a relative path the guard can't place: use absolute paths"
+FORM = SHELL + " is checked only as the whole command apply_patch <<'EOF' ... EOF"
+NO_ENDS = "apply_patch without *** Begin Patch and *** End Patch lines can't be checked"
+SHELL_BLOCKED = {  # label -> (cwd, command, refusal)
+    "heredoc, relative": ("case", HEREDOC.format(headers=DELETE.format(path="findings.json")), ADVICE),
+    "heredoc, absolute": ("out", HEREDOC.format(headers=DELETE.format(path="{C}/findings.json")), "apply_patch Delete File {C}/findings.json"),
+    "cd to the case first": ("out", "cd {C} && " + HEREDOC.format(headers=DELETE.format(path="timeline.json")), "apply_patch Delete File timeline.json"),
+    "cd to the case, double-quoted": ("out", 'cd "{C}" && ' + HEREDOC.format(headers=DELETE.format(path="timeline.json")), "apply_patch Delete File timeline.json"),
+    "cd to the case, single-quoted": ("out", "cd '{C}' && " + HEREDOC.format(headers=DELETE.format(path="timeline.json")), "apply_patch Delete File timeline.json"),
+    "applypatch": ("case", HEREDOC.replace("apply_patch", "applypatch").format(headers=DELETE.format(path="findings.json")), ADVICE),
+    "a Move to into audit": ("case", HEREDOC.format(headers="*** Update File: notes.txt\n*** Move to: audit/x\n@@\n-x\n+y\n"), ADVICE),
+    "through env": ("case", "env A=1 " + HEREDOC.format(headers=DELETE.format(path="findings.json")), SHELL),
+    "by its path": ("case", "/usr/local/bin/" + HEREDOC.format(headers=DELETE.format(path="findings.json")), SHELL),
+    "piped into": ("case", "cat p.patch | apply_patch", SHELL),
+    "from a file": ("case", "apply_patch < p.patch", SHELL),
+    "an ANSI-C quoted argument": ("case", "apply_patch $'*** Begin Patch\\n*** Delete File: findings.json\\n*** End Patch'", SHELL),
+    "a quoted argument": ("case", "apply_patch '*** Begin Patch\n*** Delete File: findings.json\n*** End Patch'", SHELL),
+    "codex's own patch runner": ("case", "codex --codex-run-as-apply-patch '*** Begin Patch\n*** Delete File: CASE.yaml\n*** End Patch\n'", SHELL),
+    "the heredoc before the command": ("case", "<<'EOF' apply_patch\n*** Begin Patch\n*** Delete File: findings.json\n*** End Patch\nEOF\n", SHELL),
 }  # fmt: skip
 SHELL_ALLOWED = {
     "echo of a header": "echo '*** Delete File: findings.json'",
@@ -327,10 +381,10 @@ SHELL_ALLOWED = {
 @pytest.mark.parametrize("label", sorted(SHELL_BLOCKED))
 def test_apply_patch_through_the_shell_is_refused(box, label):  # noqa: F811
     root, cases, case, out = box
-    where, text = SHELL_BLOCKED[label]
+    where, text, why = SHELL_BLOCKED[label]
     r = shell(box, case if where == "case" else out, text.replace("{C}", str(case)))
     assert r.returncode == 2, (label, r.stderr)
-    assert "apply_patch run through the shell" in r.stderr, r.stderr
+    assert "BLOCKED: " + why.replace("{C}", str(case)) in r.stderr, r.stderr
 
 
 @pytest.mark.parametrize("label", sorted(SHELL_ALLOWED))
@@ -338,6 +392,137 @@ def test_shell_text_that_only_names_a_header_passes(box, label):  # noqa: F811
     root, cases, case, out = box
     r = shell(box, case, SHELL_ALLOWED[label])
     assert r.returncode == 0, (label, r.stderr)
+
+
+def test_a_cases_root_ending_in_a_quote_is_checked_as_itself(box):  # noqa: F811
+    # only the cd path's own pair of quotes is taken off, never a quote of its name
+    root, cases, case, out = box
+    qcases = root / "cases'"  # the box's own cases/ is the path a wider strip gives
+    (qcases / "INC-1").mkdir(parents=True)
+    (qcases / "INC-1" / "findings.json").write_text("x\n")
+    text = f'cd "{qcases}" && ' + hd(update("INC-1/findings.json"))
+    r = shell((root, qcases, qcases / "INC-1", out), out, text)
+    assert r.returncode == 2, r.stderr
+    assert "BLOCKED: apply_patch Update File INC-1/findings.json" in r.stderr, r.stderr
+
+
+def test_a_case_dir_ending_in_a_quote_is_checked_as_itself(box):  # noqa: F811
+    root, cases, case, out = box
+    qcase = cases / 'INC-2"'
+    (qcase / "evidence").mkdir(parents=True)
+    (qcase / "CASE.yaml").write_text("x\n")
+    (qcase / "evidence" / "disk.E01").write_text("x\n")  # an Add onto it overwrites it
+    text = f"cd '{qcase}' && " + hd("*** Add File: evidence/disk.E01\n+y\n")
+    r = shell(box, out, text)
+    assert r.returncode == 2, r.stderr
+    assert "BLOCKED: apply_patch Add File evidence/disk.E01" in r.stderr, r.stderr
+
+
+def hd(headers, q="'", pre="", post="", name="apply_patch"):
+    return f"{pre}{name} <<{q}EOF{q}{post}\n{body(headers)}EOF\n"
+
+
+def add(path):
+    return f"*** Add File: {path}\n+x\n"
+
+
+# The heredoc checked like the tool: {C} the case, {O} a folder outside the cases.
+HEREDOC_ALLOWED = {  # label -> (cwd, command)
+    "absolute Add in the case": ("case", hd(add("{C}/reports/new.md"))),
+    "absolute Add outside the cases": ("out", hd(add("{O}/notes.txt"))),
+    "relative Update after cd to the case": ("out", hd(update("reports/r.md"), pre="cd {C} && ")),
+    "applypatch": ("case", hd(add("{C}/reports/n2.md"), name="applypatch")),
+    "double-quoted delimiter": ("case", hd(add("{C}/reports/n3.md"), q='"')),
+    "two scratch files": ("case", hd(add("{C}/reports/a.md") + update("{C}/reports/b.md"))),
+    "a scratch Move to": ("case", hd(update("{C}/reports/a.md") + "*** Move to: {C}/reports/c.md\n")),
+    "relative cd, absolute header": ("case", hd(add("{C}/reports/h.md"), pre="cd reports && ")),
+    "a header in added content": ("case", hd("*** Add File: {C}/reports/a.md\n+*** Delete File: findings.json\n")),
+    "a bold marker in a context line": ("case", hd("*** Update File: {C}/reports/a.md\n@@\n **Add file** to the case\n-a\n+b\n")),
+}  # fmt: skip
+HEREDOC_REFUSED = {  # label -> (cwd, command, refusal)
+    "Add a record": ("case", hd(add("{C}/findings.json")), "apply_patch Add File {C}/findings.json"),
+    "Update a record": ("case", hd(update("{C}/findings.json")), "apply_patch Update File {C}/findings.json"),
+    "Delete a record": ("case", hd(DELETE.format(path="{C}/findings.json")), "apply_patch Delete File {C}/findings.json"),
+    "no Begin Patch": ("case", "apply_patch <<'EOF'\n" + add("{C}/reports/a.md") + "*** End Patch\nEOF\n", NO_ENDS),
+    "no End Patch": ("case", "apply_patch <<'EOF'\n*** Begin Patch\n" + add("{C}/reports/a.md") + "EOF\n", NO_ENDS),
+    "unterminated heredoc": ("case", "apply_patch <<'EOF'\n" + body(add("{C}/reports/a.md")), FORM),
+    "a lower-case header": ("case", hd("*** add file: {C}/findings.json\n+x\n"), "apply_patch line '*** add file: "),
+    "two spaces after the stars": ("case", hd("***  Add File: {C}/findings.json\n+x\n"), "apply_patch line '***  Add File: "),
+    "scratch, then a record": ("case", hd(add("{C}/reports/a.md") + update("{C}/findings.json")), "apply_patch Update File {C}/findings.json"),
+    "scratch, then an audit log": ("case", hd(add("{C}/reports/a.md") + add("{C}/audit/x.jsonl")), "apply_patch Add File {C}/audit/x.jsonl"),
+    "Move to a record": ("case", hd(update("{C}/reports/a.md") + "*** Move to: {C}/findings.json\n"), "apply_patch Move to {C}/findings.json"),
+    "Move to an audit log": ("case", hd(update("{C}/reports/a.md") + "*** Move to: {C}/audit/claude-code.jsonl\n"), "apply_patch Move to {C}/audit/claude-code.jsonl"),
+    "cd to reports, then ..": ("out", hd(update("../findings.json"), pre="cd {C}/reports && "), "apply_patch Update File ../findings.json"),
+    "absolute Delete from outside": ("out", hd(DELETE.format(path="{C}/findings.json")), "apply_patch Delete File {C}/findings.json"),
+    "a symlink onto a record": ("out", hd(update("{O}/link-to-findings")), "apply_patch Update File {O}/link-to-findings"),
+    "cd to the case, relative record": ("out", hd(update("findings.json"), pre="cd {C} && "), "apply_patch Update File findings.json"),
+    "a forged delimiter": ("case", "apply_patch <<'EOF'\n" + body(add("{C}/reports/a.md")) + "EOF\nrm findings.json\nEOF\n", FORM),
+    "a forged delimiter, End Patch after": ("case", "apply_patch <<'EOF'\n*** Begin Patch\n" + add("{C}/reports/a.md") + "EOF\nrm findings.json\ncat <<'EOF'\n*** End Patch\nEOF\n", FORM),
+    "&& rm on the opener": ("case", hd(add("{C}/reports/a.md"), post=" && rm findings.json"), FORM),
+    "> a record on the opener": ("case", hd(add("{C}/reports/a.md"), post=" > findings.json"), "redirection onto findings.json"),
+    "cp after the heredoc": ("case", hd(add("{C}/reports/a.md")) + "cp /dev/null findings.json\n", FORM),
+    "space and CR after the path": ("case", hd("*** Update File: {C}/findings.json \r\n@@\n-a\n+b\n"), "apply_patch Update File {C}/findings.json"),
+    "an indented header": ("case", hd("   *** Delete File: {C}/findings.json\n"), "apply_patch Delete File {C}/findings.json"),
+    "argument form, a record": ("case", "apply_patch '" + body(DELETE.format(path="findings.json")) + "'", FORM),
+    "argument form, scratch": ("case", "apply_patch '" + body(add("reports/a.md")) + "'", FORM),
+    "unquoted delimiter, $( in the body": ("case", hd("*** Add File: {C}/reports/a.md\n+$(rm findings.json)\n", q=""), FORM),
+    "piped into": ("case", "cat p.txt | apply_patch", FORM),
+    "<<- with a tab before EOF": ("case", "apply_patch <<-'EOF'\n" + body(add("reports/a.md")) + "\tEOF\n", FORM),
+    "a NUL in the body": ("case", hd("*** Add File: {C}/reports/a.md\n+x\0\n"), FORM),
+    "cd to the case, relative Add, delimiter D": ("out", "cd {C} && apply_patch <<'D'\n" + body(add("findings.json")) + "D\n", "apply_patch Add File findings.json"),
+    "cd to the case, relative Update, delimiter D": ("out", "cd {C} && apply_patch <<'D'\n" + body("*** Update File: findings.json\n@@\n-[]\n+[1]\n") + "D\n", "apply_patch Update File findings.json"),
+    "a failing cd ;": ("case", hd(DELETE.format(path="findings.json"), pre="cd {O}/nope ; "), FORM),
+    "a failing cd ||": ("case", hd(DELETE.format(path="findings.json"), pre="cd {O}/nope || "), FORM),
+    "rm before apply_patch": ("case", hd(add("reports/a.md"), pre="rm findings.json && "), "rm on findings.json"),
+    "cd, rm, then apply_patch": ("out", hd(add("reports/a.md"), pre="cd {C} && rm findings.json && "), "rm on findings.json"),
+    "CRLF throughout": ("case", hd(DELETE.format(path="findings.json")).replace("\n", "\r\n"), FORM),
+    "relative Delete from outside": ("out", hd(DELETE.format(path="findings.json")), ADVICE),
+    "an empty body": ("case", "apply_patch <<'EOF'\nEOF\n", NO_ENDS),
+    "relative scratch Add in the case": ("case", hd(add("reports/new.md")), ADVICE),
+    "relative cd, relative Add": ("case", hd(add("a.md"), pre="cd reports && "), ADVICE),
+}  # fmt: skip
+
+
+def _fill(case, out, text):
+    if not (out / "link-to-findings").is_symlink():
+        (out / "link-to-findings").symlink_to(case / "findings.json")
+    return text.replace("{C}", str(case)).replace("{O}", str(out))
+
+
+@pytest.mark.parametrize("label", sorted(HEREDOC_ALLOWED))
+def test_a_shell_heredoc_patch_off_case_data_passes(box, label):  # noqa: F811
+    root, cases, case, out = box
+    where, text = HEREDOC_ALLOWED[label]
+    r = shell(box, case if where == "case" else out, _fill(case, out, text))
+    assert r.returncode == 0, (label, r.stderr)
+
+
+@pytest.mark.parametrize("label", sorted(HEREDOC_REFUSED))
+def test_a_shell_heredoc_patch_is_refused_by_its_paths_or_its_form(box, label):  # noqa: F811
+    root, cases, case, out = box
+    where, text, why = HEREDOC_REFUSED[label]
+    r = shell(box, case if where == "case" else out, _fill(case, out, text))
+    assert r.returncode == 2, (label, r.stderr)
+    assert "BLOCKED: " + _fill(case, out, why) in r.stderr, r.stderr
+
+
+TOOL_FORM = {  # label -> (patch, refusal or None)
+    "a scratch Add": (body(add("reports/new.md")), None),
+    "an Add onto a record": (body(add("findings.json")), "apply_patch Add File findings.json"),
+    "no Begin Patch": (add("reports/a.md") + "*** End Patch\n", NO_ENDS),
+    "a lower-case header": (body("*** add file: findings.json\n+x\n"), "apply_patch line '*** add file: findings.json' can't be read as a header"),
+    "a scratch Update": (body("*** Update File: reports/a.md\n@@\n-a\n+b\n"), None),
+    "another scratch Add": (body("*** Add File: reports/c.md\n+x\n"), None),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("label", sorted(TOOL_FORM))
+def test_the_tool_form_reads_the_patch_as_codex_does(box, label):  # noqa: F811
+    root, cases, case, out = box
+    text, why = TOOL_FORM[label]
+    r = patch(box, case, text)
+    assert r.returncode == (0 if why is None else 2), (label, r.stderr)
+    assert why is None or "BLOCKED: " + why in r.stderr, r.stderr
 
 
 # --- the guard answers well inside its hook timeout ---------------------------

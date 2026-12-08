@@ -4,8 +4,7 @@ Configure LibreChat as a Valhuntir forensic investigation client. LibreChat
 connects to the Valhuntir gateway via MCP (streamable-http) and gets per-backend
 forensic discipline instructions automatically.
 
-**Minimum version:** v0.8.3+ recommended (streamable-http reconnection fix,
-deferred tool loading). Currently v0.8.3-rc1 — use v0.8.3+ when available.
+**Minimum version:** v0.8.6+ (mcpSettings.allowedAddresses; see below).
 
 ## Two-Mode Architecture
 
@@ -34,23 +33,104 @@ Use Agents mode for investigations. Standard mode works as a quick fallback.
 
 1. Valhuntir gateway running (`vhir service status` shows backends healthy)
 2. Bearer token from `~/.vhir/gateway.yaml`
-3. LibreChat v0.8.3+ with MCP support enabled
+3. LibreChat v0.8.6+ with MCP support enabled
+4. For LibreChat in Docker: Docker with the compose plugin, and your user in
+   the `docker` group (`sudo usermod -aG docker $USER`, then log out and back in)
+5. A `librechat.yaml`. A fresh LibreChat has none: copy
+   `librechat.example.yaml` to `librechat.yaml` and keep its `version:` line
 
 ## Quick Start
 
-Generate a starting config:
+Generate a starting config on the SIFT workstation. The address depends on
+where LibreChat runs.
+
+**LibreChat in Docker (the usual install).** Inside the container,
+`localhost` is the container itself, so LibreChat reaches the gateway at the
+SIFT workstation's LAN address. That needs a gateway the container can reach:
+one installed with `--remote` from the start (see the README's Remote Access
+section). Running the installer again with `--remote` on an existing local
+install doesn't switch it: the existing `gateway.yaml` keeps its host and TLS,
+and the installer's summary says `--remote not applied`. For an existing local
+install, see [An existing local install](#an-existing-local-install) below.
+
+With a gateway installed with `--remote`, LibreChat connects over TLS with the
+bearer token:
+
+1. Run, with an address from the gateway's certificate (the installer's join
+   text shows it):
+   ```
+   vhir setup client --client=librechat --sift=https://<SIFT LAN IP>:4508
+   ```
+2. Copy `~/.vhir/tls/ca-cert.pem` into the LibreChat folder as `vhir-ca.pem`,
+   so the container trusts the gateway's certificate.
+3. In the LibreChat folder, create `docker-compose.override.yml` (or add these
+   lines to the `api` service of the one you have):
+   ```
+   services:
+     api:
+       environment:
+         - NODE_EXTRA_CA_CERTS=/app/vhir-ca.pem
+       volumes:
+         - ./librechat.yaml:/app/librechat.yaml
+         - ./vhir-ca.pem:/app/vhir-ca.pem:ro
+   ```
+4. Merge `librechat_mcp.yaml` into `librechat.yaml` (below), then run
+   `docker compose up -d`.
+
+**LibreChat run natively (npm) on the SIFT workstation**, with a gateway
+installed without `--remote`:
 
 ```
 vhir setup client --client=librechat --sift=http://localhost:4508
 ```
 
-This creates `librechat_mcp.yaml` with per-backend MCP entries, timeouts,
+Either way, this creates `librechat_mcp.yaml` with per-backend MCP entries, timeouts,
 initTimeout, allowedAddresses, the user MCP-server lock, and model settings. Merge it into your
-`librechat.yaml`.
+`librechat.yaml`: where a key it writes already exists there (`interface`,
+`endpoints`), put the generated lines under that key instead of adding a
+second copy.
+
+On a LibreChat install that has already started once, turn off user-added
+MCP servers in the Admin Panel (see
+[Users can't add MCP servers](#users-cant-add-mcp-servers)).
 
 After merging, create a Valhuntir Investigation agent (see "Creating a Valhuntir
 Agent" below). The generated config handles standard mode. Agents mode
 requires manual setup in the UI.
+
+### An existing local install
+
+A gateway installed without `--remote` listens on `127.0.0.1` only, so
+LibreChat in Docker can't reach it. There are two ways on:
+
+- **A fresh install with `--remote`**, then the Docker steps above. The
+  installer keeps an existing `gateway.yaml`, so first run
+  `setup-sift.sh --uninstall` and answer yes only to "[6] Remove gateway config
+  and credentials?". That removes the files it lists (`gateway.yaml`,
+  `manifest.json`, `config.yaml`, `opensearch.yaml` and `~/.vhir/tls/`), and
+  with `gateway.yaml` the bearer token: the new install makes a new one, so set
+  up each LLM client again. If OpenSearch is installed, first copy
+  `~/.vhir/opensearch.yaml` aside and put it back before running
+  `setup-sift.sh --remote`: OpenSearch's kept data needs the password in it, and
+  without it setup stops rather than write a new one. On a box without systemd
+  (WSL, a container), the earlier install started the gateway directly and
+  uninstall doesn't stop it: log out, or stop the process that holds the port
+  (`ss -ltnp 'sport = :4508'` shows its PID), before the reinstall. Then run
+  `setup-sift.sh --remote`.
+- **Open the local gateway to the network, without TLS.** Run
+  `vhir setup join-code` and answer yes when it offers to rebind the gateway
+  to `0.0.0.0` and restart it. It offers this only to a gateway on
+  `127.0.0.1` with no TLS, and it doesn't add TLS. The join code it prints
+  isn't needed for LibreChat. Then use the `http://` form:
+  ```
+  vhir setup client --client=librechat --sift=http://<SIFT LAN IP>:4508
+  ```
+  Then do Docker steps 3 and 4 above without the CA: skip step 2, and leave
+  out the `NODE_EXTRA_CA_CERTS` line and the `vhir-ca.pem` volume.
+
+  **Warning:** without TLS, the bearer token and every MCP request and reply
+  cross the network unencrypted. Use this only on a trusted machine or a
+  virtual machine's private network.
 
 ## mcpServers Configuration
 
@@ -126,6 +206,9 @@ mcpServers:
 Set `serverInstructions: true` on all backends. Each backend delivers its own
 forensic discipline instructions during the MCP handshake.
 
+`http://<gateway>:4508` is the native, non-`--remote` form. LibreChat in Docker
+uses `https://<SIFT LAN IP>:4508` (see Quick Start); the generated file has it.
+
 ### Timeout and initTimeout
 
 | Backend | timeout | initTimeout | Reason |
@@ -142,9 +225,10 @@ the 10s default.
 
 ## allowedAddresses
 
-LibreChat's SSRF protection blocks private IPs by default. If the gateway
-runs on localhost or a LAN IP (which it always does), MCP connections will
-silently fail without this setting.
+LibreChat's SSRF protection blocks private IPs by default. The gateway's
+address is always private (the LAN IP for LibreChat in Docker, `localhost`
+for a native LibreChat), so MCP connections will silently fail without this
+setting, which needs LibreChat v0.8.6+.
 
 ```
 mcpSettings:
@@ -175,6 +259,7 @@ modelSpecs:
   list:
     - spec: vhir-investigation
       name: "Valhuntir Investigation"
+      label: "Valhuntir Investigation"
       preset:
         endpoint: "anthropic"  # change if using azureOpenAI, bedrock, etc.
         maxContextTokens: 200000   # full Claude context window
@@ -238,6 +323,7 @@ separate modelSpec preset:
 ```
     - spec: vhir-investigation-thinking
       name: "Valhuntir Investigation (Thinking)"
+      label: "Valhuntir Investigation (Thinking)"
       preset:
         endpoint: "anthropic"
         thinking: true
@@ -354,7 +440,7 @@ Surface findings as you discover them — do not batch at the end.
 - case_status: check investigation progress before and during work
 
 CONTEXT MANAGEMENT
-For investigations longer than 25-30 turns, start a new conversation for the next phase (e.g., Triage → Deep Analysis → Reporting). At the start of each phase, call get_findings and get_timeline to reload investigation state. Use Memory to persist key facts (hostname, OS version, initial IOCs, attacker TTPs) across conversations.
+For investigations longer than 25-30 turns, start a new conversation for the next phase (e.g., Triage → Deep Analysis → Reporting). At the start of each phase, call get_findings and get_timeline to reload investigation state. get_findings lists finding summaries; call it with finding_id to read one finding whole. Use Memory to persist key facts (hostname, OS version, initial IOCs, attacker TTPs) across conversations.
 ```
 
 **Why not paste the full promptPrefix?** In Agents mode, tier 3 MCP
@@ -407,6 +493,8 @@ Deep Analysis, Reporting). Start a new conversation for each phase.
 
 **Context reload:** At the start of each phase, call `get_findings` and
 `get_timeline` to reload investigation state from the case database.
+`get_findings` lists finding summaries; call it with `finding_id` to read one
+finding whole.
 
 **Conversation length:** Recommend 25-30 turns per conversation for complex
 investigations before starting a new phase.
@@ -498,11 +586,8 @@ MCP resources which LibreChat cannot see.
 
 ## Auto-Generation
 
-```
-vhir setup client --client=librechat --sift=http://localhost:4508
-```
-
-Generates `librechat_mcp.yaml` with:
+`vhir setup client --client=librechat`, with the `--sift` address from Quick
+Start, generates `librechat_mcp.yaml` with:
 - Per-backend MCP server entries with per-backend timeouts and initTimeout
 - `allowedAddresses` for the gateway (`host:port`), and `interface.mcpServers.create: false`
 - `modelSpecs` with the investigation promptPrefix, greeting, and model settings

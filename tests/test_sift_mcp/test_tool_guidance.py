@@ -25,8 +25,10 @@ behaviour; the server runs in-process on a scratch case under a scratch HOME.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -312,15 +314,77 @@ def test_a_non_zero_exit_is_a_completed_run_with_no_meaning(case, tools, monkeyp
     assert "stopped" not in r
 
 
-def test_the_output_limit_stop_is_named(case, tools, monkeypatch):
+@pytest.fixture
+def no_case(tmp_path, monkeypatch):
+    """No active case; the audit goes to VHIR_AUDIT_DIR under the returned
+    folder, so _entries reads it as a case's."""
+    home = tmp_path / "home"
+    (home / ".vhir").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("VHIR_EXAMINER", "examiner1")
+    for var in ("VHIR_CASE_DIR", "VHIR_ACTIVE_CASE"):
+        monkeypatch.delenv(var, raising=False)
+    d = tmp_path / "nocase"
+    monkeypatch.setenv("VHIR_AUDIT_DIR", str(d / "audit"))
+    return d
+
+
+def test_the_output_limit_stop_is_named(no_case, tools, monkeypatch):
     monkeypatch.setenv("SIFT_MAX_OUTPUT", "200000")
     _tool(tools["bin"], "yes_forever", "while :; do echo xxxxxxxxxxxxxxxx; done")
     r = _call("run_command", command=["yes_forever"], purpose="t")
     assert r["success"] is False
     assert r["stopped"] == "output limit"
     assert "stopped by sift-mcp at its output limit (200000 bytes)" in r["error"]
-    (e,) = _entries(case, "run_command")
+    (e,) = _entries(no_case, "run_command")
     assert e["result_summary"]["stopped"] == "output limit"
+
+
+def test_the_saved_output_cap_stop_is_named_and_keeps_what_was_saved(
+    case, tools, monkeypatch
+):
+    # in a case the output is kept whole up to SIFT_MAX_SAVED, then the run
+    # stops; the file holds exactly the cap's bytes, hashed. The tool writes
+    # 1 MB, not forever, so no build without the cap writes more.
+    monkeypatch.setenv("SIFT_MAX_OUTPUT", "100000")
+    monkeypatch.setenv("SIFT_MAX_SAVED", "300000")
+    _tool(tools["bin"], "megabyte", "head -c 1000000 /dev/zero")
+    r = _call("run_command", command=["megabyte"], purpose="t")
+    assert r["success"] is False and r["stopped"] == "saved limit"
+    assert (
+        "megabyte was stopped by sift-mcp at its saved-output cap: 300000 bytes "
+        "were kept, the cap is 300000 bytes (raise it with SIFT_MAX_SAVED)"
+    ) in r["error"]
+    kept = Path(r["full_output_path"]).read_bytes()
+    assert len(kept) == 300000 == r["full_output_bytes"]
+    assert r["full_output_sha256"] == hashlib.sha256(kept).hexdigest()
+    assert r["output_sha256_scope"] == "prefix"
+    (e,) = _entries(case, "run_command")
+    assert e["result_summary"]["stopped"] == "saved limit"
+    assert e["result_summary"]["output_sha256"] == hashlib.sha256(kept).hexdigest()
+
+
+def test_an_output_of_exactly_the_saved_cap_is_not_stopped(case, tools, monkeypatch):
+    monkeypatch.setenv("SIFT_MAX_SAVED", "300000")
+    _tool(tools["bin"], "burst", "head -c 300000 /dev/zero")
+    r = _call("run_command", command=["burst"], purpose="t")
+    assert r["success"] is True and "stopped" not in r
+    assert r["full_output_bytes"] == 300000 and r["output_sha256_scope"] == "full"
+
+
+def test_the_disk_floor_stop_is_named_and_keeps_what_was_saved(
+    case, tools, monkeypatch
+):
+    # a floor above the filesystem's free space: the kept output stops at once
+    free = shutil.disk_usage(case).free
+    monkeypatch.setenv("SIFT_DISK_FLOOR", str(free + (1 << 40)))
+    _tool(tools["bin"], "megabyte", "head -c 1000000 /dev/zero")
+    r = _call("run_command", command=["megabyte"], purpose="t")
+    assert r["success"] is False and r["stopped"] == "disk floor"
+    assert "fell below the floor" in r["error"]
+    (e,) = _entries(case, "run_command")
+    assert e["result_summary"]["stopped"] == "disk floor"
+    assert e["result_summary"]["stdout_bytes"] == 0
 
 
 def test_a_run_that_ended_on_its_own_with_its_output_cut_completed(

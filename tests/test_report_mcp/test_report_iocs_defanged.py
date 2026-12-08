@@ -9,6 +9,7 @@ touched, and a defanged one isn't twice."""
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 import yaml
@@ -32,9 +33,16 @@ def _f(fid, status="APPROVED", **extra):
             "confidence": "HIGH", "status": status, **extra}  # fmt: skip
 
 
-def _saved(case, findings, content, iocs=(), filename="r.md", profile="full"):
+def _saved(case, findings, content, iocs=(), filename="r.md", profile="full", *,
+           grounds=False):  # fmt: skip
+    """`grounds`: the case also holds an approved event whose description is
+    the content. A full report is saved only when an approved record holds
+    each value it names; a row whose content names others opts in. The event
+    isn't typed: the IOCs defanged are still the findings' and records'."""
     (case / "findings.json").write_text(json.dumps(findings))
-    (case / "timeline.json").write_text("[]")
+    event = {"id": "T-tester-900", "status": "APPROVED", "description": content,
+             "timestamp": "2026-10-08T09:00:00+00:00"}  # fmt: skip
+    (case / "timeline.json").write_text(json.dumps([event] if grounds else []))
     (case / "iocs.json").write_text(json.dumps(list(iocs)))
     sign_approved(case)
     from report_mcp.server import create_server
@@ -76,7 +84,8 @@ def test_the_servers_block_writes_them_defanged_too(case):
 def test_a_url_or_name_that_isnt_an_ioc_stays_live(case):
     saved = _saved(case, [APPROVED], (
         "See https://learn.microsoft.com/kb and example.org; notevil.com, "
-        "sub.evil.com and evil.com.au are other names; 185.220.101.450 isn't one."))  # fmt: skip
+        "sub.evil.com and evil.com.au are other names; 185.220.101.450 isn't one."),
+        grounds=True)  # fmt: skip
     for live in ("https://learn.microsoft.com/kb", "example.org", "notevil.com",
                  "sub.evil.com", "evil.com.au", "185.220.101.450"):  # fmt: skip
         assert live in saved, live
@@ -93,7 +102,9 @@ def test_a_defanged_ioc_isnt_defanged_twice(case):
 def test_only_an_approved_findings_iocs_are_defanged(case):
     draft = _f("F-tester-002", status="DRAFT", observation="relay at relay.example.net",
                iocs=["relay.example.net"])  # fmt: skip
-    saved = _saved(case, [APPROVED, draft], "evil.com and relay.example.net")
+    saved = _saved(
+        case, [APPROVED, draft], "evil.com and relay.example.net", grounds=True
+    )
     assert "evil[.]com and relay.example.net" in saved
 
 
@@ -167,3 +178,17 @@ def test_an_ioc_with_hxxp_outside_its_scheme_is_written_defanged(case, profile):
         "stored as hxxps://safe[.]example[.]com/http/payload and http[.]example[.]com."
         in saved
     )
+
+
+@pytest.mark.parametrize("profile", ["full", "ioc"])
+def test_a_url_ioc_whose_host_cant_be_read_is_written_with_no_live_scheme(
+    case, profile
+):
+    """A recorded URL is a link even when its host can't be read: it is written
+    hxxp, every dot [.], and no live scheme is left."""
+    url = "http://:p@bank.example/"
+    f = _f("F-tester-005", title="t", observation=f"Beacon {url} then.", iocs=[url])
+    saved = _saved(case, [f], f"Beacon {url} then.", profile=profile)
+    assert "Beacon hxxp://:p@bank[.]example/ then." in saved
+    found = re.findall(r"Beacon (\S+) then\.", saved)
+    assert found and not any(re.search(r"(?i)https?://", s) for s in found), found

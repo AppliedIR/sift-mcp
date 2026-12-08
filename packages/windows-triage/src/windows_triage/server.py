@@ -46,6 +46,7 @@ import atexit
 import json
 import logging
 import re
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,7 @@ from .analysis.verdicts import _MASQUERADE_TARGETS, Verdict
 from .audit import AuditWriter, resolve_examiner
 from .config import Config, ConfigurationError, get_config
 from .db import ContextDB, KnownGoodDB, RegistryDB
+from .db.schemas import build_rows
 from .exceptions import DatabaseError, ValidationError, WindowsTriageError
 from .oplog import setup_logging
 from .tool_metadata import DEFAULT_METADATA, TOOL_METADATA
@@ -92,9 +94,9 @@ def _has_directory(path: str) -> bool:
     return any(sep in path for sep in ("\\", "/", ":"))
 
 
-def _path_matches(path: str, expected: list[str]) -> bool:
+def _path_matches(path: str, expected: list[str], sysnative: bool = False) -> bool:
     """A path is one of the expected paths; a `*` stands for one folder name (not . or ..)."""
-    normalized = normalize_path(path)
+    normalized = normalize_path(path, sysnative=sysnative)
     for p in expected:
         pattern = re.escape(normalize_path(p)).replace(r"\*", r"(?!\.\.?\\)[^\\]+")
         if re.fullmatch(pattern, normalized):
@@ -133,6 +135,24 @@ _SHORT_NAME = re.compile(
 SHORT_NAME_REASON = (
     "An 8.3 short name can stand for several long paths; pass the long path to check it"
 )
+HOST_BUILD_REASON = (
+    "In a known directory on {count}, newest first: {names}; the os_version given"
+    " names no baseline build, so the host's build isn't compared"
+)
+HOST_BUILD_NAMES, HOST_BUILD_CAP = 3, 320
+
+
+def _host_build_reason(builds: list[str]) -> str:
+    """HOST_BUILD_REASON for these builds (newest first): their count, at most
+    HOST_BUILD_NAMES names, and at most HOST_BUILD_CAP characters in all."""
+    count = f"{len(builds)} baseline build{'' if len(builds) == 1 else 's'}"
+    names = ", ".join(builds[:HOST_BUILD_NAMES])
+    if len(builds) > HOST_BUILD_NAMES:
+        names += f" and {len(builds) - HOST_BUILD_NAMES} more"
+    room = HOST_BUILD_CAP - len(HOST_BUILD_REASON.format(count=count, names=""))
+    if len(names) > room:
+        names = names[: room - 3] + "..."
+    return HOST_BUILD_REASON.format(count=count, names=names)
 
 
 # Findings about where a file is; every other finding (parent, name, account) is certain
@@ -168,10 +188,10 @@ def _short_stands_for(short: re.Match, name: str) -> bool:
     return not ext or ("." in name and name.rsplit(".", 1)[1].startswith(ext))
 
 
-def _short_could_be(path: str, expected: list[str]) -> bool:
+def _short_could_be(path: str, expected: list[str], sysnative: bool = False) -> bool:
     """A path with an 8.3 short folder could be one of these paths: each short folder read as
     a long name it can stand for, every other part as _path_matches reads it."""
-    parts = normalize_path(path).split("\\")
+    parts = normalize_path(path, sysnative=sysnative).split("\\")
     if not any(_SHORT_NAME.fullmatch(p) for p in parts[:-1]):
         return False
     for e in expected:
@@ -336,6 +356,17 @@ SUSPICIOUS_PARENT_CONTEXT = {
 }
 
 
+_NAMED_PIPE_DEVICE = "\\device\\namedpipe\\"
+
+
+def _bare_pipe_name(pipe_name: str) -> str:
+    """The pipe's name as both pipe tables store it. Sysmon logs a pipe as
+    `\\NAME`, and handle listings as `\\Device\\NamedPipe\\NAME`."""
+    if pipe_name.lower().startswith(_NAMED_PIPE_DEVICE):
+        return pipe_name[len(_NAMED_PIPE_DEVICE) :]
+    return pipe_name[1:] if pipe_name.startswith("\\") else pipe_name
+
+
 class WindowsTriageServer:
     """MCP server for forensic triage operations."""
 
@@ -470,19 +501,11 @@ class WindowsTriageServer:
         import sqlite3
 
         try:
-            # Test known_good.db connectivity
-            kg_stats = self.known_good_db.get_stats()
-            logger.info(
-                f"known_good.db: {kg_stats.get('files', 0)} files, "
-                f"{kg_stats.get('hashes', 0)} hashes"
-            )
-
-            # Test context.db connectivity
-            ctx_stats = self.context_db.get_stats()
-            logger.info(
-                f"context.db: {ctx_stats.get('lolbins', 0)} lolbins, "
-                f"{ctx_stats.get('vulnerable_drivers', 0)} drivers"
-            )
+            # One row of each table: counting the 5.9 GB known_good.db here
+            # cost a cold start of seconds; get_db_stats counts.
+            self.known_good_db.probe()
+            self.context_db.probe()
+            logger.info("known_good.db and context.db: readable")
 
         except sqlite3.OperationalError as e:
             raise DatabaseError(f"SQLite error during validation: {e}") from e
@@ -721,12 +744,12 @@ class WindowsTriageServer:
                 ),
                 Tool(
                     name="get_db_stats",
-                    description="Get statistics for all loaded baseline databases: record counts, OS versions available, last update timestamps. Use to verify which databases are loaded and their coverage before running checks.",
+                    description="Get statistics for all loaded baseline databases: record counts, OS versions available, and db_version (the installed build: each source's sync commit or time). Use to verify which databases are loaded and their coverage before running checks.",
                     inputSchema={"type": "object", "properties": {}},
                 ),
                 Tool(
                     name="get_health",
-                    description="Get server health: uptime, database connectivity, cache hit rates, and memory usage. Use to diagnose slow responses or verify the server is operational.",
+                    description="Get server health: uptime, database connectivity, db_version (the installed build), cache hit rates, and memory usage. Use to diagnose slow responses or verify the server is operational.",
                     inputSchema={"type": "object", "properties": {}},
                 ),
             ]
@@ -968,13 +991,19 @@ class WindowsTriageServer:
         _validate_input_length(path, self.config.max_path_length, "path")
         _validate_input_length(hash_value, self.config.max_hash_length, "hash")
 
-        normalized_path = normalize_path(path)
+        # A file path can come from a 32-bit view, where Sysnative names System32:
+        # check_file alone reads it so, and says so below
+        normalized_path = normalize_path(path, sysnative=True)
         filename = extract_filename(path)
-        sys_path = is_system_path(path)
+        sys_path = is_system_path(path, sysnative=True)
+
+        # An os_version that names no baseline build filters nothing: the path is
+        # read on every build, as the known directories are
+        no_build = bool(os_version) and not self.known_good_db.names_a_build(os_version)
 
         # Check baseline (returns list)
         baseline_matches = self.known_good_db.lookup_by_normalized_path(
-            normalized_path, os_version
+            normalized_path, None if no_build else os_version
         )
         path_in_baseline = len(baseline_matches) > 0
 
@@ -983,12 +1012,21 @@ class WindowsTriageServer:
         filename_in_baseline = len(filename_matches) > 0
 
         # Check if this directory is a known location for this filename
-        dir_path = extract_directory(path)
+        dir_path = extract_directory(path, sysnative=True)
         no_directory = not _has_directory(path)
         dir_known = (
-            self.known_good_db.is_directory_known_for_file(filename, dir_path)
+            self.known_good_db.is_directory_known_for_file(
+                filename, dir_path, os_version
+            )
             if filename_in_baseline and not path_in_baseline and dir_path
             else False
+        )
+        component_unverified = (
+            filename_in_baseline
+            and not path_in_baseline
+            and self.known_good_db.winsxs_component_unverified(
+                filename, dir_path, os_version
+            )
         )
 
         # Check for LOLBin
@@ -1036,12 +1074,19 @@ class WindowsTriageServer:
                     if is_protected
                     else [m["path_normalized"] for m in filename_matches]
                 ),
+                sysnative=True,
             )
         )
-        if is_protected and not no_directory:
+        # valid_paths judge a path neither in the baseline nor an own-component folder
+        if (
+            is_protected
+            and not no_directory
+            and not path_in_baseline
+            and not component_unverified
+        ):
             if proc_info and proc_info.get("valid_paths"):
                 valid_paths = proc_info["valid_paths"]
-                protected_path_valid = _path_matches(path, valid_paths)
+                protected_path_valid = _path_matches(path, valid_paths, sysnative=True)
 
                 if not protected_path_valid:
                     findings.append(
@@ -1095,6 +1140,7 @@ class WindowsTriageServer:
             directory_known_for_file=dir_known,
             dir_normalized=dir_path,
             filename=filename,
+            component_folder_unverified=bool(component_unverified),
         )
         if unmatched and str(verdict_result.verdict).startswith("EXPECTED"):
             verdict_result.verdict, verdict_result.confidence = Verdict.UNKNOWN, "low"
@@ -1113,6 +1159,22 @@ class WindowsTriageServer:
         origin = _origin_reason(path)
         if origin:
             verdict_result.reasons.append(origin)
+        if normalize_path(path) != normalized_path:
+            verdict_result.reasons.append(
+                "Sysnative is a WOW64 path alias, read as System32; a folder of that"
+                " name on a disk image isn't Windows's own"
+            )
+            # A baseline match read through the alias is at most medium confidence
+            expected = str(verdict_result.verdict).startswith("EXPECTED")
+            if expected and verdict_result.confidence == "high":
+                verdict_result.confidence = "medium"
+        # An os_version that names no baseline build filters nothing: a match is at
+        # most medium confidence, and says which baseline builds it came from
+        if no_build and str(verdict_result.verdict).startswith("EXPECTED"):
+            if verdict_result.confidence == "high":
+                verdict_result.confidence = "medium"
+            builds = self.known_good_db.builds_with_file_in(filename, dir_path)
+            verdict_result.reasons.append(_host_build_reason(builds))
         result = {
             "verdict": str(verdict_result.verdict),
             "reasons": verdict_result.reasons,
@@ -1789,6 +1851,7 @@ class WindowsTriageServer:
         """Check if a named pipe is suspicious or known Windows pipe."""
         # Defense in depth: validate inputs
         _validate_input_length(pipe_name, self.config.max_pipe_name_length, "pipe_name")
+        pipe_name = _bare_pipe_name(pipe_name)
 
         # Check for suspicious C2 pipes
         suspicious = self.context_db.check_suspicious_pipe(pipe_name)
@@ -1820,12 +1883,32 @@ class WindowsTriageServer:
             "is_windows_pipe": False,
         }
 
+    def _db_version(self) -> str:
+        """The installed DB build, from the sources rows each build writes."""
+        parts = []
+        dbs = [("known_good.db", self.known_good_db), ("context.db", self.context_db)]
+        if self.registry_db is not None and self.registry_db.is_available():
+            dbs.append(("known_good_registry.db", self.registry_db))
+        for label, db in dbs:
+            try:
+                rows = build_rows(db.connect())
+            except sqlite3.Error:
+                rows = []
+            built = [
+                f"{name} commit {commit}" if commit else f"{name} synced {synced}"
+                for name, commit, synced, _ in rows
+                if commit or synced
+            ]
+            parts.append(f"{label}: {', '.join(built) or 'no build recorded'}")
+        return "; ".join(parts)
+
     async def _get_db_stats(self) -> dict[str, Any]:
         """Get database statistics."""
         known_good_stats = self.known_good_db.get_stats()
         context_stats = self.context_db.get_stats()
 
         result = {
+            "db_version": self._db_version(),
             "known_good_db": known_good_stats,
             "context_db": context_stats,
             "note": "For threat intelligence, use lookup_ioc (threat intel) separately",
@@ -1856,14 +1939,14 @@ class WindowsTriageServer:
         # Check database connectivity
         db_status = {"known_good": "unknown", "context": "unknown"}
         try:
-            self.known_good_db.get_stats()
+            self.known_good_db.probe()
             db_status["known_good"] = "healthy"
         except Exception as e:
             logger.error(f"known_good health check failed: {e}")
             db_status["known_good"] = f"error: {type(e).__name__}"
 
         try:
-            self.context_db.get_stats()
+            self.context_db.probe()
             db_status["context"] = "healthy"
         except Exception as e:
             logger.error(f"context health check failed: {e}")
@@ -1881,6 +1964,7 @@ class WindowsTriageServer:
             else "degraded",
             "uptime_seconds": round(uptime_seconds, 2),
             "databases": db_status,
+            "db_version": self._db_version(),
             "cache": cache_stats,
             "config": {
                 "cache_size": self.config.cache_size,

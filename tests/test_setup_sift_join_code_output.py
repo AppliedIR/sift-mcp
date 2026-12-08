@@ -7,15 +7,17 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from setup_sift_script import address_helpers, fake_box, make_cert
 
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 START = "        # Generate join code for the remote LLM client machine"
 END = "    fi\n    # With no answer, LLM Client Configuration says so once"
+DETECT = "    # Detect host IP for join instructions"
 PROLOGUE = (
     "set -euo pipefail\nBOLD=; NC=\n"
     'warn() { echo "[WARN] $*"; }\n'
     'prompt_yn() { [[ "$WINDOWS" == y ]]; }\n'
-    'HOST_IP=192.0.2.5; GATEWAY_PORT=4508; VENV_DIR="$STUB"\n'
+    'HOST_IP=192.0.2.5; HOST_URL=192.0.2.5; GATEWAY_PORT=4508; VENV_DIR="$STUB"\n'
 )
 WINDOWS_LINE = (
     "  Set-ExecutionPolicy -Scope Process Bypass -Force; cd $env:TEMP; "
@@ -42,12 +44,43 @@ STOPPED = (
     " until this step works.\n"
     "Fix the cause above, then run 'vhir setup join-code' again.\n"
 )
+UNSET = object()  # static_ip: STATIC_IP never set, not even empty
 
 
-def _run(tmp_path, outputs, windows="n", auto_yes="false"):
-    """Run the block; the stub vhir's Nth call prints outputs[N] (rc 1 if no code)."""
+def _run(tmp_path, outputs, windows="n", auto_yes="false", static_ip=None):
+    """Run the block; the stub vhir's Nth call prints outputs[N] (rc 1 if no code).
+
+    With static_ip, run from the address detection to the ssh line instead: the box's
+    route out is from 198.51.100.7, hostname -I says 198.51.100.7, network.yaml's static
+    IP and STATIC_IP are static_ip (with UNSET: no network.yaml, and STATIC_IP isn't set
+    at all), and the gateway's certificate names the address the join text shows.
+    """
     stub = tmp_path / "venv"
     (stub / "bin").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    hostname = tmp_path / "bin" / "hostname"
+    hostname.parent.mkdir()
+    hostname.write_text('#!/bin/bash\necho "198.51.100.7 10.0.0.2 "\n')
+    hostname.chmod(0o755)
+    block = address_helpers() + TEXT[TEXT.index(START) : TEXT.index(END)]
+    if static_ip is not None:
+        given = "" if static_ip is UNSET else static_ip
+        if given:
+            (home / ".vhir").mkdir()
+            (home / ".vhir" / "network.yaml").write_text(f"static_ip: {given}\n")
+        make_cert(home, f"IP:{given or '198.51.100.7'}", "DNS:localhost")
+        python = fake_box(tmp_path / "box", routes={"4": "198.51.100.7"})
+        start = TEXT.index(DETECT)
+        end = TEXT.index("\nfi\n", start) + 1  # the ssh line, before its fi
+        set_ip = "" if static_ip is UNSET else f"; STATIC_IP={static_ip}"
+        # GW_TLS: gateway.yaml has TLS, as a fresh --remote install's does
+        block = (
+            f'VENV_PYTHON="{python}"; GATEWAY_CONFIG=/nonexistent/gateway.yaml\n'
+            f"GATEWAY_READY=true; GW_TLS=yes; GW_HOST=0.0.0.0{set_ip}\n"
+            + address_helpers()
+            + TEXT[start:end]
+        )
     for i, text in enumerate(outputs):
         (tmp_path / f"out{i}").write_text(text)
     vhir = stub / "bin" / "vhir"
@@ -63,12 +96,17 @@ def _run(tmp_path, outputs, windows="n", auto_yes="false"):
     script.write_text(
         f"AUTO_YES={auto_yes}\n"
         + PROLOGUE
-        + TEXT[TEXT.index(START) : TEXT.index(END)]
+        + block
         + f'echo "${{VHIR_ASSUME_DEFAULTS-unset}}" > "{tmp_path}/after"\n'
     )
     p = subprocess.run(
         ["/bin/bash", str(script)],
-        env={"PATH": "/usr/bin:/bin", "STUB": str(stub), "WINDOWS": windows},
+        env={
+            "PATH": f"{hostname.parent}:/usr/bin:/bin",
+            "HOME": str(home),
+            "STUB": str(stub),
+            "WINDOWS": windows,
+        },
         capture_output=True,
         text=True,
         timeout=30,
@@ -145,3 +183,35 @@ def test_the_first_join_code_call_is_told_whether_y_was_given(tmp_path, auto_yes
     assert (tmp_path / "assume").read_text().splitlines() == [auto_yes, "unset"]
     # for that call only: the gateway started later must not inherit it
     assert (tmp_path / "after").read_text() == "unset\n"
+
+
+@pytest.mark.parametrize(
+    ("static_ip", "shown"),
+    [("203.0.113.9", "203.0.113.9"), ("", "198.51.100.7")],
+    ids=["static", "detected"],
+)
+def test_the_join_text_shows_the_static_ip_when_one_is_set(tmp_path, static_ip, shown):
+    # the address the certificate's SAN names, not one hostname -I returns
+    rc, out = _run(tmp_path, [OK], static_ip=static_ip)
+    assert rc == 0, out
+    lines = out.splitlines()
+    url = f"https://{shown}:4508"
+    assert lines.count(f"      | bash -s -- --sift={url} --code=ABCD-EFGH") == 2, out
+    assert f"    .\\setup-client-windows.ps1 -Sift {url} -Code ABCD-EFGH" in lines
+    scp = [s for s in lines if "scp " in s]
+    assert len(scp) == 2 and all(f"@{shown}:.vhir/tls/" in s for s in scp), out
+    assert lines[-1].startswith("    ssh ") and lines[-1].endswith(f"@{shown}"), out
+    assert ("198.51.100.7" in out) == (not static_ip), out
+
+
+def test_the_join_text_runs_under_set_u_with_no_static_ip_set(tmp_path):
+    """The block runs under set -u: with STATIC_IP never set (a fresh shell
+    whose Network Configuration set none), it doesn't stop on the unset
+    variable, and shows the detected address."""
+    rc, out = _run(tmp_path, [OK], static_ip=UNSET)
+    assert rc == 0, out
+    assert "unbound variable" not in out, out
+    lines = out.splitlines()
+    url = "https://198.51.100.7:4508"
+    assert lines.count(f"      | bash -s -- --sift={url} --code=ABCD-EFGH") == 2, out
+    assert lines[-1].startswith("    ssh ") and lines[-1].endswith("@198.51.100.7"), out

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from windows_triage.config import Config
+from windows_triage.db.schemas import KNOWN_GOOD_SCHEMA
 from windows_triage.exceptions import DatabaseError, ValidationError
 from windows_triage.server import (
     WindowsTriageServer,
@@ -28,81 +29,12 @@ def temp_dbs():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmpdir = Path(tmpdir)
 
-        # Create known_good.db with v2 schema
+        # Create known_good.db from the product's own schema
         kg_path = tmpdir / "known_good.db"
         conn = sqlite3.connect(kg_path)
         cursor = conn.cursor()
+        cursor.executescript(KNOWN_GOOD_SCHEMA)
         cursor.executescript("""
-            -- baseline_files (v2 schema)
-            CREATE TABLE baseline_files (
-                id INTEGER PRIMARY KEY,
-                path_normalized TEXT UNIQUE,
-                directory_normalized TEXT NOT NULL,
-                filename_lower TEXT NOT NULL,
-                os_versions TEXT NOT NULL,
-                first_seen_source TEXT,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            );
-            CREATE INDEX idx_files_path ON baseline_files(path_normalized);
-            CREATE INDEX idx_files_filename ON baseline_files(filename_lower);
-
-            -- baseline_hashes (separate table for hash lookups)
-            CREATE TABLE baseline_hashes (
-                id INTEGER PRIMARY KEY,
-                hash_value TEXT NOT NULL,
-                hash_type TEXT NOT NULL,
-                file_id INTEGER NOT NULL,
-                os_id INTEGER,
-                file_size INTEGER,
-                FOREIGN KEY (file_id) REFERENCES baseline_files(id) ON DELETE CASCADE,
-                UNIQUE(hash_value, hash_type, file_id)
-            );
-            CREATE INDEX idx_hashes_value ON baseline_hashes(hash_value);
-            CREATE INDEX idx_hashes_type_value ON baseline_hashes(hash_type, hash_value);
-
-            -- baseline_services
-            CREATE TABLE baseline_services (
-                id INTEGER PRIMARY KEY,
-                service_name_lower TEXT UNIQUE NOT NULL,
-                display_name TEXT,
-                binary_path_pattern TEXT,
-                start_type INTEGER,
-                service_type INTEGER,
-                object_name TEXT,
-                description TEXT,
-                os_versions TEXT NOT NULL,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            );
-            CREATE INDEX idx_services_name ON baseline_services(service_name_lower);
-
-            -- baseline_tasks
-            CREATE TABLE baseline_tasks (
-                id INTEGER PRIMARY KEY,
-                task_path_lower TEXT UNIQUE NOT NULL,
-                task_name TEXT,
-                uri TEXT,
-                actions_summary TEXT,
-                triggers_summary TEXT,
-                author TEXT,
-                os_versions TEXT NOT NULL,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP
-            );
-            CREATE INDEX idx_tasks_path ON baseline_tasks(task_path_lower);
-
-            -- baseline_autoruns
-            CREATE TABLE baseline_autoruns (
-                id INTEGER PRIMARY KEY,
-                hive TEXT NOT NULL,
-                key_path_lower TEXT NOT NULL,
-                value_name TEXT,
-                value_data_pattern TEXT,
-                autorun_type TEXT,
-                os_versions TEXT NOT NULL,
-                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(hive, key_path_lower, value_name)
-            );
-            CREATE INDEX idx_autoruns_key ON baseline_autoruns(key_path_lower);
-
             -- Insert test data
             -- securityhealthsystray.exe is in _MASQUERADE_TARGETS — included
             -- here so the env-var-expansion regression test (Run-key value
@@ -734,13 +666,15 @@ ROWS = [
         {"verdict": "EXPECTED"},
         [MATCHED],
     ),
+    # a protected name at a baseline path is in its default place:
+    # the unmatched hash then makes it UNKNOWN, as for any baseline path
     (
         "protected-process-in-winsxs",
         "C:\\Windows\\WinSxS\\amd64_audiocore_10.0_none\\audiodg.exe",
         "0" * 64,
         None,
-        {"verdict": "SUSPICIOUS"},
-        [],
+        {"verdict": "UNKNOWN", "confidence": "low"},
+        ["none of the 1 SHA256"],
     ),
     (
         "known-tool-with-hash",

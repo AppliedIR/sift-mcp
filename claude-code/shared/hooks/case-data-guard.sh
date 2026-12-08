@@ -4,49 +4,52 @@
 # delete or overwrite case records. A best-effort check of the commands listed
 # below, not a security boundary. An apply_patch is checked by the paths its
 # headers name (*** Add File, Update File, Delete File, Move to), never read
-# as shell: a patch's lines are text, not commands.
+# as shell: a patch's lines are text, not commands. A shell heredoc
+# apply_patch is checked the same way, with absolute header paths or after a
+# cd to an absolute directory.
 #
-# Protected, under ${VHIR_CASES_DIR:-~/cases}: the case records at a case root
+# Protected, under ${VHIR_CASES_DIR:-~/cases} and in the active case
+# (VHIR_CASE_DIR and the folder ~/.vhir/active_case names, when absolute;
+# it may sit outside the cases root): the case records at a case root
 # (findings.json, timeline.json, approvals.jsonl, iocs.json, evidence.json,
-# evidence-verified.json, todos.json, CASE.yaml, actions.jsonl,
-# pending-reviews.json, host-observations.jsonl, host-decisions.jsonl,
-# host-ops.json, host-dictionary.yaml), everything in
+# evidence-verified.json, evidence.json.lock, todos.json, CASE.yaml,
+# actions.jsonl, pending-reviews.json, host-observations.jsonl,
+# host-decisions.jsonl, host-ops.json, host-dictionary.yaml), everything in
 # audit/, every existing file in evidence/ (and evidence/ while non-empty),
 # each non-empty case root and the cases root. Everything else is allowed:
 # other files, reports/, work/, .outputs/, extractions/, filing new files into
 # evidence/, and moving unprotected files into DELETE/. / and every directory
-# above the cases root (such as ~) are protected as wholes: find with -exec or
-# -delete rooted at one is blocked whatever its predicates.
+# above the cases root or the active case (such as ~) are protected as
+# wholes: find with -exec or -delete rooted at one is blocked whatever its
+# predicates.
 #
 # Blocked on a protected path: rm, rmdir, shred, unlink, truncate; mv from or
-# onto it; cp, install or ln onto it; > >> >| &> onto it; find rooted at it (or
-# at a case or the cases root) with -delete or -exec. Seen through: sudo, env,
-# VAR=val, nice, nohup, time, timeout, stdbuf, exec, command, if/then/do/{/!,
-# ; && || | & and newlines, $(...), cd, quoting, .., absolute command paths,
-# mv -t, find -H/-L/-P/-O/-D. apply_patch, applypatch or codex
-# --codex-run-as-apply-patch run through the shell is blocked on any path: Codex applies it natively, and only its apply_patch
-# tool is checked by the paths it names.
-# Not seen: bash -c/sh -c, xargs, scripts, tee, in-place editors (sed -i,
-# perl -i), git clean, rsync --delete,
-# tar --remove-files, dd of=, >& redirections, brace expansion, variables,
-# backquotes and a "$(...)" in double quotes; an operand after a $(...) inside
-# an argument (rm x$(true) findings.json); options of timeout -s and env -u;
-# an option value placed after the operands of cp, install or ln
-# (--suffix .bak, -m 0644); a single-operand ln (the link is created in the
-# current folder); a cd inside a subshell or one that fails (it's
-# applied to later commands);
-# anything after a # comment, on later lines too. A quoted '>' is read as a
-# redirection (a false block), and a quoted 'x$' before \( can be misread as
-# a $(.
-# A heredoc's body is read as commands (a protected path or a '>' in it can
-# false-block; decision 8), except when the whole command is the line
-# "cat <<'D' > T" or "cat > T <<'D'" (D in ' or ", of letters, digits and _;
-# T a plain path; single spaces), the body, and a last line equal to D: that
-# body is data. Every other heredoc is read as commands: wrapped, chained,
-# piped, tee, a second heredoc, <<-, an unquoted delimiter, no terminator,
-# anything after it. A script the guard sees run is never read, whatever
-# wrote it (a heredoc in an earlier command too). Not seen: a cat that is
-# another program (an alias, a function, a PATH or hash entry).
+# onto it; cp, install or ln onto it; > >> >| &> &>> onto it; find rooted at it
+# (or at a case or the cases root) with -delete or -exec. Blocked to be safe:
+# every command while ~/.vhir/active_case exists but can't be read (a folder,
+# no permission, not UTF-8; a FIFO, once the 5-s limit is reached), and a glob
+# past 2000 matches whose fixed part could reach the cases root or the active
+# case. Seen through: sudo, env, VAR=val, nice, nohup, time, timeout, stdbuf,
+# exec, command, if/then/do/{/!, ; && || | & and newlines (a backslash-newline
+# joins lines only after an odd run of backslashes: \\ is one backslash),
+# $(...), cd, quoting, .., ~ and ~user, absolute command paths, mv -t,
+# find -H/-L/-P/-O/-D. apply_patch or applypatch run through the shell
+# is checked by its paths only as the whole command apply_patch <<'EOF' ... EOF,
+# after at most one cd DIR &&; every other shell form of it, and codex
+# --codex-run-as-apply-patch, is refused.
+# A heredoc's body is data, never read, when plain cat writes it: its command
+# is "cat <<D", "cat <<D > T" or "cat > T <<D" (or >>, <<-; D of letters,
+# digits and _, in ' or " or bare; T a plain word), last on its line, at its
+# start or after ; && ||, ended by a line equal to D, and for a bare D a body
+# with no $ or backquote and no line ending in \. And then every line outside
+# the bodies is plain (no quote, $, backquote, \, glob, brace, parenthesis, #
+# or CR) and every other command is mkdir, ls, echo, true, cat, wc, head,
+# tail, diff, cmp or sha256sum. Otherwise, or when one heredoc is
+# code (bash, tee, a pipe after it, ...), every body is read as commands (a
+# protected path or a '>' in it can false-block; decision 8). The target is
+# always checked. A script the guard sees run is never read, whatever wrote it
+# (a heredoc in an earlier command too). Not seen: a cat that is another
+# program (an alias, a function, a PATH or hash entry).
 #
 # The command is tokenized only: it is never run, evaluated or expanded by a
 # shell. A block exits 2 with the reason on stderr (Claude Code shows it to
@@ -67,9 +70,9 @@ signal.alarm(5)  # well inside the hook's timeout: Codex runs a call whose hook 
 # this and the wrapper blocks)
 
 RECORDS = {"findings.json", "timeline.json", "approvals.jsonl", "iocs.json", "evidence.json",
-           "evidence-verified.json", "todos.json", "CASE.yaml", "actions.jsonl",
-           "pending-reviews.json", "host-observations.jsonl", "host-decisions.jsonl",
-           "host-ops.json", "host-dictionary.yaml"}
+           "evidence-verified.json", "evidence.json.lock", "todos.json", "CASE.yaml",
+           "actions.jsonl", "pending-reviews.json", "host-observations.jsonl",
+           "host-decisions.jsonl", "host-ops.json", "host-dictionary.yaml"}
 # "(" opens a subshell or a find group: stripped like a keyword, so a find
 # expression stays in one segment; ")" is dropped.
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "{", "}", "!", "fi", "done", "("}
@@ -77,11 +80,19 @@ SEPS = {";", "&&", "||", "|", "&", "|&"}
 REDIRS = {">", ">>", ">|", "&>", "&>>"}
 WRAP = {"sudo", "env", "command", "nice", "nohup", "time", "timeout", "stdbuf", "exec"}
 CAP = 2000  # glob matches checked per argument (the 5-second bound)
-T = r"[^\s'\"$`\\*?\[\]#;&|<>(){}]+"
-DATA_HEREDOC = re.compile(
-    r"cat (?:<<(['\"])([A-Za-z_]\w*)\1 > " + T + r"|> " + T + r" <<(['\"])([A-Za-z_]\w*)\3)",
-    re.ASCII,
-)
+HD_OP = re.compile(r"(?<!<)<<(-?)[ \t]*(?:'([A-Za-z_]\w*)'|\"([A-Za-z_]\w*)\"|([A-Za-z_]\w*))(?=[ \t]|$)", re.ASCII)
+PLAIN = re.compile(r"[^'\"$`\\*?\[\]{}()#\r]*")  # nothing quoted, expanded, globbed or commented: split as bash does
+DATA_SHAPES = {"<<", "<< > W", "<< >> W", "> W <<", ">> W <<"}  # after "cat"; W a word
+NONRUN = {"mkdir", "ls", "echo", "true", "cat", "wc", "head", "tail", "diff", "cmp", "sha256sum"}
+
+
+def pointer():
+    """~/.vhir/active_case's text ("" if there is none). Any other error propagates: fail closed."""
+    try:
+        with open(os.path.expanduser("~/.vhir/active_case")) as f:
+            return f.read().strip()
+    except (FileNotFoundError, NotADirectoryError):
+        return ""
 
 
 def refused(why, payload=None):
@@ -90,10 +101,9 @@ def refused(why, payload=None):
     try:
         import datetime
 
-        case = os.environ.get("VHIR_CASE_DIR", "")
-        if not (case and os.path.isdir(case)):
-            with open(os.path.expanduser("~/.vhir/active_case")) as f:
-                case = f.read().strip()
+        case = os.environ.get("VHIR_CASE_DIR", "").strip()
+        if not (case.startswith("/") and os.path.isdir(case)):  # as the block chooses
+            case = pointer()
         if not (case.startswith("/") and os.path.isdir(case)):
             return
         audit = os.environ.get("VHIR_AUDIT_DIR", "")
@@ -160,23 +170,28 @@ try:
     cmd = payload["tool_input"]["command"]  # not a string: the check below fails
     base = payload.get("cwd") or os.getcwd()
     cases = os.path.realpath(os.path.expanduser(os.environ.get("VHIR_CASES_DIR", "~/cases")))
+    active = [os.path.realpath(r) for r in (os.environ.get("VHIR_CASE_DIR", "").strip(), pointer())
+              if r.startswith("/") and os.path.isdir(r)]  # the active case, wherever it is
 except Exception:
     unreadable()
 
 
 def rel(p):
-    """Path components under the cases root (None if outside), and the real path."""
+    """p's components under each root holding it (the cases root; the active case, as
+    ["case", ...]), and the real path."""
     p = os.path.realpath(os.path.join(base, os.path.expanduser(p)))
-    if p != cases and not p.startswith(cases + "/"):
-        return None, p
-    return [x for x in p[len(cases):].split("/") if x], p
+    return [h + [x for x in p[len(r):].split("/") if x] for r, h in [(cases, [])] + [(a, ["case"]) for a in active]
+            if p == r or p.startswith(r.rstrip("/") + "/")], p
 
 
 def damage(p, new_ok=False):
-    """Whether deleting or overwriting p touches protected case data."""
-    parts, real = rel(p)
-    if parts is None:  # outside: only / and the directories above the cases root
-        return real == "/" or cases.startswith(real.rstrip("/") + "/")
+    """Whether deleting or overwriting p touches protected case data, under any root holding it."""
+    readings, real = rel(p)  # / and every directory above the cases root or the active case, always
+    return (real == "/" or any(r.startswith(real.rstrip("/") + "/") for r in [cases] + active)
+            or any(harm(parts, real, new_ok) for parts in readings))
+
+
+def harm(parts, real, new_ok):
     if not parts:  # the cases root
         return True
     if len(parts) == 1:  # a case root (a plain file beside the cases isn't one)
@@ -199,11 +214,10 @@ def could_hold_protected(pattern):
             break
         fixed.append(c)
     prefix = os.path.realpath("/".join(fixed) or "/")
-    if cases == prefix or cases.startswith(prefix.rstrip("/") + "/"):
+    if any(r == prefix or r.startswith(prefix.rstrip("/") + "/") for r in [cases] + active):
         return True
-    parts, _ = rel(prefix)
-    return parts is not None and (len(parts) <= 1 or parts[1] in ("audit", "evidence")
-                                  or (len(parts) == 2 and parts[1] in RECORDS))
+    return any(len(parts) <= 1 or parts[1] in ("audit", "evidence") or (len(parts) == 2 and parts[1] in RECORDS)
+               for parts in rel(prefix)[0])
 
 
 def expand(a):
@@ -242,7 +256,7 @@ def check(seg):
     if name in ("apply_patch", "applypatch") or (  # Codex applies it natively, past the apply_patch hook
         name == "codex" and "--codex-run-as-apply-patch" in seg
     ):
-        block("apply_patch run through the shell can't be checked; use the apply_patch tool")
+        block("apply_patch run through the shell is checked only as the whole command apply_patch <<'EOF' ... EOF, after at most one cd DIR &&")
     args, dd, tdir, it, no_t = [], False, None, iter(seg[1:]), False
     for a in it:
         if a == "--" and not dd:
@@ -281,33 +295,104 @@ def check(seg):
                 block(f"find -delete/-exec under {r}")
 
 
-if payload.get("tool_name") == "apply_patch":  # by its headers' paths, never as shell
-    try:
-        for kind, path in re.findall(
-            r"(?m)^[^\S\n]*\*\*\* (Add File|Update File|Delete File|Move to):[^\S\n]*(.+?)[^\S\n]*$",
-            cmd,  # Codex splits lines at LF only, and trims any other white space around a header and path
-        ):
-            path = path.replace("\t", "").replace("\r", "")  # and drops TAB and CR inside it
-            if damage(path, new_ok=kind in ("Add File", "Move to")):
-                block(f"apply_patch {kind} {path}")
-    except Exception:  # a block exits through SystemExit, which this doesn't catch
-        unreadable()
-    sys.exit(0)
+HEADER = r"(?m)^[^\S\n]*\*\*\* (Add File|Update File|Delete File|Move to):[^\S\n]*(.+?)[^\S\n]*$"
+EXACT = ("*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:", "*** Begin Patch",
+         "*** End Patch", "*** End of File")
+MARKER = r"(?i)\*\*\*(?!\*)\s*(add\s*file|update\s*file|delete\s*file|move\s*to|begin\s*patch|end\s*patch|end\s*of\s*file)"
 
 
-def without_data_body(cmd):
-    """cmd's first line alone when the whole command is plain cat writing one quoted heredoc: the body is data."""
-    lines = (cmd[:-1] if cmd.endswith("\n") else cmd).split("\n")
-    m = DATA_HEREDOC.fullmatch(lines[0])
-    if m and "\0" not in cmd and lines[-1] == (m.group(2) or m.group(4)) not in lines[1:-1]:
-        return lines[0]
-    return cmd
+def check_patch(text, at):
+    """Block a patch naming protected data in a header, or one Codex's grammar can't be read from."""
+    global base
+    base = at  # the headers' paths are relative to where the patch is applied
+    lines = [x.rstrip("\r") for x in text.strip().split("\n")]  # Codex: trim, then lines
+    if len(lines) >= 4 and lines[0] in ("<<EOF", "<<'EOF'", '<<"EOF"') and lines[-1].endswith("EOF"):
+        lines = lines[1:-1]  # Codex's lenient heredoc wrapper
+    if not lines or lines[0].strip() != "*** Begin Patch" or lines[-1].strip() != "*** End Patch":
+        block("apply_patch without *** Begin Patch and *** End Patch lines can't be checked")
+    for x in lines:  # a near-miss marker: Codex refuses it, a looser parser might not
+        s = x.strip()
+        if re.match(MARKER, s) and not s.startswith(EXACT):  # an empty header is a context line to Codex
+            block(f"apply_patch line {s[:40]!r} can't be read as a header")
+    for kind, path in re.findall(HEADER, text):  # Codex splits lines at LF only, and trims
+        path = path.replace("\t", "").replace("\r", "")  # any other white space; drops TAB and CR inside
+        if damage(path, new_ok=kind in ("Add File", "Move to")):
+            block(f"apply_patch {kind} {path}")
 
 
-# A backslash-newline joins lines; any other newline separates commands (in
-# quotes it stays part of the word). Spaced, so "&&;" or ";;" can't form.
+OPEN = re.compile(r"[ \t]*(?:cd[ \t]+(?P<cd>(?!-)[\w@%+=:,./-]+|'[^'\n]*'|\"[^\"$`\\\n]*\")[ \t]*&&[ \t]*)?"
+                  r"(?:apply_patch|applypatch)[ \t]*<<(?P<q>['\"]?)(?P<d>[A-Za-z_][A-Za-z0-9_]*)(?P=q)[ \t]*", re.ASCII)
+
 try:  # a block exits through SystemExit, which this doesn't catch
-    text = without_data_body(cmd).replace("\\\n", "").replace("\n", " ; ")
+    if payload.get("tool_name") == "apply_patch":  # by its headers' paths, never as shell
+        check_patch(cmd, base)
+        sys.exit(0)
+    first, _, rest = cmd.partition("\n")
+    m = OPEN.fullmatch(first)  # the two forms Codex itself applies: the whole command, nothing else
+    if m and "\0" not in cmd:  # a NUL: bash and Codex may not agree where the text ends
+        body = rest.split("\n")
+        end = next((i for i, x in enumerate(body) if x == m["d"]), None)  # the FIRST delimiter line
+        if end is not None and not any(x.strip() for x in body[end + 1:]) and (
+            m["q"] or not re.search(r"[$`\\]", "\n".join(body[:end]))  # unquoted: the shell might expand it
+        ):
+            text, cdp = "\n".join(body[:end]), m["cd"] or ""
+            if len(cdp) > 1 and cdp[0] == cdp[-1] and cdp[0] in "'\"":  # its own pair only: OPEN
+                cdp = cdp[1:-1]  # admits no quote in a bare word, so a quote inside is the path's
+            if not cdp.startswith("/") and any(  # Codex reads a relative path against exec_command's workdir,
+                not p.replace("\t", "").replace("\r", "").startswith("/")  # which the hook is never sent
+                for _, p in re.findall(HEADER, text)
+            ):
+                block("apply_patch run through the shell names a relative path the guard can't place: use absolute"
+                      " paths in the *** headers, or cd to an absolute directory first")
+            check_patch(text, os.path.join(base, cdp or "."))
+            sys.exit(0)
+except Exception:
+    unreadable()
+
+
+def data_bodies(cmd):
+    """cmd without the body and delimiter lines of its data heredocs (the header's rule); cmd unchanged, so
+    every body is read as commands, when a heredoc is code or anything is unsure."""
+    if "\0" in cmd or "<<" not in cmd:
+        return cmd
+    lines, kept, i, data = cmd.split("\n"), [], 0, False
+    while i < len(lines):
+        line, ops, nxt = lines[i], list(HD_OP.finditer(lines[i])), i + 1
+        flat = HD_OP.sub(" << ", line)
+        if line.count("<<") != len(ops) or len(ops) > 1 or not PLAIN.fullmatch(flat):
+            return cmd  # <<<, E"O"F, two heredocs on a line, or a line bash may split differently
+        segs, cur, sep = [], [], ";"
+        for t in re.findall(r"<<|>>|&&|\|\||[;&|<>]|[^\s;&|<>]+", flat) + [None]:
+            if t is None or t in SEPS:
+                segs.append((sep, cur, t))
+                sep, cur = t, []
+            else:
+                cur.append(t)
+        for before, seg, after in segs:
+            if "<<" not in seg:
+                if seg and seg[0] not in NONRUN:
+                    return cmd  # a command that could run what a heredoc wrote
+                continue
+            dash, *names = ops[0].groups()
+            delim = next(n for n in names if n)
+            end = next((k for k in range(i + 1, len(lines)) if (lines[k].lstrip("\t") if dash else lines[k]) == delim),
+                       None)
+            shape = " ".join(t if t in ("<<", ">>", "<", ">") else "W" for t in seg[1:])
+            if end is None or seg[0] != "cat" or shape not in DATA_SHAPES or after or before not in (";", "&&", "||"):
+                return cmd  # code: no delimiter, or not plain cat writing a file at the end of its line
+            if names[2] and any("$" in b or "`" in b or b.endswith("\\") for b in lines[i + 1 : end]):
+                return cmd  # bare delimiter: bash expands $( ) and backquotes, and joins a \-ended line
+            nxt, data = end + 1, True
+        kept.append(line)
+        i = nxt
+    return "\n".join(kept) if data else cmd
+
+
+# A backslash-newline joins lines (after an odd run of backslashes: \\ is one
+# literal backslash); any other newline separates commands (in quotes it
+# stays part of the word). Spaced, so "&&;" or ";;" can't form.
+try:  # a block exits through SystemExit, which this doesn't catch
+    text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", data_bodies(cmd)).replace("\n", " ; ")
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=True)
         lex.whitespace_split = True

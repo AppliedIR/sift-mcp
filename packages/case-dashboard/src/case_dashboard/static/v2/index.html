@@ -168,6 +168,7 @@ body {
 .verif-unverified { color: var(--text-muted); }
 .verif-no-approval-record { color: var(--amber); }
 .verif-legacy { color: var(--amber); }
+.verif-unanchored { color: var(--amber); font-style: italic; }
 .signing-header { font-size: 11px; color: var(--text-muted); font-family: monospace; }
 .commit-item { border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; margin-bottom: 6px; }
 .commit-field { margin-left: 8px; word-break: break-word; }
@@ -918,10 +919,17 @@ let saveOut = false;       // one save POST at a time
 let saveAgain = false;     // a save was asked for while one was out
 let lastSaveFailed = false;
 let savedSeq = 0;          // deltaSeq as of the last save the server took
+const undoQueue = [];      // undos whose DELETE is waiting or out, oldest first
+let undoOut = false;       // the first one's DELETE is out
+// Each id's versions of this examiner's decision that the server may hold (set
+// here or loaded): an undo's DELETE names them all, and removes only those
+const ownVersions = Object.create(null);
 // Nothing here unsaved: no save waiting, out or asked for again, the last
-// save didn't fail, and no change since the last one the server took
+// save didn't fail, no change since the last one the server took, and no
+// undo waiting or out
 function isClean() {
-  return !saveTimer && !saveOut && !saveAgain && !lastSaveFailed && savedSeq === deltaSeq;
+  return !saveTimer && !saveOut && !saveAgain && !lastSaveFailed && savedSeq === deltaSeq &&
+    !undoQueue.length;
 }
 
 function setFilter(value) {
@@ -985,7 +993,7 @@ async function apiFetch(path, opts) {
     const res = await fetch(API_BASE + path, { ...opts, headers, signal: controller.signal });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(err.error || res.statusText);
+      throw Object.assign(new Error(err.error || res.statusText), { status: res.status });
     }
     return res.json();
   } finally {
@@ -1028,10 +1036,11 @@ async function loadAll() {
     findings = f;
     timelineEvents = tl || [];
     iocsData = io || [];
+    caseMeta = c || {};   // before the own versions are noted: isOwn reads it
     if (savedAtStart && seq === deltaSeq && isClean()) {
       delta = d && d.items ? d : { version: 1, case_id: '', items: [] };
+      delta.items.filter(isOwn).forEach(noteVersion);
     }
-    caseMeta = c || {};
     renderSigningHeader();
     if (caseMeta.case_id) {
       document.getElementById('headerTitle').innerHTML = '<img src="valhuntir-icon.png" alt="" style="height:24px;vertical-align:middle;margin-right:6px">Valhuntir \u2014 ' + escapeHtml(caseMeta.case_id);
@@ -1111,9 +1120,16 @@ function showEmptyOrFirst() {
 function verifText(v) {
   return v === 'approved under 0.6 (before signing)' ? 'approved before 0.6.4 (before signing)' : v;
 }
+// The line under an item holding a name with a byte that isn't UTF-8
+function byteNoteLine(id) {
+  var note = ((caseMeta.verification || {}).byte_notes || {})[id];
+  return note ? '<div class="byte-note" style="color:var(--text-muted);font-size:12px">' + escapeHtml(note) + '</div>' : '';
+}
 function verifClassFor(v) {
   if (v === 'valid (not anchored)') return 'verif-confirmed';
   if (v === 'approved under 0.6 (before signing)') return 'verif-legacy';
+  // signed by a key this box doesn't hold and no pin covers: not counted, not tampered
+  if (v === 'UNANCHORED') return 'verif-unanchored';
   if (v === 'draft' || v === 'rejected' || v === 'unverified (verify failed)') return 'verif-draft';
   return 'verif-tampered';
 }
@@ -1157,8 +1173,18 @@ function isPendingReview(x) {
   return (x.status || 'DRAFT') === 'DRAFT';
 }
 
+function noteVersion(entry) {
+  if (entry.action === 'todo') return;
+  var copy = Object.assign({}, entry);
+  delete copy._snapshot;
+  var text = JSON.stringify(copy);
+  var list = ownVersions[entry.id] || (ownVersions[entry.id] = []);
+  if (!list.some(function(v) { return JSON.stringify(v) === text; })) list.push(JSON.parse(text));
+}
+
 function setDeltaEntry(entry) {
   entry.staged_by = me();
+  noteVersion(entry);
   const idx = delta.items.findIndex(function(i) { return i.id === entry.id && isOwn(i) && i.action !== 'todo'; });
   if (idx >= 0) delta.items[idx] = entry;
   else delta.items.push(entry);
@@ -1177,6 +1203,53 @@ function removeDeltaEntry(id) {
   updateTabBadges();
 }
 
+// An undo: the review leaves the page at once, and its DELETE goes out on the
+// same writer as the saves. Resolves true once it is undone on disk (a 404 is:
+// the server doesn't have it), false if the server failed it.
+function undoReview(id) {
+  const entry = getDeltaEntry(id);
+  if (!entry) return null;
+  removeDeltaEntry(id);
+  noteVersion(entry);   // an in-place edit not set again since
+  const versions = ownVersions[id].slice();
+  return new Promise(function(done) {
+    undoQueue.push({ entry: entry, versions: versions, done: done });
+    sendUndo();
+  });
+}
+
+// The staged set has one writer: a DELETE waits for a save that is out, and a
+// save waits for a DELETE. A failed undo puts the review back, unless it was
+// decided again meanwhile or undone again behind it.
+async function sendUndo() {
+  if (saveOut || undoOut) return;
+  undoOut = true;
+  const u = undoQueue[0];
+  let ok = true;
+  try {
+    // no keepalive: its 64 KiB quota would refuse a long one with the page open
+    await apiFetch('/api/delta/' + encodeURIComponent(u.entry.id),
+      { method: 'DELETE', body: JSON.stringify({ entries: u.versions }) });
+  } catch (e) {
+    if (e.status !== 404) {
+      ok = false;
+      if (!getDeltaEntry(u.entry.id) &&
+          !undoQueue.some(function(q, i) { return i > 0 && q.entry.id === u.entry.id; })) {
+        delta.items.push(u.entry);
+        updateCommitButton();
+        updateTabBadges();
+      }
+      setSaveStatus('error', e.message);
+      console.warn('DELETE delta item failed:', e);
+    }
+  }
+  undoQueue.shift();
+  undoOut = false;
+  u.done(ok);
+  if (undoQueue.length) sendUndo();
+  else if (saveAgain) { saveAgain = false; if (!saveTimer) saveDelta(); }
+}
+
 function scheduleSave() {
   deltaSeq++;
   setSaveStatus('saving');
@@ -1190,6 +1263,15 @@ window.addEventListener('beforeunload', function() {
       if (saveTimer) clearTimeout(saveTimer);
       var headers = apiHeaders();
       headers['Content-Type'] = 'application/json';
+      // Each undo not yet done, the one out too (it has no keepalive, so the
+      // page's close cancels it; a POST can't remove), then the staged set; an
+      // item decided again since is left to the POST, which carries it
+      undoQueue.forEach(function(u) {
+        if (getDeltaEntry(u.entry.id)) return;
+        fetch(API_BASE + '/api/delta/' + encodeURIComponent(u.entry.id),
+          { method: 'DELETE', headers: headers, keepalive: true,
+            body: JSON.stringify({ entries: u.versions }) });
+      });
       fetch(API_BASE + '/api/delta', {
         method: 'POST',
         headers: headers,
@@ -1217,7 +1299,7 @@ function deltaForSave() {
 
 async function saveDelta() {
   saveTimer = null;
-  if (saveOut) { saveAgain = true; return; }
+  if (saveOut || undoOut) { saveAgain = true; return; }
   saveOut = true;
   const seq = deltaSeq;
   try {
@@ -1232,7 +1314,8 @@ async function saveDelta() {
   saveOut = false;
   const again = saveAgain || seq !== deltaSeq;
   saveAgain = false;
-  if (again) { if (!saveTimer) saveDelta(); }
+  if (undoQueue.length) { saveAgain = again; sendUndo(); }
+  else if (again) { if (!saveTimer) saveDelta(); }
   else if (isClean()) setSaveStatus('saved');
 }
 
@@ -1268,7 +1351,7 @@ function getFilteredFindings() {
   }
 
   // Dimension filters
-  if (filterConf) list = list.filter(f => (f.confidence || '').toUpperCase() === filterConf);
+  if (filterConf) list = list.filter(f => safeStr(f.confidence || '').toUpperCase() === filterConf);
   if (filterType) list = list.filter(f => (f.type || 'finding') === filterType);
   if (filterExaminer) list = list.filter(f => (f.examiner || f.created_by || '') === filterExaminer);
   if (filterHost) list = list.filter(f => (f.host || '') === filterHost);
@@ -1290,14 +1373,14 @@ function getFilteredFindings() {
   // Sort
   list.sort((a, b) => {
     switch (currentSort) {
-      case 'conf-desc': return (CONF_ORDER[(a.confidence || '').toUpperCase()] || 9) - (CONF_ORDER[(b.confidence || '').toUpperCase()] || 9);
-      case 'conf-asc': return (CONF_ORDER[(b.confidence || '').toUpperCase()] || 9) - (CONF_ORDER[(a.confidence || '').toUpperCase()] || 9);
+      case 'conf-desc': return (CONF_ORDER[safeStr(a.confidence || '').toUpperCase()] || 9) - (CONF_ORDER[safeStr(b.confidence || '').toUpperCase()] || 9);
+      case 'conf-asc': return (CONF_ORDER[safeStr(b.confidence || '').toUpperCase()] || 9) - (CONF_ORDER[safeStr(a.confidence || '').toUpperCase()] || 9);
       case 'chrono': return (a.event_timestamp || a.created_at || '').localeCompare(b.event_timestamp || b.created_at || '');
       case 'id': return (a.id || '').localeCompare(b.id || '');
       case 'status': {
         const aR = getDeltaEntry(a.id) ? 1 : 0;
         const bR = getDeltaEntry(b.id) ? 1 : 0;
-        return aR - bR || (CONF_ORDER[(a.confidence || '').toUpperCase()] || 9) - (CONF_ORDER[(b.confidence || '').toUpperCase()] || 9);
+        return aR - bR || (CONF_ORDER[safeStr(a.confidence || '').toUpperCase()] || 9) - (CONF_ORDER[safeStr(b.confidence || '').toUpperCase()] || 9);
       }
       default: return 0;
     }
@@ -1322,7 +1405,7 @@ function renderSidebar() {
     div.setAttribute('aria-selected', String(f.id === selectedId));
     div.onclick = () => selectFinding(f.id);
 
-    const conf = (f.confidence || 'LOW').toUpperCase();
+    const conf = safeStr(f.confidence || 'LOW').toUpperCase();
     const confClass = 'conf-' + conf.toLowerCase();
 
     let actionHtml = '';
@@ -1332,9 +1415,9 @@ function renderSidebar() {
     }
 
     const checked = batchSelected.has(f.id) ? ' checked' : '';
-    var shortTitle = (f.title || '').length > 30 ? f.title.slice(0, 27) + '...' : (f.title || '');
+    var shortTitle = (f.title || '').length > 30 ? cutText(f.title, 27) + '...' : (f.title || '');
     div.innerHTML =
-      '<input type="checkbox" class="batch-check"' + checked + ' data-id="' + escapeHtml(f.id) + '" />' +
+      '<input type="checkbox" class="batch-check"' + checked + ' data-id="' + escapeRaw(f.id) + '" />' +
       '<span class="badge-indicator">' + indicator + '</span>' +
       '<span class="item-id">' + escapeHtml(f.id) + '</span>' +
       '<span class="item-title">' + escapeHtml(shortTitle) + '</span>' +
@@ -1483,7 +1566,7 @@ function renderFinding(id) {
   const typeClass = 'badge-' + type.toLowerCase();
   const verif = f.verification || 'draft';
   const verifClass = verifClassFor(verif);
-  const conf = (eff.confidence || 'LOW').toUpperCase();
+  const conf = safeStr(eff.confidence || 'LOW').toUpperCase();
   const confClass = 'conf-' + conf.toLowerCase();
 
   const examiner = f.examiner || f.created_by || 'unknown';
@@ -1563,6 +1646,7 @@ function renderFinding(id) {
     html += ' <span class="edit-pencil" onclick="startEdit(\'title\')" title="Click to edit">\u270E</span>';
   }
   html += '</div>';
+  html += byteNoteLine(f.id);
   html += '</div>';
 
   // === Zone 1: Decision fields (evidence → narrative → confidence) ===
@@ -2017,7 +2101,7 @@ function renderWithdrawnList(w) {
 }
 
 function confClassFor(conf) {
-  return 'conf-' + (conf || 'low').toLowerCase();
+  return 'conf-' + safeStr(conf || 'low').toLowerCase();
 }
 
 /* === Toast === */
@@ -2128,23 +2212,12 @@ function submitReject() {
 
 async function doSkip() {
   if (!selectedId) return;
-  const de = getDeltaEntry(selectedId);
-  if (!de) return;
-  try {
-    await apiFetch('/api/delta/' + encodeURIComponent(selectedId), { method: 'DELETE' });
-    delta.items = delta.items.filter(i => !(i.id === selectedId && isOwn(i) && i.action !== 'todo'));
-    delta.modified_at = new Date().toISOString();
-    scheduleSave();
-  } catch (e) {
-    console.warn('DELETE delta item failed:', e);
-    scheduleSave();
-    return;
-  }
-  updateCommitButton();
-  renderSidebar();
-  updateProgress();
-  renderFinding(selectedId);
-  showToast('Review undone', 'info');
+  const undone = undoReview(selectedId);
+  if (!undone) return;
+  const show = function() { renderSidebar(); updateProgress(); renderFinding(selectedId); };
+  show();
+  if (await undone) showToast('Review undone', 'info');
+  else show();
 }
 
 function advanceToNext() {
@@ -2632,7 +2705,7 @@ var VHIR_SIGN = (function() {
         linesHtml(provenanceLines(item, f.checks)) +
         (earlier ? linesHtml([['', 'Your earlier reason, for other failed checks: ' + earlier.reason]]) : '') +
         '<label class="commit-field">Why approve it anyway (required; signed with the approval):' +
-        '<textarea class="commit-reason" maxlength="2000" data-reason="' + escapeHtml(f.id) + '">' +
+        '<textarea class="commit-reason" maxlength="2000" data-reason="' + escapeRaw(f.id) + '">' +
         '</textarea></label></div>';
     });
     html += '<button type="button" id="commitReplan">Plan again with these reasons</button>';
@@ -2865,7 +2938,8 @@ function _populateFilterSelect(id, label, values) {
   sel.innerHTML = '<option value="">' + escapeHtml(label) + '</option>';
   Array.from(values).sort().forEach(function(v) {
     var opt = document.createElement('option');
-    opt.value = v; opt.textContent = v;
+    // its value is compared with the record, so raw; its text is read, so shown
+    opt.value = v; opt.textContent = shownText(safeStr(v));
     if (v === current) opt.selected = true;
     sel.appendChild(opt);
   });
@@ -3015,19 +3089,19 @@ function renderEditableField(field, value, f, de) {
     } else if (field === 'mitre_ids') {
       const items = Array.isArray(value) ? value : [];
       let html = '<div class="inline-edit"><div class="tag-input" id="tagInput-' + escapeHtml(field) + '">';
-      items.forEach(t => html += '<span class="tag"><span class="tag-value">' + escapeHtml(t) + '</span><span class="tag-remove" onclick="removeTag(\'' + ef + '\', this)">&times;</span></span>');
+      items.forEach(t => html += '<span class="tag"><span class="tag-value">' + escapeRaw(t) + '</span><span class="tag-remove" onclick="removeTag(\'' + ef + '\', this)">&times;</span></span>');
       html += '<input type="text" placeholder="Add + Enter" onkeydown="addTag(event, \'' + ef + '\')" />';
       html += '</div><div class="edit-actions"><button class="btn-primary" onclick="saveEdit(\'' + ef + '\')">Save</button><button class="btn-cancel" onclick="cancelEdit()">Cancel</button></div></div>';
       return html;
     } else if (field === 'alternatives') {
-      return '<div class="inline-edit"><textarea id="editInput-alternatives" rows="8">' + escapeHtml(JSON.stringify(value || [], null, 2)) + '</textarea>' +
+      return '<div class="inline-edit"><textarea id="editInput-alternatives" rows="8">' + escapeRaw(JSON.stringify(value || [], null, 2)) + '</textarea>' +
         '<div style="font-size:11px;color:var(--text-muted)">A JSON list. Each: {"explanation": "...", "status": "open" or "ruled_out", "evidence": "...", "audit_ids": [...]}. [] for none.</div>' +
         '<div class="edit-actions"><button class="btn-primary" onclick="saveEdit(\'' + ef + '\')">Save</button><button class="btn-cancel" onclick="cancelEdit()">Cancel</button></div></div>';
     } else if (field === 'context') {
-      return '<div class="inline-edit"><textarea id="editInput-context" rows="5" placeholder="Add examiner context: data exposure, business impact, third-party relevance, chain of custody notes, or any finding-specific observations the report should reflect.">' + escapeHtml(String(value)) + '</textarea>' +
+      return '<div class="inline-edit"><textarea id="editInput-context" rows="5" placeholder="Add examiner context: data exposure, business impact, third-party relevance, chain of custody notes, or any finding-specific observations the report should reflect.">' + escapeRaw(String(value)) + '</textarea>' +
         '<div class="edit-actions"><button class="btn-primary" onclick="saveEdit(\'' + ef + '\')">Save</button><button class="btn-cancel" onclick="cancelEdit()">Cancel</button></div></div>';
     } else {
-      return '<div class="inline-edit"><textarea id="editInput-' + escapeHtml(field) + '">' + escapeHtml(String(value)) + '</textarea>' +
+      return '<div class="inline-edit"><textarea id="editInput-' + escapeHtml(field) + '">' + escapeRaw(String(value)) + '</textarea>' +
         '<div class="edit-actions"><button class="btn-primary" onclick="saveEdit(\'' + ef + '\')">Save</button><button class="btn-cancel" onclick="cancelEdit()">Cancel</button></div></div>';
     }
   }
@@ -3055,7 +3129,7 @@ function addTag(e, field) {
   if (!val) return;
   const span = document.createElement('span');
   span.className = 'tag';
-  span.innerHTML = '<span class="tag-value">' + escapeHtml(val) + '</span><span class="tag-remove" onclick="removeTag(\'' + escapeJsString(field) + '\', this)">&times;</span>';
+  span.innerHTML = '<span class="tag-value">' + escapeRaw(val) + '</span><span class="tag-remove" onclick="removeTag(\'' + escapeJsString(field) + '\', this)">&times;</span>';
   e.target.parentNode.insertBefore(span, e.target);
   e.target.value = '';
 }
@@ -3170,9 +3244,9 @@ async function loadToolInvocations(finding) {
     var aid = step.audit_id || '';
     var h = '<div style="padding:1px 0 1px 12px;border-left:2px solid var(--border);margin-left:4px;cursor:pointer"';
     if (aid) {
-      h += ' data-audit-id="' + escapeHtml(aid) + '"';
-      if (step.artifact_type) h += ' data-artifact-type="' + escapeHtml(step.artifact_type) + '"';
-      if (step.role) h += ' data-role="' + escapeHtml(step.role) + '"';
+      h += ' data-audit-id="' + escapeRaw(aid) + '"';
+      if (step.artifact_type) h += ' data-artifact-type="' + escapeRaw(step.artifact_type) + '"';
+      if (step.role) h += ' data-role="' + escapeRaw(step.role) + '"';
       h += ' onmouseenter="showChainTooltip(this)" onmouseleave="hideChainTooltip()" onclick="pinChainTooltip(this)"';
     }
     h += '>';
@@ -3207,7 +3281,7 @@ async function loadToolInvocations(finding) {
       var hs = ch ? 'sha256=' + escapeHtml(provHash(safeStr(ch))) : '(no hash)';
       h += '<div style="font-size:10px;color:var(--text-muted);margin-left:12px">record ' + escapeHtml(safeStr(doc._id || '?')) + ' in ' + escapeHtml(safeStr(doc._index || '?')) + ' <span style="font-family:monospace">' + hs + '</span></div>';
     } else if (step.from || step.to) h += '<div style="font-size:10px;color:var(--text-muted);margin-left:12px">' + (src ? src + ' \u2192 ' : step.from ? pf(step.from) + ' \u2192 ' : '\u2192 ') + pf(step.to) + '</div>';
-    if (cmd) h += '<div style="font-size:11px;color:var(--text-secondary);margin-left:12px">$ ' + escapeHtml(cmd.length > 120 ? cmd.slice(0, 117) + '...' : cmd) + '</div>';
+    if (cmd) h += '<div style="font-size:11px;color:var(--text-secondary);margin-left:12px">$ ' + escapeHtml(cmd.length > 120 ? cutText(cmd, 117) + '...' : cmd) + '</div>';
     var outFile = fullEntry && (fullEntry.result_summary || {}).output_file;
     if (outFile) h += '<div style="font-size:10px;color:var(--text-muted);margin-left:12px">\u2192 ' + escapeHtml(safeStr(outFile).split('/').pop()) + '</div>';
     h += '</div>';
@@ -3364,7 +3438,7 @@ async function loadEvidencePanel(finding) {
     const isShell = backend.includes('exec') || safeStr(entry.source || '').includes('shell');
     const openClass = idx === 0 ? ' open' : '';
 
-    html += '<div class="evidence-item" id="ev-' + escapeHtml(eid) + '">';
+    html += '<div class="evidence-item" id="ev-' + escapeRaw(eid) + '">';
     html += '<div class="evidence-item-header" onclick="toggleEvidence(this)">';
     html += '<span class="chevron' + openClass + '">&#9654;</span> ';
     html += '<strong>' + escapeHtml(eid) + '</strong>';
@@ -3684,11 +3758,36 @@ function safeStr(v, sep) {
   try { return String(v); } catch (_e) { return '[unprintable]'; }
 }
 
-function escapeHtml(s) {
+// Each lone surrogate (a byte that isn't UTF-8, sent as the JSON escape
+// \udcff) as the six characters \udcff, as a tool reply and the byte note
+// show it; a valid pair is matched whole and stays the one character it is
+function shownText(s) {
+  return s.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function(c) {
+    return c.length === 2 ? c : '\\u' + c.charCodeAt(0).toString(16);
+  });
+}
+
+// The first n UTF-16 units of s, one fewer when the cut would split a valid
+// pair (an emoji): the pair goes whole, never half of it shown as \ud83d
+function cutText(s, n) {
+  if (typeof s !== 'string') return s.slice(0, n);  // a list record: cut as before
+  var hi = s.charCodeAt(n - 1), lo = s.charCodeAt(n);
+  var split = hi >= 0xD800 && hi <= 0xDBFF && lo >= 0xDC00 && lo <= 0xDFFF;
+  return s.slice(0, split ? n - 1 : n);
+}
+
+// The exact text, escaped: for what the page reads back (an edit box, a
+// value it saves, an id it looks up), never shown in place of the text
+function escapeRaw(s) {
   const d = document.createElement('div');
   d.textContent = s == null ? '' : safeStr(s);
   // Quotes too: the result also goes inside quoted attributes
   return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// Text as the examiner reads it: in its shown form, escaped
+function escapeHtml(s) {
+  return escapeRaw(s == null ? '' : shownText(safeStr(s)));
 }
 
 function escapeJsString(s) {
@@ -4057,7 +4156,11 @@ function renderEvidence() {
 
     html += '<tr>';
     html += '<td>' + escapeHtml(path) + (ev.kind === 'folder' ? ' <span style="color:var(--text-muted);font-size:11px">folder (' + escapeHtml(String(ev.file_count == null ? '?' : ev.file_count)) + ' files)</span>' : '') + '</td>';
-    html += '<td class="hash" title="' + escapeHtml(sha) + '">' + escapeHtml(sha.substring(0, 12)) + '...</td>';
+    // a file still hashing has no hash yet: its job, or why that job ended
+    const hashCell = ev.hash_status === 'ERROR' ? ['ERROR', ev.error || '']
+      : ev.hash_status ? ['hashing', 'job ' + (ev.job_id || '')]
+      : [sha.substring(0, 12) + '...', sha];
+    html += '<td class="hash" title="' + escapeHtml(hashCell[1]) + '">' + escapeHtml(hashCell[0]) + '</td>';
     html += '<td>' + escapeHtml(desc) + '</td>';
     html += '<td>' + escapeHtml(regAt) + '</td>';
     html += '<td>' + escapeHtml(regBy) + '</td>';
@@ -4105,7 +4208,9 @@ async function verifyEvidence(idx) {
       cell.innerHTML = '<span style="color:var(--text-muted)">Hashing' + escapeHtml(of) + '; verify again shortly</span>' + warn +
         ' <button class="verify-btn" onclick="verifyEvidence(' + idx + ')">Verify again</button>';
     } else {
-      cell.innerHTML = '<span style="color:var(--text-muted)">' + escapeHtml(result.status) + '</span>';
+      // e.g. unregistered: its hash isn't in the registry yet, and the note says what to run
+      cell.innerHTML = '<span style="color:var(--text-muted)">' + escapeHtml(result.status) +
+        (result.note ? ': ' + escapeHtml(result.note) : '') + '</span>' + warn;
     }
   } catch (e) {
     if (cell) cell.innerHTML = '<span class="verify-fail">Error</span>';
@@ -4214,12 +4319,12 @@ function renderIocs() {
   var html = '';
   filtered.forEach(function(ioc) {
     var val = ioc.value || '';
-    var shortVal = val.length > 40 ? val.slice(0, 37) + '...' : val;
+    var shortVal = val.length > 40 ? cutText(val, 37) + '...' : val;
     var hosts = (ioc.sightings || []).map(function(s) { return s.host; }).filter(Boolean);
     var uniqueHosts = Array.from(new Set(hosts));
     var status = (ioc.status || 'DRAFT').toUpperCase();
     var statusClass = 'badge-' + status.toLowerCase();
-    var confClass = 'conf-' + ((ioc.confidence || 'low').toLowerCase());
+    var confClass = 'conf-' + (safeStr(ioc.confidence || 'low').toLowerCase());
 
     var hostsDisplay = '\u2014';
     if (uniqueHosts.length > 0 && uniqueHosts.length <= 3) {
@@ -4242,6 +4347,7 @@ function renderIocs() {
     // Expandable detail row
     html += '<tr class="ioc-detail" style="display:none"><td colspan="8" style="padding:8px 12px;background:var(--bg-secondary);font-size:12px">';
     html += '<div style="font-family:monospace;word-break:break-all;margin-bottom:6px">' + escapeHtml(val) + '</div>';
+    html += byteNoteLine(ioc.id);
     if (uniqueHosts.length > 0) {
       html += '<div><strong>Hosts:</strong> ' + uniqueHosts.map(escapeHtml).join(', ') + '</div>';
     }
@@ -4276,8 +4382,9 @@ function renderIocs() {
 // the page's data, never case text.
 var hostsView = { page: 1, ppage: 1, lpage: 1, state: '', q: '', data: null, runs: [], ops: null, opsTimer: null, failed: '', launched: false, result: null, impacted: [] };
 
+// A value inside a quoted attribute
 function escapeAttr(s) {
-  return escapeHtml(s).replace(/"/g, '&quot;');
+  return escapeRaw(s);
 }
 
 function hostNamesHtml(names) {
@@ -4381,8 +4488,14 @@ function renderImpactedHosts() {
 
 function hostRunsHtml(runs) {
   if (!runs || !runs.length) return '';
-  var html = '<h4>Ingest runs waiting for their hosts</h4>';
+  var html = '<h4>Ingest runs waiting for their hosts or for a place</h4>';
   runs.forEach(function(r, i) {
+    if (r.place) {  // its hosts passed: it starts when a running ingest ends
+      html += '<div class="host-run" style="margin-bottom:8px"><strong>' + escapeHtml(r.run_id) + '</strong> &mdash; '
+        + 'waiting for a place among the running ingests '
+        + '<button class="btn" data-host-act="cancel_run" data-i="' + i + '">Cancel the run</button></div>';
+      return;
+    }
     html += '<div class="host-run" style="margin-bottom:8px"><strong>' + escapeHtml(r.run_id) + '</strong> &mdash; '
       + (r.unresolved || []).length + ' waiting '
       + '<button class="btn" data-host-act="start_now" data-i="' + i + '">Start now with the proposed names</button> '
@@ -4491,6 +4604,16 @@ function hostCorrectionsHtml(m) {
       + m.keys.map(function(k) { return '<label><input type="checkbox" data-op-key="' + escapeAttr(k) + '"> ' + escapeHtml(k) + '</label>'; }).join(' ')
       + ' <input data-op-field="split_canonical" aria-label="Name for the split-out machine"> '
       + '<button class="btn" data-host-act="op_split"' + off + '>Split</button></div>';
+  }
+  if ((m.units || []).length > 1) {
+    // each evidence unit by the evidence it was read from; the server mints the new machine's key
+    html += '<div>Split these units out under a new name: '
+      + m.units.map(function(u) {
+        var n = (m.names || []).filter(function(x) { return x.unit === u && x.locator; })[0];
+        return '<label><input type="checkbox" data-op-unit="' + escapeAttr(u) + '"> ' + escapeHtml(n ? n.locator : u) + '</label>';
+      }).join(' ')
+      + ' <input data-op-field="split_unit_canonical" aria-label="Name for the split-out machine"> '
+      + '<button class="btn" data-host-act="op_split_units"' + off + '>Split</button></div>';
   }
   return html + '</div>';
 }
@@ -4611,6 +4734,11 @@ function hostOpFrom(el, act) {
   var field = function(name) { var f = box.querySelector('[data-op-field="' + name + '"]'); return f ? f.value : ''; };
   if (act === 'op_rename') return { op: { kind: 'rename', machine: machine, canonical: field('rename_canonical') }, seen: seen };
   if (act === 'op_merge') return { op: { kind: 'merge', into: machine, from_name: field('merge_name') }, seen: seen };
+  if (act === 'op_split_units') {
+    var units = Array.from(box.querySelectorAll('[data-op-unit]')).filter(function(c) { return c.checked; })
+      .map(function(c) { return c.getAttribute('data-op-unit'); });
+    return { op: { kind: 'split', machine: machine, units: units, canonical: field('split_unit_canonical') }, seen: seen };
+  }
   var keys = Array.from(box.querySelectorAll('[data-op-key]')).filter(function(c) { return c.checked; })
     .map(function(c) { return c.getAttribute('data-op-key'); });
   return { op: { kind: 'split', machine: machine, keys: keys, canonical: field('split_canonical') }, seen: seen };
@@ -4661,7 +4789,9 @@ async function renderHosts() {
     document.getElementById('hostListPanel').open = true;
   }
   hostsView.draftKey = draftKey;
-  setBadge('tab-hosts', (d.proposed_total || 0) + hostsView.runs.length);
+  // a run waiting for a place needs nothing from the examiner
+  var held = hostsView.runs.filter(function(r) { return !r.place; }).length;
+  setBadge('tab-hosts', (d.proposed_total || 0) + held);
   hostDecisionsFixed();  // as last known, until the operations are read again
   renderHostOps();
 }
@@ -4670,7 +4800,8 @@ async function hostDecide(action, args) {
   try {
     var r = await apiFetch('/api/hosts/decisions', {
       method: 'POST',
-      body: JSON.stringify({ action: action, args: args, seen_offset: hostsView.data.obs_offset })
+      body: JSON.stringify({ action: action, args: args, seen_offset: hostsView.data.obs_offset,
+                             seen_decisions: hostsView.data.dec_offset })
     });
     var skipped = (r.skipped || []).map(function(x) { return x.canonical + ': ' + x.reason; });
     var said = (r.summary || 'Saved') + (skipped.length ? ' \u2014 skipped ' + skipped.join('; ') : '');
@@ -4746,7 +4877,7 @@ document.addEventListener('click', async function(ev) {
   else if (act === 'name_unit') { hostDecide('confirm', hostNameArgs(el.getAttribute('data-i'))); }
   else if (act === 'start_now' || act === 'cancel_run') { hostDecide(act, { run_id: hostsView.runs[i].run_id }); }
   else if (act === 'op_resume') { hostOp({ resume: el.getAttribute('data-op') }); }
-  else if (act === 'op_rename' || act === 'op_merge' || act === 'op_split') { hostOp(hostOpFrom(el, act)); }
+  else if (act === 'op_rename' || act === 'op_merge' || act === 'op_split' || act === 'op_split_units') { hostOp(hostOpFrom(el, act)); }
   else if (act === 'detail') {
     try {
       var m = await apiFetch('/api/hosts/' + encodeURIComponent(d.machines[i].id));
@@ -4790,7 +4921,7 @@ function renderAccounts() {
     if (f.host) entry.hosts.add(f.host);
     var st = (f.status || 'DRAFT').toUpperCase();
     entry.statuses[st] = (entry.statuses[st] || 0) + 1;
-    var conf = (f.confidence || 'SPECULATIVE').toUpperCase();
+    var conf = safeStr(f.confidence || 'SPECULATIVE').toUpperCase();
     if ((CONF_ORDER[conf] ?? 9) < (CONF_ORDER[entry.bestConf] ?? 9)) entry.bestConf = conf;
     var ts = f.event_timestamp || '';
     if (ts) {
@@ -4807,7 +4938,7 @@ function renderAccounts() {
     html += '<td><strong>' + escapeHtml(a.account) + '</strong></td>';
     html += '<td>' + a.findings.length + '</td>';
     html += '<td>' + Array.from(a.hosts).map(escapeHtml).join(', ') + '</td>';
-    html += '<td><span class="badge conf-' + a.bestConf.toLowerCase() + '">' + escapeHtml(a.bestConf) + '</span></td>';
+    html += '<td><span class="badge conf-' + escapeAttr(a.bestConf.toLowerCase()) + '">' + escapeHtml(a.bestConf) + '</span></td>';
     html += '<td>' + timeRange + '</td>';
     html += '<td>' + escapeHtml(statusParts) + '</td>';
     html += '</tr>';
@@ -4893,10 +5024,10 @@ function renderTimelineEditField(field, value, evId) {
     html += '<textarea id="editInput-' + hf + '" rows="3" ' +
       'style="width:100%;font-size:13px;background:var(--bg-primary);' +
       'color:var(--text-primary);border:1px solid var(--accent);' +
-      'border-radius:4px;padding:6px">' + escapeHtml(value) + '</textarea>';
+      'border-radius:4px;padding:6px">' + escapeRaw(value) + '</textarea>';
   } else {
     html += '<input id="editInput-' + hf + '" type="text" value="' +
-      escapeHtml(value) + '" style="font-size:12px;background:var(--bg-primary);' +
+      escapeRaw(value) + '" style="font-size:12px;background:var(--bg-primary);' +
       'color:var(--text-primary);border:1px solid var(--accent);' +
       'border-radius:4px;padding:4px;width:260px">';
   }
@@ -4933,17 +5064,17 @@ function renderTimelineCompactRow(ev, de, isFocused) {
 
   var descMod = de && de.modifications && de.modifications.description;
   var desc = eff.description || ev.id || '';
-  if (desc.length > 90) desc = desc.slice(0, 87) + '...';
+  if (desc.length > 90) desc = cutText(desc, 87) + '...';
 
   // Compact row
   var html = '<div class="tl-row status-' + escapeHtml(status.toLowerCase()) +
     (isFocused ? ' focused' : '') +
-    '" data-id="' + escapeHtml(ev.id) +
+    '" data-id="' + escapeRaw(ev.id) +
     '" onclick="focusTimelineEvent(\'' + escapeJsString(evId) + '\')">';
   html += '<span class="tl-dot"></span>';
   html += '<span class="tl-time">' + escapeHtml(shortTime) + '</span>';
   html += '<span class="tl-type tl-type-' + escapeHtml(evType) + '">' +
-    escapeHtml(evType.toUpperCase().slice(0,4)) + '</span>';
+    escapeHtml(cutText(evType.toUpperCase(), 4)) + '</span>';
   html += '<span class="tl-desc' + (descMod ? ' modified' : '') + '">' +
     escapeHtml(desc) + '</span>';
   if (de) {
@@ -4994,6 +5125,7 @@ function renderTimelineCompactRow(ev, de, isFocused) {
         escapeHtml(eff.description || ev.id) + ' ' +
         editPencil(evId, 'description') + '</div>';
     }
+    html += byteNoteLine(ev.id);
     html += '</div>';
 
     // Inline edit fields for timestamp and source
@@ -5121,7 +5253,7 @@ function renderTimelineRuler() {
     var w = c.events.length > 1 ? Math.max(6, c.events.length * 2) : 4;
     var titleText = c.events.length > 1
       ? c.events.length + ' events'
-      : safeStr(c.events[0].description || c.events[0].id || '').slice(0, 60);
+      : cutText(safeStr(c.events[0].description || c.events[0].id || ''), 60);
     var titleAttr = escapeHtml(titleText).replace(/"/g, '&quot;');
     var evId = c.events[0].id;
     mrkHtml += '<span style="position:absolute;left:' + c.pct.toFixed(1) + '%;width:' + w + 'px;height:10px;background:' + color + ';border-radius:2px;top:2px;cursor:pointer;transform:translateX(-50%)" title="' + titleAttr + '" onclick="focusTimelineEvent(\'' + escapeJsString(evId) + '\')"></span>';
@@ -5315,22 +5447,12 @@ async function doTimelineSkip(id) {
   id = id || focusedTimelineId;
   if (!id) return;
   focusedTimelineId = id;
-  var de = getDeltaEntry(id);
-  if (!de) return;
-  try {
-    await apiFetch('/api/delta/' + encodeURIComponent(id), { method: 'DELETE' });
-    delta.items = delta.items.filter(function(i) { return !(i.id === id && isOwn(i) && i.action !== 'todo'); });
-    delta.modified_at = new Date().toISOString();
-    scheduleSave();
-  } catch (e) {
-    console.warn('DELETE delta item failed:', e);
-    scheduleSave();
-    return;
-  }
-  updateCommitButton();
-  renderTimeline();
-  updateProgress();
-  showToast('Review undone', 'info');
+  const undone = undoReview(id);
+  if (!undone) return;
+  const show = function() { renderTimeline(); updateProgress(); };
+  show();
+  if (await undone) showToast('Review undone', 'info');
+  else show();
 }
 
 function startTimelineEdit(id, field) {

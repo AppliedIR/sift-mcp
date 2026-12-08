@@ -73,7 +73,7 @@ def test_the_undo_block_is_the_last_output_and_pasting_it_restores(tmp_path):
         "\n  vhir setup client -y changed these files. To undo, run these in a\n"
         "  normal terminal (not inside a Claude session):\n" + "\n".join(lines) + "\n"
     )
-    out = _install(tmp_path, "  Forensic controls deployed:\n" + block)
+    out = _install(tmp_path, "  Forensic controls deployed globally.\n" + block)
     tail = out.rstrip("\n").split("\n")
     # the header, then the block verbatim, and nothing after it
     assert tail[-len(lines) - 3] == (
@@ -87,7 +87,7 @@ def test_the_undo_block_is_the_last_output_and_pasting_it_restores(tmp_path):
 
 
 def test_anchor_a_fresh_install_prints_no_block(tmp_path):
-    out = _install(tmp_path, "  Forensic controls deployed:\n  Generated: x\n")
+    out = _install(tmp_path, "  Forensic controls deployed globally.\n  Generated: x\n")
     assert "were changed" not in out and "cp -p" not in out
 
 

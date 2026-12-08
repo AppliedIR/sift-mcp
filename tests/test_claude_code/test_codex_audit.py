@@ -10,6 +10,7 @@ raw_input; the record taken from a real 0.163 session is kept as written."""
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import pytest
 
 ROOT = Path(__file__).parent.parent.parent
 HOOKS = ROOT / "claude-code" / "shared" / "hooks"
+HOOK_ID = re.compile(r"hook-tester-[0-9]{8}-[0-9a-hjkmnp-tv-z]{26}")
 
 
 def _case(tmp_path, active=True):
@@ -113,12 +115,30 @@ def test_write_stdin_text_is_captured_once_each(tmp_path):
     got = [e for e in _lines(case) if e["event"] == "write_stdin"]
     assert [e["command"] for e in got] == ["echo via-stdin > ./made.txt\n", "exit\n"]
     assert [e["transcript_line"] for e in got] == [2, 3] and got[0]["client"] == "codex"
-    assert got[0]["audit_id"].endswith("-001") and got[1]["audit_id"].endswith("-002")
+    ids = [e["audit_id"] for e in got]
+    assert all(HOOK_ID.fullmatch(x) for x in ids) and ids[0] != ids[1], ids
     with t.open("a") as f:  # the session goes on
         f.write(_stdin_line(9, "touch late\n") + "\n")
     _run("codex-stdin-capture.sh", stop, tmp_path)
     assert [e["command"] for e in _lines(case)][-1] == "touch late\n"
     assert len(_lines(case)) == 3
+
+
+def test_a_renamed_log_never_makes_a_write_stdin_id_repeat(tmp_path):
+    case = _case(tmp_path)
+    t = _transcript(tmp_path, "echo one\n")
+    stop = {"hook_event_name": "Stop", "session_id": "s1", "cwd": str(case),
+            "transcript_path": str(t)}  # fmt: skip
+    _run("codex-stdin-capture.sh", stop, tmp_path)
+    log = case / "audit" / "claude-code.jsonl"
+    log.rename(case / "audit" / "claude-code-2026-11-11.jsonl")
+    with t.open("a") as f:
+        f.write(_stdin_line(9, "echo two\n") + "\n")
+    _run("codex-stdin-capture.sh", stop, tmp_path)
+    got = [json.loads(x) for p in sorted(log.parent.iterdir()) for x in p.open()]
+    ids = [e["audit_id"] for e in got]
+    assert [e["command"] for e in got] == ["echo one\n", "echo two\n"], got
+    assert all(HOOK_ID.fullmatch(x) for x in ids) and ids[0] != ids[1], ids
 
 
 def test_a_hooked_call_captures_too_so_a_killed_session_loses_nothing(tmp_path):

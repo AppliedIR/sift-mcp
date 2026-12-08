@@ -217,7 +217,24 @@ def load_security_policy() -> dict:
     Returns dict with keys: dangerous_flags (set), tool_allowed_flags (dict of sets),
     tool_blocked_flags (dict of sets), denied_binaries (frozenset),
     output_flags (frozenset), and per tool the output flags it adds and the
-    global ones that are a switch for it (dicts of frozensets).
+    global ones that are a switch for it, its options whose value is a file it
+    reads (tool_input_flags), its options whose value is text, never a path
+    (tool_text_flags) and its options that take none (tool_no_value_options),
+    its options whose value's part after a "," is an
+    output folder (tool_comma_output_flags), its options that take a name:value
+    preference (tool_preference_flags) (dicts of frozensets), the settings an
+    option's value may not name (tool_held_option_values), the only ones it may
+    (tool_allowed_option_values) and the
+    subcommands that start a program (tool_held_subcommands), the tags whose
+    write gets its own reason (tool_held_tags), the tools run read-only and
+    the words they refuse as given (read_only_tools) and the option-name
+    endings they refuse (tool_blocked_suffixes), the options refused however
+    a folding tool spells them (tool_folded_blocked_flags), those read with
+    their case kept (tool_case_kept_flags), its own long
+    options that a refused one starts with (tool_long_options), the tools
+    that take any prefix of a one-dash option (prefix_option_tools), and those
+    that read a one-dash long option (long_only_tools) or fold their option
+    names (folded_option_tools).
     """
     global _security_cache
     if _security_cache is not None:
@@ -247,6 +264,61 @@ def load_security_policy() -> dict:
         },
         "tool_switch_flags": {
             k: frozenset(v) for k, v in (doc.get("tool_switch_flags") or {}).items()
+        },
+        "tool_input_flags": {
+            k: frozenset(v) for k, v in (doc.get("tool_input_flags") or {}).items()
+        },
+        "tool_comma_output_flags": {
+            k: frozenset(v)
+            for k, v in (doc.get("tool_comma_output_flags") or {}).items()
+        },
+        "tool_text_flags": {
+            k: frozenset(v) for k, v in (doc.get("tool_text_flags") or {}).items()
+        },
+        "tool_no_value_options": {
+            k: frozenset(v) for k, v in (doc.get("tool_no_value_options") or {}).items()
+        },
+        "tool_preference_flags": {
+            k: frozenset(v) for k, v in (doc.get("tool_preference_flags") or {}).items()
+        },
+        "tool_short_options": {
+            k: dict(v) for k, v in (doc.get("tool_short_options") or {}).items()
+        },
+        "tool_held_subcommands": {
+            k: [tuple(tuple(w) for w in words) for words in v]
+            for k, v in (doc.get("tool_held_subcommands") or {}).items()
+        },
+        "tool_held_option_values": {
+            k: {o: frozenset(n) for o, n in v.items()}
+            for k, v in (doc.get("tool_held_option_values") or {}).items()
+        },
+        "tool_allowed_option_values": {
+            k: {o: frozenset(n) for o, n in v.items()}
+            for k, v in (doc.get("tool_allowed_option_values") or {}).items()
+        },
+        "tool_long_options": {
+            k: frozenset(v) for k, v in (doc.get("tool_long_options") or {}).items()
+        },
+        "prefix_option_tools": frozenset(doc.get("prefix_option_tools") or []),
+        "long_only_tools": frozenset(doc.get("long_only_tools") or []),
+        "folded_option_tools": frozenset(doc.get("folded_option_tools") or []),
+        "tool_held_tags": {
+            k: frozenset(v) for k, v in (doc.get("tool_held_tags") or {}).items()
+        },
+        "read_only_tools": {
+            k: frozenset(v or ()) for k, v in (doc.get("read_only_tools") or {}).items()
+        },
+        "tool_blocked_suffixes": {
+            k: frozenset(s.lower() for s in v or ())
+            for k, v in (doc.get("tool_blocked_suffixes") or {}).items()
+        },
+        "tool_folded_blocked_flags": {
+            k: frozenset(s.lower() for s in v or ())
+            for k, v in (doc.get("tool_folded_blocked_flags") or {}).items()
+        },
+        "tool_case_kept_flags": {
+            k: frozenset(v or ())
+            for k, v in (doc.get("tool_case_kept_flags") or {}).items()
         },
     }
     return _security_cache

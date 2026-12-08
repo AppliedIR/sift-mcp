@@ -1,5 +1,8 @@
 """Integration tests for known_good.db operations (v2 schema)."""
 
+import json
+import sqlite3
+
 import pytest
 
 
@@ -161,3 +164,58 @@ class TestKnownGoodDBWithRealData:
         # v2: lookup_by_path returns list of matching entries
         results = real_db.lookup_by_path("\\windows\\system32\\notepad.exe")
         assert len(results) > 0
+
+
+# The batch writer's own commits reach the file: the writer is closed (close() does
+# not commit) and a NEW connection reads the db, so it sees only committed rows.
+W10 = "W10_21H2_Enterprise_20220101"  # the fixture's OS
+NEW, CMD = "\\windows\\system32\\reopen.dll", "\\windows\\system32\\cmd.exe"
+
+
+def _reopened(db_path, sql, args=()):
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(sql, args).fetchall()
+    finally:
+        conn.close()
+
+
+def test_a_batch_of_files_without_hashes_is_there_after_a_reopen(temp_known_good_db):
+    # no hashes: the commit after the file inserts and updates is the batch's only one
+    from windows_triage.db.known_good import KnownGoodDB
+
+    writer = KnownGoodDB(temp_known_good_db, cache_size=0)
+    writer.add_os_version("W11_24H2_Test", "Windows 11")
+    files = [{"path": "C:\\Windows\\System32\\reopen.dll"}, {"path": CMD}]
+    stats = writer.upsert_files_batch(files, "W11_24H2_Test")
+    writer.close()
+    assert stats == {"inserted": 1, "updated": 1, "hashes_added": 0}
+    sql = "SELECT path_normalized, os_versions FROM baseline_files"
+    rows = dict(_reopened(temp_known_good_db, sql))
+    assert json.loads(rows.get(NEW, "null")) == ["W11_24H2_Test"]
+    assert json.loads(rows[CMD]) == [W10, "W11_24H2_Test"]
+    reader = KnownGoodDB(temp_known_good_db, cache_size=0)
+    try:
+        assert reader.path_exists("C:\\Windows\\System32\\reopen.dll") is True
+    finally:
+        reader.close()
+
+
+def test_the_hashes_of_a_batch_are_there_after_a_reopen(temp_known_good_db):
+    # the hashes go in after the files' commit, and are committed on their own
+    from windows_triage.db.known_good import KnownGoodDB
+
+    writer = KnownGoodDB(temp_known_good_db, cache_size=0)
+    md5, sha256 = "1f" * 16, "2e" * 32
+    files = [{"path": NEW, "md5": md5.upper(), "sha256": sha256, "file_size": 4096}]
+    stats = writer.upsert_files_batch(files, W10)
+    writer.close()
+    assert stats == {"inserted": 1, "updated": 0, "hashes_added": 2}
+    sql = (
+        "SELECT h.hash_type, h.hash_value, h.file_size, o.short_name"
+        " FROM baseline_hashes h JOIN baseline_files f ON f.id = h.file_id"
+        " JOIN baseline_os o ON o.id = h.os_id"
+        " WHERE f.path_normalized = ? ORDER BY h.hash_type"
+    )
+    rows = _reopened(temp_known_good_db, sql, (NEW,))
+    assert rows == [("md5", md5, 4096, W10), ("sha256", sha256, 4096, W10)]

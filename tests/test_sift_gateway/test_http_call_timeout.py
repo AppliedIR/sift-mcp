@@ -23,7 +23,7 @@ import pytest
 from anyio import BrokenResourceError, ClosedResourceError
 from mcp.shared.exceptions import McpError
 from mcp.types import CONNECTION_CLOSED, ErrorData
-from sift_gateway.backends import http_backend
+from sift_deadline import patch_deadline
 from sift_gateway.backends.http_backend import HttpMCPBackend
 
 
@@ -60,7 +60,7 @@ def _backend(monkeypatch, first_call):
 
 @pytest.mark.asyncio
 async def test_a_call_past_the_timeout_runs_once_and_fails_by_name(monkeypatch):
-    monkeypatch.setattr(http_backend, "_TOOL_CALL_TIMEOUT", 0.2)
+    patch_deadline(monkeypatch, deadline=0.2)
 
     async def slow():
         await asyncio.sleep(5)  # a command still running on the guest

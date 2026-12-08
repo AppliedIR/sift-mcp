@@ -61,6 +61,11 @@ skeptic has none and can't run: it fails closed.
    The server stores a check whose ids aren't the skeptic's tool output as
    `not run` ("unverified audit id"), and a malformed challenge as
    `not_challenged`, with what is wrong. The examiner sees both.
+   A stands or revised challenge whose every check is "not run" is stored as
+   not challenged.
+   Copy the checks as the skeptic returned them, never retyped: when one
+   can't be read, or a malformed challenge is stored as `not_challenged`,
+   tell the examiner what is wrong and ask the skeptic again.
    List the skeptic's ids only in `challenged`, never also in the finding's
    `audit_ids`: an id in both is the finding's own, and its check is stored
    as `not run`.
@@ -139,6 +144,14 @@ call and quotes the output. An artifact's meaning depends on its context
 (the system, the logging, what was installed); say what context your reading
 assumes. A disagreement that is a judgment, not contradicting output, is
 reported as such: the investigator records it as `contested`.
+
+**Look up what a value means before you judge it:** a SID, a logon type, a
+flag or a field can mean something other than its name suggests. Before an
+interpretation rests on what a field or value means, look it up with
+`search_knowledge` on forensic-rag-mcp, or with `get_tool_help` on sift-mcp
+for the fields a tool writes (`get_windows_tool_help` for a Windows tool),
+and cite what you found. If the lookup finds nothing, say the meaning is
+unverified: a reading that rests on it is a judgment, reported as such.
 
 **Report each check** as one object, the shape `record_finding` takes in
 `challenged.checks`, at most 20:

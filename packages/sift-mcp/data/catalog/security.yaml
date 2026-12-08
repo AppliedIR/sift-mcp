@@ -24,6 +24,67 @@ tool_allowed_flags:
   tshark: ["-e"]                # a field (-T fields -e); -E field options
   binwalk: ["-e"]               # extract; -E entropy
   ewfacquire: ["-e"]            # examiner name; -E evidence number
+  # GNU awk's program text (its scan for system(), getline and pipes reads it
+  # as an inline program's); -E its program file. awk and nawk are gawk on
+  # SIFT. mawk has no -e: it stays refused there
+  gawk: ["-e"]
+  awk: ["-e"]
+  nawk: ["-e"]
+
+# A long option is refused for every program when it abbreviates a long one
+# above (getopt_long takes --scrip as --script), unless it is the program's
+# own option of that exact name (an exact name wins):
+tool_long_options:
+  xmount: ["--in"]
+
+# Programs that take any prefix of a one-dash option name, case ignored, after
+# one or two dashes of any kind and with a value bound by ":": for them any such
+# spelling of a one-dash option above (-encodedc, --ec, -ec:x) is refused too
+prefix_option_tools: ["pwsh", "powershell", "pwsh-preview", "pwsh-lts"]
+
+# Programs that read a one-dash long option (getopt_long_only): for them
+# -script is --script, and -scrip too, case as given, so a one-dash spelling of
+# a long option above is refused, and one of an output option is held to the case
+# awk, nawk: links to gawk on SIFT. exiftool: its options and tags are one-dash
+# words (-json, -LensInfo); its -o and -out are its output
+long_only_tools: ["nmap", "gawk", "awk", "nawk", "exiftool"]
+
+# Programs whose option names ignore case and may carry a count, + or ! after
+# the name (exiftool -W+!, -efile3!): their output options are matched so
+folded_option_tools: ["exiftool"]
+
+# Tags whose write gets its own reason (exiftool -FileName=x moves the file);
+# any case, with or without a group (-System:), by "=", "+=", "<" and the like
+tool_held_tags:
+  exiftool: ["filename", "directory"]
+
+# Tools run read-only: any option word (starts with "-") with "=", "<" or ">"
+# in it is refused, whatever the tag (exiftool -Comment=x, -Keywords+=x,
+# -Comment>Directory, -FileName <Comment, -SymLink=, an import: -csv=FILE),
+# and so are the words listed, as given (case kept: exiftool's -P changes a
+# write, its -p is a print format)
+read_only_tools:
+  exiftool: ["-P"]
+
+# For a read-only tool: option words whose name ends in one of these, any
+# case, are refused (exiftool's -tagsFromFile, -addTagsFromFile,
+# -allTagsFromFile)
+tool_blocked_suffixes:
+  exiftool: ["tagsfromfile"]
+
+# For a tool that folds its option names (folded_option_tools): options
+# refused in any case and with any run of digits, + and ! after the name
+# (exiftool's -w and -W, -textOut and -tagOut write beside each source file,
+# named by an extension or a %d%f format, so -w! jpg overwrites the evidence)
+tool_folded_blocked_flags:
+  exiftool: ["-w", "-textout", "-tagout"]
+
+# Options a tool's checks read as given, case kept (ssh's -E log file is not
+# the -e refused for every program). Named limit: kept per tool, so behind a
+# wrapper the wrapper's pass still lowercases it (timeout 5 ssh -E <case>/log h
+# is refused)
+tool_case_kept_flags:
+  ssh: ["-E"]
 
 tool_blocked_flags:
   find:
@@ -37,20 +98,208 @@ tool_blocked_flags:
   sed:
     - "-i"
     - "--in-place"
-  tar:
-    - "-x"
-    - "--extract"
-    - "--get"
-    - "-c"
-    - "--create"
-    - "--delete"
-    - "--append"
-    - "--checkpoint-action"
-    - "--use-compress-program"
-    - "--to-command"
+  # The sanctioned run_command extractors are 7z (x, with an attached
+  # -o<folder>) and plain unzip (-d <folder>): the folder each is given is
+  # validated as an output path. tar's extraction stays refused: tar takes only
+  # its list mode's options (tool_short_options' allowed_options).
   unzip:
     - "-o"
     - "-n"
+  # -EncodedCommand's other documented alias (about_pwsh), case ignored
+  pwsh: ["-ec"]
+  powershell: ["-ec"]
+  pwsh-preview: ["-ec"]
+  pwsh-lts: ["-ec"]
+  # a config file can set what -o can (ProxyCommand, Match exec); -S: the
+  # program scp and sftp run in ssh's place; -D: a local sftp server program;
+  # sftp's -b: a file of commands that can't be checked; ssh's -I: a provider
+  # library it loads; -J: a jump host, run as a shell ProxyCommand with the
+  # host as written. Named limit: every word is read as ssh's, so a remote
+  # command's own option is held too (ssh h grep -F x f is refused)
+  ssh: ["-F", "-I", "-J"]
+  # an argument file and a config file carry arguments the checks don't read
+  # (a config file Perl code too); copying tags from another file and
+  # overwriting the file write it; any case (written lower case here), as
+  # exiftool reads its options
+  # Its OPTIONS section, one pass, every option not a read (the -TAG=, -TAG<
+  # and -csv=/-json= writes are read_only_tools'): -api (Filter is Perl),
+  # geotagging, deleting or restoring the *_original files, -stay_open
+  # (keeps reading -@), -use (loads a Perl module) and the write modifiers
+  # -preserve and -wm
+  exiftool:
+    - "-@"
+    - "-config"
+    - "-tagsfromfile"
+    - "-overwrite_original"
+    - "-overwrite_original_in_place"
+    - "-api"
+    - "-geotag"
+    - "-delete_original"
+    - "-delete_original!"
+    - "-restore_original"
+    - "-stay_open"
+    - "-use"
+    - "-preserve"
+    - "-wm"
+    - "-writemode"
+  scp: ["-F", "-S", "-D", "-J"]
+  sftp: ["-F", "-S", "-D", "-b", "-J"]
+
+# Tools whose short options cluster (getopt): their blocked list is matched against
+# each option the args spell, case-sensitively (-xzf is -x; -C is not -c).
+# arg_letters take a value (the rest of the cluster, or the next word);
+# attached_letters take only an attached value (-i.bak); old_style: tar's "xf a.tar".
+# minus_operator: unzip's own parser, where "--qo" is its minus, not a long option;
+# its x takes no value before the zipfile.
+# A long option is refused when it abbreviates a blocked one (--extr, --in-pl);
+# long_options: the tool's own options that are a prefix of a blocked one, which
+# getopt_long takes as themselves (an exact name wins).
+# long_args: its long options that take a value, which getopt_long takes from
+# the next word when it has no "=", whatever that word looks like (sed
+# --expression -i: "-i" is the script). Spaced, one is read in full only; an
+# abbreviation of one is refused
+# allowed_options: the only options the tool may take, each as written (a long
+# one in full); any other is refused. host_archive: options whose value, a
+# ":" before any "/", names an archive read from another host, refused unless
+# the local option is given
+tool_short_options:
+  tar:
+    arg_letters: "bCfFgHIKLNTVX"
+    old_style: true
+    long_args:
+      - "--file"
+      - "--exclude"
+      - "--exclude-from"
+      - "--files-from"
+      - "--format"
+      - "--blocking-factor"
+      - "--directory"
+    # list mode only: listing (-t) an archive, read from a file or stdin,
+    # compressed or not, with member selection and listing detail
+    allowed_options:
+      - "-t"
+      - "--list"
+      - "-f"
+      - "--file"
+      - "--force-local"
+      - "-z"
+      - "--gzip"
+      - "--gunzip"
+      - "--ungzip"
+      - "-j"
+      - "--bzip2"
+      - "-J"
+      - "--xz"
+      - "--lzma"
+      - "--lzip"
+      - "--lzop"
+      - "--zstd"
+      - "-Z"
+      - "--compress"
+      - "--uncompress"
+      - "-a"
+      - "--auto-compress"
+      - "-v"
+      - "--verbose"
+      - "--full-time"
+      - "--utc"
+      - "--numeric-owner"
+      - "-R"
+      - "--block-number"
+      - "--totals"
+      - "--checkpoint"
+      - "-i"
+      - "--ignore-zeros"
+      - "-B"
+      - "--read-full-records"
+      - "-b"
+      - "--blocking-factor"
+      - "-H"
+      - "--format"
+      - "-o"
+      - "--wildcards"
+      - "--no-wildcards"
+      - "--anchored"
+      - "--no-anchored"
+      - "--ignore-case"
+      - "--no-ignore-case"
+      - "--wildcards-match-slash"
+      - "--no-wildcards-match-slash"
+      - "--exclude"
+      - "-X"
+      - "--exclude-from"
+      - "-T"
+      - "--files-from"
+      - "--null"
+      - "--no-null"
+      - "-C"
+      - "--directory"
+      - "--help"
+      - "--version"
+      - "--usage"
+    host_archive: {options: ["-f", "--file"], local: "--force-local"}
+  sed:
+    arg_letters: "efl"
+    attached_letters: "i"
+    long_args: ["--expression", "--file", "--line-length"]
+  unzip: {arg_letters: "dOI", minus_operator: true}
+  ssh: {arg_letters: "BbcDEeFIiJLlmOopQRSWw"}  # by ssh(1)'s synopsis
+  scp: {arg_letters: "cDFiJloPS"}
+  sftp: {arg_letters: "BbcDFiJloPRSs"}
+
+# Subcommands that start the program named after them, and options that read a
+# file of commands that can't be checked, refused: words in a row, each spelled
+# in full or abbreviated down to [the shortest it takes, the name], case kept
+tool_held_subcommands:
+  ip:
+    - [["net", "netns"], ["e", "exec"]]
+    # Named limit: a namespace or VRF named e, ex, exe or exec is refused too
+    # (ip link set dev x vrf e)
+    - [["v", "vrf"], ["e", "exec"]]
+    - [["-b", "-batch"]]  # -br, -brief and -B aren't -batch
+    - [["--b", "--batch"]]
+
+# Settings an option's value names that start a local program: refused when
+# the value names one anywhere (any case, quotes and white space dropped)
+tool_held_option_values:
+  ssh: &ssh_commands
+    "-o":
+      - "proxycommand"
+      - "localcommand"
+      - "permitlocalcommand"
+      - "knownhostscommand"
+  scp: *ssh_commands
+  sftp: *ssh_commands
+
+# The only settings an option's value may name: its first word (leading "=",
+# white space and quotes dropped, ended by "=" or white space), any case.
+# Anything else is refused (ssh -o PKCS11Provider=..., UserKnownHostsFile=...,
+# ProxyJump=...: a jump host runs as a shell ProxyCommand).
+tool_allowed_option_values:
+  ssh: &ssh_settings
+    "-o":
+      - "port"
+      - "user"
+      - "identityfile"
+      - "identitiesonly"
+      - "stricthostkeychecking"
+      - "batchmode"
+      - "connecttimeout"
+      - "connectionattempts"
+      - "serveraliveinterval"
+      - "serveralivecountmax"
+      - "hostkeyalgorithms"
+      - "pubkeyacceptedalgorithms"
+      - "ciphers"
+      - "macs"
+      - "kexalgorithms"
+      - "preferredauthentications"
+      - "passwordauthentication"
+      - "loglevel"
+      - "compression"
+      - "addressfamily"
+  scp: *ssh_settings
+  sftp: *ssh_settings
 
 output_flags:
   - "--csv"
@@ -65,11 +314,13 @@ output_flags:
 tool_output_flags:
   unzip: ["-d"]
   ewfacquire: ["-t"]
-  tshark: ["-w"]
+  tshark: ["-w", "--temp-dir"]  # its capture file, and the folder of its temporary files
   hashdeep: ["-W"]
   psort.py: ["-w"]
+  ssh: ["-E"]  # its log file
   log2timeline.py: ["--storage-file"]
   vol: ["--output-dir"]
+  nmap: ["-oN", "-oX", "-oS", "-oG", "-oA"]  # the value separate or attached
   MFTECmd: &ez_outputs ["--body", "--html", "--xml", "--dumpTo"]
   AmcacheParser: *ez_outputs
   AppCompatCacheParser: *ez_outputs
@@ -83,16 +334,108 @@ tool_output_flags:
   SQLECmd: *ez_outputs
   SrumECmd: *ez_outputs
   bstrings: *ez_outputs
+  # -W is -w, any case; -w, -textOut and -tagOut are refused outright
+  # (tool_folded_blocked_flags) and held here too. Named limit: a word that
+  # starts with -w (-wm, a tag spelled lowercase) is read as -w with its rest
+  # attached, held as an output name in the run's folder: refused only where
+  # an output would be
+  exiftool: ["-w", "-textOut", "-tagOut", "-efile"]
+
+# A tool's long options whose value is "<name>,<folder>": the folder, after the
+# first ",", is held as an output (spaced, after "=", or abbreviated), and what
+# the run writes there is on its record, as under -w
+tool_comma_output_flags:
+  tshark: ["--export-objects"]  # <protocol>,<destdir>: the objects it writes
 
 # Global output flags that are a switch for a tool: the next token is no output
 tool_switch_flags:
   strings: ["-o"]   # print offsets
   grep: ["-o"]      # only the match
+  egrep: ["-o"]
+  fgrep: ["-o"]
   zgrep: ["-o"]
+  od: ["-o"]        # two-byte octal
+  mount: ["-o"]     # the mount options (ro,loop)
+  tshark: ["-o"]    # a preference (name:value), held below when it names a file
   ls: ["-o"]        # long list without group
   hexdump: ["-o"]   # two-byte octal
   tar: ["-o"]       # no same owner
+  stdbuf: ["-o", "--output"]  # a buffering mode (0, L, a size)
+  exiftool: ["--csv", "--csvf", "--json", "--jsonl"]  # -csv, -json: its formats
+  # a setting (-o Port=22), checked against tool_allowed_option_values
+  ssh: ["-o"]
+  scp: ["-o"]
+  sftp: ["-o"]
 
+# A tool's options whose value is a file it reads. Attached to its letter in a
+# one-dash word (grep -f<path>, -if<path>), the whole rest of the word is the
+# path, checked as an input, as an attached output is; read as a cluster even
+# for a tool that reads a one-dash long option (gawk -nf<path>). A tool not
+# listed here has each path from "/", "~" or "../" in a one-dash word checked
+tool_input_flags:
+  grep: &read_file ["-f"]  # patterns from a file
+  egrep: *read_file
+  fgrep: *read_file
+  zgrep: *read_file
+  sed: *read_file          # the script from a file
+  # gawk's: the program (-f), a source file (-E, -i) and an extension (-l);
+  # awk and nawk are gawk on SIFT
+  awk: &awk_reads ["-f", "-E", "-i", "-l"]
+  gawk: *awk_reads
+  nawk: *awk_reads
+  # mawk 1.3.4's own: only -f (its -W exec file is the next word, checked as
+  # any word is)
+  mawk: ["-f"]
+
+# A tool's options whose value is text, never a path (a filter): attached to a
+# one-dash option at the word's start (tshark -Y<filter>), after a two-dash
+# one's "=", or the next word, it isn't read as a path. A cluster that ends in
+# one (-qY<x>) is read as any one-dash word is (over-hold only)
+tool_text_flags:
+  # display, read and capture filters
+  tshark: ["-Y", "--display-filter", "-R", "--read-filter", "-f"]
+
+# For a tool with text options: its options that take no value (its own help's
+# switches). A word right after any other option word may be that option's
+# value (tshark -r <file>), so a text option there is read as any word is
+tool_no_value_options:
+  tshark:
+    - "-2"
+    - "-D"
+    - "--list-interfaces"
+    - "-g"
+    - "-h"
+    - "--help"
+    - "-I"
+    - "--monitor-mode"
+    - "-l"
+    - "-L"
+    - "--list-data-link-types"
+    - "-p"
+    - "--no-promiscuous-mode"
+    - "-P"
+    - "--print"
+    - "-q"
+    - "-Q"
+    - "-v"
+    - "--version"
+    - "-V"
+    - "-x"
+    - "--list-time-stamp-types"
+    - "--no-optimize"
+    - "--color"
+    - "--no-duplicate-keys"
+    - "--json-compact"
+    - "--print-timers"
+
+# Options that take a name:value preference: a value whose name has "file" in
+# it, any case (tshark -o tls.debug_file:x), is a path written to, held as an
+# output, given separately, attached or at the end of a cluster. One that is
+# read (tls.keylog_file) is held the same way
+tool_preference_flags:
+  tshark: ["-o"]
+
+# An accident guard by name.
 denied_binaries:
   # Filesystem destruction — no forensic use, no unblocked equivalent
   - "mkfs"
@@ -100,12 +443,28 @@ denied_binaries:
   - "mkfs.xfs"
   - "mkfs.btrfs"
   - "mkfs.ntfs"
+  - "mkfs.fat"
+  - "mkfs.vfat"
+  - "mkfs.msdos"
+  - "mkfs.exfat"
+  - "mke2fs"
+  - "mkfs.ext2"
+  - "mkfs.ext3"
+  - "mkfs.bfs"
+  - "mkfs.cramfs"
+  - "mkfs.f2fs"
+  - "mkfs.jffs2"
+  - "mkfs.minix"
+  - "mkfs.ubifs"
+  - "mkntfs"
+  - "mkdosfs"
   # System state — no forensic use
   - "shutdown"
   - "reboot"
   - "poweroff"
   - "halt"
   - "init"
+  - "telinit"
   # Process termination — timeouts handle hung tools
   - "kill"
   - "killall"
@@ -116,3 +475,131 @@ denied_binaries:
   # Raw sockets — no forensic use via run_command
   - "nc"
   - "ncat"
+  - "netcat"
+  - "nc.openbsd"
+  # Programs that start the program their arguments name: the checks look past
+  # sudo, timeout, nice, nohup, stdbuf and time only, so what these start would
+  # skip the checks kept for it. dotnet is held in run_command instead (an EZ
+  # tool's .dll only, judged as that tool)
+  - "setsid"
+  - "chrt"
+  - "ionice"
+  - "taskset"
+  - "flock"
+  - "nsenter"
+  - "unshare"
+  - "chroot"
+  - "runuser"
+  - "su"
+  - "pkexec"
+  - "sg"
+  - "setpriv"
+  - "prlimit"
+  - "fakeroot"
+  - "bwrap"
+  - "systemd-run"
+  - "script"
+  - "watch"
+  - "strace"
+  - "gdb"
+  - "perf"
+  - "busybox"
+  - "capsh"
+  - "start-stop-daemon"
+  - "setarch"
+  - "linux32"
+  - "linux64"
+  - "dbus-launch"
+  - "dbus-run-session"
+  - "tmux"
+  - "docker"
+  - "run-parts"
+  - "npx"
+  - "uv"
+  # on SIFT too, each by its manual: the program its arguments name
+  - "ssh-agent"
+  - "systemd-cat"
+  - "aa-exec"
+  - "hwloc-bind"
+  - "uclampset"
+  - "runcon"
+  - "systemd-inhibit"
+  - "logsave"
+  - "memusage"
+  - "sotruss"
+  - "luit"
+  - "pasuspender"
+  - "padsp"
+  - "openvt"
+  - "gnome-session-inhibit"
+  - "debconf"
+  - "debconf-apt-progress"
+  - "fstab-decode"
+  - "i386"     # setarch's names
+  - "x86_64"
+  - "winedbg"  # wine's programs
+  - "msiexec"
+  - "regsvr32"
+  # ... or a program an option's value names
+  - "fcgistarter"
+  - "rotatelogs"
+  - "make-first-existing-target"
+  - "run-with-aspell"
+  - "stunnel3"
+  - "keyctl"
+  - "gnome-terminal"
+  - "x-terminal-emulator"
+  - "wpa_cli"
+  # ... and, with no manual to read, by what they are
+  - "gdbtui"
+  - "runc"
+  - "rootlesskit"
+  - "dockerd-rootless.sh"
+  - "cautious-launcher"
+  - "kshell5"
+  - "kdeinit5_wrapper"
+  - "kwrapper5"
+  # The list is what the system folders hold, read from the manuals' synopses.
+  #
+  # its programs' arguments come from its input
+  - "xargs"
+  # they run a program file
+  - "wine"
+  - "mono"
+  # not on SIFT: refused by exact name
+  - "doas"
+  - "numactl"
+  - "nocache"
+  - "unbuffer"
+  - "faketime"
+  - "fakechroot"
+  - "proot"
+  - "firejail"
+  - "parallel"
+  - "ltrace"
+  - "valgrind"
+  - "catchsegv"
+  - "cpulimit"
+  - "schedtool"
+  - "xvfb-run"
+  - "torsocks"
+  - "proxychains"
+  - "proxychains4"
+  - "sshpass"
+  - "expect"
+  - "screen"
+  - "chpst"
+  - "softlimit"
+  - "tini"
+  - "dumb-init"
+  - "pipx"
+  - "podman"
+  # user-mode emulators: they run the program file their arguments name
+  - "qemu-x86_64"
+  - "qemu-i386"
+  - "qemu-aarch64"
+  - "qemu-arm"
+  - "qemu-x86_64-static"
+  - "qemu-i386-static"
+  - "qemu-aarch64-static"
+  - "qemu-arm-static"

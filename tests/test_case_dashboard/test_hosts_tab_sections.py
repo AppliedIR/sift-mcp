@@ -31,7 +31,7 @@ def _run(body, hosts=None, findings=()):
     """Run `body` (async) against the page's Hosts code; it prints its result."""
     node = shutil.which("node") or pytest.skip("node isn't installed")
     fns = "".join(_fn(n) for n in (
-        "safeStr", "escapeHtml", "escapeAttr", "hostsHeaderHtml", "hostListSubText", "hostListRowsHtml",
+        "safeStr", "shownText", "escapeRaw", "escapeHtml", "escapeAttr", "hostsHeaderHtml", "hostListSubText", "hostListRowsHtml",
         "hostListPagerHtml", "hostRowsHtml", "hostPagerHtml", "hostDraftHtml", "renderHosts",
         "hostDecide", "impactedHosts", "impactedHostsHtml", "renderImpactedHosts",
         "formatTimeShort"))  # fmt: skip

@@ -53,16 +53,11 @@ WRAPPER = textwrap.dedent(
     with open(os.environ["FETCH_TEST_SOURCES"]) as f:
         for key, fields in json.load(f).items():
             update_sources.SOURCES.setdefault(key, {}).update(fields)
-    fail = os.environ.get("FETCH_TEST_FAIL_INSTALL")
-    if fail:
-        failed = []
-
+    if os.environ.get("FETCH_TEST_FAIL_INSTALL"):
         def _failing(real):
             def move(src, dst, *args, **kwargs):
                 parent = Path(src).parent
-                built = parent.name == "db" and parent.parent.name.startswith(".fetch-")
-                if built or (failed and fail == "undo"):
-                    failed.append(src)
+                if parent.name == "db" and parent.parent.name.startswith(".fetch-"):
                     raise OSError(28, "No space left on device", str(dst))
                 return real(src, dst, *args, **kwargs)
 
@@ -434,48 +429,20 @@ def test_a_second_fetch_over_the_dbs_the_first_wrote_exits_0(tmp_path, home):
     assert run.returncode == 0, _tail(run)
 
 
-# --- an install that fails part way is undone --------------------------------
+# --- an install that fails part way keeps work/ ------------------------------
 
 
-def _snapshot(root: Path) -> dict[str, str]:
-    """Each path under data/: its bytes' sha256, or "dir"."""
-    data = root / "data"
-    return {
-        p.relative_to(data).as_posix(): (
-            "dir" if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest()
-        )
-        for p in sorted(data.rglob("*"))
-    }
-
-
-def _installed_over(tmp: Path, home: Path, fail: str):
-    """An old clone, every DB and no licence dir in data/, then a fetch whose
-    move of a built DB into data/ fails; returns the tree, data/ before, the run."""
-    _upstreams(tmp, home)
-    root = _tree(tmp)
+def test_a_failed_install_keeps_the_replaced_files_and_says_so(tmp_path, home):
+    """An old clone and every DB in data/; the clones and licence dirs are in,
+    then a DB move fails: the run names the dir holding the files it replaced,
+    keeps it, and never says nothing changed."""
+    _upstreams(tmp_path, home)
+    root = _tree(tmp_path)
     _old_clone(root, "LOLBAS")
     _plant_dbs(root)
-    before = _snapshot(root)
-    return root, before, _fetch(tmp, root, fail=fail)
-
-
-def test_a_failed_install_puts_back_everything_it_moved(tmp_path, home):
-    """The clones and licence dirs are in, then a DB move fails: each move is
-    undone, so data/ is byte-equal to before and the run says nothing changed."""
-    root, before, run = _installed_over(tmp_path, home, "install")
-    after = _snapshot(root)
-    paths = sorted(before.keys() | after.keys())
-    assert [p for p in paths if before.get(p) != after.get(p)] == [], _tail(run)
+    run = _fetch(tmp_path, root, fail="install")
     assert run.returncode == 1, _tail(run)
     assert len(_errors_naming(run, "installing into data/ failed: ")) == 1, _tail(run)
-    assert run.stdout.splitlines()[-1] == "Nothing in data/ was changed.", _tail(run)
-
-
-def test_a_failed_undo_keeps_the_replaced_files_and_says_so(tmp_path, home):
-    """The undo of a failed install fails too: the run names the dir holding the
-    files it replaced, keeps it, and never says nothing changed."""
-    _, _, run = _installed_over(tmp_path, home, "undo")
-    assert run.returncode == 1, _tail(run)
     lines = run.stdout.splitlines()
     assert "ERROR: data/ may be partly changed" in lines, _tail(run)
     assert "Nothing in data/ was changed." not in lines, _tail(run)

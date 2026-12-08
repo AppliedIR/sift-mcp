@@ -15,11 +15,13 @@ from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 from sift_common import file_identity as fi
 from sift_common import host_proposal as hp
+from sift_common import show_tool_replies
 from sift_common.approvals import mark_approvals
 from sift_common.audit import AuditWriter, resolve_examiner
 from sift_common.host_identity import HostLogError, ensure_case_uuid
 from sift_common.instructions import CASE_MCP as _INSTRUCTIONS
 from sift_common.oplog import setup_logging
+from sift_common.urls import url_host
 from vhir_cli.case_io import (
     bundle_too_deep as _bundle_too_deep,
 )
@@ -61,6 +63,12 @@ _ACTIVE_CASE_FILE = Path.home() / ".vhir" / "active_case"
 _MAX_NAME = 200
 _MAX_TEXT = 10_000
 _MAX_SHORT = 200
+# The case start's one owner is the vhir-start-case procedure
+_CASE_START = (
+    "Follow the vhir-start-case procedure (vhir skills, else get_procedure): it "
+    "asks for context, surveys and unpacks the evidence and shows you the "
+    "inventory before analysis."
+)
 
 
 def _wintools_configured() -> bool:
@@ -350,9 +358,7 @@ def create_server() -> FastMCP:
             if hint:
                 result["host_list_hint"] = hint
             result["next_steps"] = [
-                "Ask the examiner what triggered this investigation",
-                "Survey evidence: ls evidence/",
-                "If OpenSearch tools available: offer to ingest evidence",
+                _CASE_START,
                 "Run idx_case_summary for scope overview",
                 "Procedures: the vhir skills, else get_procedure (forensic-mcp)",
             ]
@@ -421,13 +427,10 @@ def create_server() -> FastMCP:
             if importlib.util.find_spec("opensearch_mcp") is not None:
                 result["opensearch_hint"] = (
                     "OpenSearch MCP tools are available. Call idx_case_summary "
-                    "to see what's indexed, or offer to ingest new evidence."
+                    "to see what's indexed; new evidence goes through the "
+                    "vhir-start-case inventory and checkpoint."
                 )
-            result["next_steps"] = [
-                "Ask the examiner for investigation context",
-                "Survey evidence: ls evidence/",
-                "Follow the INVESTIGATION STARTUP sequence in your instructions",
-            ]
+            result["next_steps"] = [_CASE_START]
             return result
         except (ValueError, OSError, HostLogError) as e:
             return {"error": str(e)}
@@ -452,9 +455,10 @@ def create_server() -> FastMCP:
     def case_status(case_id: str = "") -> dict:
         """Get detailed status of a case including finding counts,
         timeline entries, and TODO progress. Defaults to the active
-        case if no case_id is provided. The counts are by status;
-        `warning` names any APPROVED finding or event whose approval
-        doesn't verify (treat it as not approved). It reports the host
+        case if no case_id is provided. The approved counts are of
+        approvals that verify; the other counts are by status. `warning`
+        names any APPROVED finding or event whose approval doesn't verify,
+        UNANCHORED included (treat it as not approved). It reports the host
         list: `host_list` {count, examiner, t} when the case has one,
         `host_list_hint` when it has none, or `host_list_error` when it
         can't be read."""
@@ -463,8 +467,13 @@ def create_server() -> FastMCP:
         try:
             case_dir = _resolve_case_dir(case_id)
             result = _case_status_data(case_dir)
+            verified = {"finding": 0, "timeline": 0}
             warning = mark_approvals(case_dir, _load_findings(case_dir),
-                                     timeline=_load_timeline(case_dir))  # fmt: skip
+                                     timeline=_load_timeline(case_dir),
+                                     verified=verified)  # fmt: skip
+            # Approved means approved as recorded, not file status
+            result["finding_approved"] = verified["finding"]
+            result["timeline_approved"] = verified["timeline"]
             if warning:
                 result["warning"] = warning
             result.update(host_list_status(case_dir))
@@ -553,20 +562,22 @@ def create_server() -> FastMCP:
     # ------------------------------------------------------------------
     @server.tool()
     def export_bundle(since: str = "") -> dict:
-        """Export case findings and timeline as a JSON bundle for
+        """Export case findings, timeline and IOCs as a JSON bundle for
         collaboration. Optionally filter to items modified since a
-        given ISO timestamp.
+        given ISO timestamp. Each APPROVED item carries
+        `approval_verification`; `warning` names any that doesn't verify.
 
         WARNING: Returns full case data which may be large (30,000+ tokens).
         For investigation status, use case_status instead."""
         try:
             case_dir = _resolve_case_dir()
             result = _export_bundle(case_dir, since=since)
-            # an exported APPROVED finding or event carries whether it verifies
+            # an exported APPROVED finding, event or IOC carries whether it verifies
             unverified = mark_approvals(
                 case_dir,
                 result.get("findings", []),
                 timeline=result.get("timeline", []),
+                iocs=result.get("iocs", []),
             )
             outcome = audit.record(
                 tool="export_bundle",
@@ -574,6 +585,7 @@ def create_server() -> FastMCP:
                 result_summary={
                     "findings": len(result.get("findings", [])),
                     "timeline": len(result.get("timeline", [])),
+                    "iocs": len(result.get("iocs", [])),
                 },
             )
             outcome.note(result)
@@ -731,6 +743,7 @@ def create_server() -> FastMCP:
         hook_audit_id: str = "",
         input_files: list[str] | None = None,
         output_files: list[str] | None = None,
+        supersedes: list[str] | None = None,
     ) -> dict:
         """Record a tool execution performed outside this MCP server
         (e.g., via Bash or another backend). Response includes an audit_id
@@ -741,14 +754,16 @@ def create_server() -> FastMCP:
 
         The entry is recorded as declared: what you report, not checked
         against what ran. Registered evidence named in input_files links by
-        its registered path; any other file named is hashed as it is now.
-        A relative path in input_files or output_files resolves against the
+        its registered path; any other file named is hashed as it is now. A
+        folder in output_files is recorded as its files (not those a symlink
+        names). A relative path in input_files or output_files resolves against the
         active case folder here; run_command resolves one against its op
         folder, and evidence_register against the case folder. The reply's
         files_warning names each input_files or output_files entry recorded
-        without a hash; for a folder, name each of its files. When the call
-        isn't recorded, its status is not_recorded and its note says it can't
-        be cited.
+        without a hash; for a folder it can't record as its files (empty,
+        outside the case, a symlink, or over the cap), name each one. When
+        the call isn't recorded, its status is not_recorded and its note says
+        it can't be cited.
 
         Args:
             command: The command that was executed.
@@ -762,6 +777,11 @@ def create_server() -> FastMCP:
                 stays declared either way.
             input_files: Files the command read (for provenance chain).
             output_files: Files the command produced.
+            supersedes: audit_ids of your earlier log_external_action entries
+                this one corrects (a file declared from the wrong input, say).
+                Each one named that recorded the same file is no longer its
+                origin; a run_command entry never is replaced. The file
+                stays declared, traced through this entry's input_files.
         """
         _validate_str_length(command, "command", _MAX_TEXT, free_text=True)
         _validate_str_length(
@@ -769,6 +789,13 @@ def create_server() -> FastMCP:
         )
         _validate_str_length(purpose, "purpose", _MAX_TEXT, free_text=True)
         _validate_str_length(analyst_override, "analyst_override", _MAX_SHORT)
+        supersedes = list(supersedes or [])
+        if len(supersedes) > 50 or not all(
+            isinstance(s, str) and s for s in supersedes
+        ):
+            raise ValueError("supersedes: up to 50 audit_ids, each a non-empty string")
+        for s in supersedes:
+            _validate_str_length(s, "supersedes", _MAX_SHORT)
 
         provenance_warning = ""
         if output_files and not input_files:
@@ -853,12 +880,29 @@ def create_server() -> FastMCP:
                 registered.append(reg)
             elif "st_dev" not in rec or "sha256" not in rec:
                 unhashed.append(f)
-        outputs = [
-            {"path": f}
-            if f in unopenable
-            else file_place.output_record(case_dir, f, "log_external_action")
-            for f in output_files
-        ]
+        # A folder in the case is recorded as its files, when it has 1 to
+        # FOLDER_FILES of them; any other, unhashed, as before. Each expanded
+        # folder is named (`folders`): its members never compete with an
+        # earlier record of the same file. A file named twice (a folder and
+        # its subfolder, say) is recorded once
+        case_real = os.path.realpath(case_dir) if case_dir is not None else ""
+        outputs, expanded, why, seen = [], [], {}, set()
+        for f in output_files:
+            members = []
+            if f in unopenable:
+                outputs.append({"path": f})
+                continue
+            if (
+                case_real
+                and os.path.isdir(f)
+                and not os.path.islink(f)
+                and os.path.commonpath([os.path.realpath(f), case_real]) == case_real
+            ):
+                members, why[f] = file_place.folder_files(f)
+                expanded += [os.path.realpath(f)] if members else []
+            new = [p for p in members or [f] if os.path.realpath(p) not in seen]
+            seen.update(map(os.path.realpath, new))
+            outputs += file_place.output_records(case_dir, new, "log_external_action")  # fmt: skip
         unhashed += [
             o["path"] for o in outputs if "st_dev" not in o or "sha256" not in o
         ]
@@ -871,6 +915,10 @@ def create_server() -> FastMCP:
             fields["input_registered"] = registered
         if outputs:
             fields["outputs"] = outputs
+        if supersedes:
+            fields["supersedes"] = supersedes
+        if expanded:
+            fields["folders"] = expanded
 
         outcome = audit.record(
             tool="log_external_action",
@@ -904,6 +952,8 @@ def create_server() -> FastMCP:
             else "declared: as reported; with no audit_id it can't be cited",
         }
         outcome.note(result)
+        if supersedes:
+            result["supersedes"] = supersedes  # a server that drops it says nothing
         if provenance_warning:
             result["provenance_warning"] = provenance_warning
         # each with the kernel's reason when it opens nothing there
@@ -917,11 +967,16 @@ def create_server() -> FastMCP:
                 + ", ".join(unhashed)
                 + "."
                 + "".join(
-                    f" {d} is a folder: its files weren't recorded. Name each one "
-                    "in output_files; until then this step can't be cited by its "
-                    "output_summary."
+                    f" {d} is a folder"
+                    + (
+                        f" of {why[d]}: none of its files were recorded."
+                        if why.get(d)
+                        else ": its files weren't recorded."
+                    )
+                    + " Name each one in output_files; until then this step "
+                    "can't be cited by its output_summary."
                     for d in folders
-                )
+                )  # fmt: skip
             )
         elif unhashed:
             result["files_warning"] = (
@@ -1035,8 +1090,10 @@ def create_server() -> FastMCP:
 
         if host == "0.0.0.0":
             host = "127.0.0.1"
+        elif host == "::":  # the gateway listens on "::" for IPv6 only
+            host = "::1"
 
-        url = f"{scheme}://{host}:{port}/portal/"
+        url = f"{scheme}://{url_host(host)}:{port}/portal/"
 
         # Append bearer token as URL fragment, matching current examiner
         api_keys = config.get("api_keys", {})
@@ -1109,6 +1166,7 @@ def create_server() -> FastMCP:
         outcome.note(result)
         return result
 
+    show_tool_replies(server, exact=("export_bundle",))  # its records are hashed
     return server
 
 

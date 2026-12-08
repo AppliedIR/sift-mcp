@@ -38,6 +38,7 @@ EXAMINER_NAME=""
 CLIENT=""
 TORCH_FLAG=""  # cpu or gpu: the PyTorch build, given on the command line
 INSTALL_EZ=true  # Eric Zimmerman's tools that sift-mcp calls (--no-ez-tools: none)
+SETUP_ARGS=("$@")  # the lock-held text's re-run
 
 for arg in "$@"; do
     case "$arg" in
@@ -73,7 +74,7 @@ for arg in "$@"; do
             echo "Options:"
             echo "  --remote          Enable TLS + bind 0.0.0.0 (for remote clients)"
             echo "  --examiner=NAME   Set examiner identity (non-interactive)"
-            echo "  --client=CLIENT   Set LLM client (claude-code, codex, librechat, other)"
+            echo "  --client=CLIENT   Set LLM client (claude-code, codex, librechat)"
             echo "  --install-dir=X   Override source clone dir (default: ~/.vhir/src/sift-mcp)"
             echo "  --venv=X          Override venv path (default: ~/.vhir/venv)"
             echo "  --port=N          Override gateway port (default: 4508)"
@@ -321,22 +322,37 @@ if ${UNINSTALL_MODE:-false}; then
         echo ""
     fi
 
-    # [5] Shell profile
-    SHELL_RC=""
-    if [[ -f "$HOME/.bashrc" ]]; then SHELL_RC="$HOME/.bashrc";
-    elif [[ -f "$HOME/.zshrc" ]]; then SHELL_RC="$HOME/.zshrc"; fi
-
-    if [[ -n "$SHELL_RC" ]] && grep -q "Valhuntir" "$SHELL_RC" 2>/dev/null; then
+    # [5] Shell profile: Valhuntir's block and an older install's lines, in every file
+    OLD_RC='^export VHIR_(EXAMINER|CASES_DIR)=[^$]*$|  # vhir-(path|gateway-ca)$|register-python-argcomplete vhir'
+    RC_FILES=()
+    for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.zshenv"; do
+        grep -qE "^# (BEGIN|END) Valhuntir managed block|^# (Valhuntir|ValiHuntIR) Platform\$|$OLD_RC" "$rc" 2>/dev/null && RC_FILES+=("$rc")
+    done
+    if (( ${#RC_FILES[@]} > 0 )); then
         echo -e "${BOLD}[5] Shell profile${NC}"
-        echo "    File: $SHELL_RC"
-        echo "    Lines: VHIR_EXAMINER, VHIR_CASES_DIR, PATH, argcomplete"
+        printf '    File: %s\n' "${RC_FILES[@]}"
+        echo "    Lines: Valhuntir's block; VHIR_EXAMINER, VHIR_CASES_DIR, PATH, CA, argcomplete"
         echo ""
-        if prompt_yn_strict "    Remove Valhuntir lines from $SHELL_RC?"; then
-            sed -i --follow-symlinks '/# Valhuntir Platform/d' "$SHELL_RC"
-            sed -i --follow-symlinks '/^export VHIR_EXAMINER=/d' "$SHELL_RC"
-            sed -i --follow-symlinks '/^export VHIR_CASES_DIR=/d' "$SHELL_RC"
-            sed -i --follow-symlinks '/# vhir-path/d' "$SHELL_RC"
-            sed -i --follow-symlinks '/register-python-argcomplete vhir/d' "$SHELL_RC"
+        if prompt_yn_strict "    Remove Valhuntir lines from these files?"; then
+            for rc in "${RC_FILES[@]}"; do
+                # a BEGIN with no END would take every line after it: leave that file
+                n=$(awk '/^# BEGIN Valhuntir managed block/ && !s { s = 1; n = NR }
+                    s && /^# END Valhuntir managed block/ { s = 0 }
+                    END { if (s) print n }' "$rc")
+                if [[ -n "$n" ]]; then
+                    warn "$rc line $n: '# BEGIN Valhuntir managed block' has no END line: this file is left unchanged; remove the block by hand"
+                    continue
+                fi
+                tmp=$(mktemp)
+                awk -v old="$OLD_RC" '/^# BEGIN Valhuntir managed block/ { s = 1 }
+                    s { if (/^# END Valhuntir managed block/) s = 0; next }
+                    /^# (Valhuntir|ValiHuntIR) Platform$/ { b = ""; next }
+                    $0 ~ old { next }
+                    /^$/ { b = b "\n"; next }
+                    { printf "%s%s\n", b, $0; b = "" }
+                    END { printf "%s", b }' "$rc" > "$tmp" && cat "$tmp" > "$rc"
+                rm -f "$tmp"
+            done
             ok "Shell profile cleaned."
         else
             info "Skipped. Remove manually if needed."
@@ -374,7 +390,7 @@ if ${UNINSTALL_MODE:-false}; then
     VHIR_DIR="$HOME/.vhir"
     if [[ -d "$VHIR_DIR" ]]; then
         EXCLUDE_ARGS=()
-        $KEPT_VENV && EXCLUDE_ARGS+=(! -name "venv")
+        $KEPT_VENV && EXCLUDE_ARGS+=(! -name "venv" ! -name "python")
         $KEPT_SRC  && EXCLUDE_ARGS+=(! -name "src")
         EXCLUDE_ARGS+=(! -name gateway.yaml ! -name manifest.json ! -name config.yaml ! -name opensearch.yaml ! -name tls)
 
@@ -498,55 +514,19 @@ echo ""
 
 header "Checking Prerequisites"
 
-# Python 3.10+
+# Python: the venv block picks the venv's interpreter with
+# deps/python-choice.sh (a final 3.11+ in /usr/bin, else a private 3.12).
 PYTHON=""
-for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
-    if command -v "$candidate" &>/dev/null; then
-        PY_MAJOR=$("$candidate" -c 'import sys; print(sys.version_info.major)' 2>/dev/null) || continue
-        PY_MINOR=$("$candidate" -c 'import sys; print(sys.version_info.minor)' 2>/dev/null) || continue
-        if (( PY_MAJOR == 3 && PY_MINOR >= 10 )); then
-            PYTHON=$(command -v "$candidate")
-            break
-        fi
-    fi
-done
 
-if [[ -z "$PYTHON" ]]; then
-    err "Python 3.10+ required. Found candidates:"
-    for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
-        command -v "$candidate" &>/dev/null && echo "  $candidate: $($candidate --version 2>&1)"
-    done
-    echo "  Install: sudo apt install python3.11 python3.11-venv"
-    exit 1
-fi
-
-PY_VERSION=$($PYTHON -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-ok "Python $PY_VERSION ($PYTHON)"
-
-# pip
-if $PYTHON -m pip --version &>/dev/null; then
-    ok "pip available"
-else
-    err "pip not found"
-    echo "  Install: sudo apt install python3-pip"
-    exit 1
-fi
-
-# uv (or venv fallback check — uv is installed in Phase 4 if missing)
+# uv makes the venv; it is installed in Phase 4 if missing
 if command -v uv &>/dev/null; then
     ok "uv available"
-elif $PYTHON -m venv --help &>/dev/null 2>&1; then
-    ok "venv available (uv will be installed in Phase 4)"
+elif command -v curl &>/dev/null || command -v wget &>/dev/null; then
+    ok "uv will be installed in Phase 4"
 else
-    # Neither uv nor python3-venv — uv will be auto-installed in Phase 4,
-    # but warn if curl/wget are also missing (uv install needs one of them)
-    if command -v curl &>/dev/null || command -v wget &>/dev/null; then
-        ok "uv will be installed in Phase 4"
-    else
-        err "Neither uv, python3-venv, curl, nor wget found"
-        echo "  Install curl: sudo apt install curl"
-        exit 1
-    fi
+    err "Neither uv, curl, nor wget found"
+    echo "  Install curl: sudo apt install curl"
+    exit 1
 fi
 
 # git
@@ -567,11 +547,11 @@ else
     exit 1
 fi
 
-# bubblewrap + socat (required for Claude Code kernel sandbox)
+# bubblewrap + socat (kernel sandbox: required for Claude Code; Codex bundles its own bwrap and can use the system one)
 if command -v bwrap &>/dev/null; then
     ok "bubblewrap (bwrap) available"
 else
-    info "Installing bubblewrap (required for Claude Code kernel sandbox)..."
+    info "Installing bubblewrap (kernel sandbox for Claude Code and Codex)..."
     if sudo apt-get install -y bubblewrap &>/dev/null; then
         ok "bubblewrap installed"
     else
@@ -1066,13 +1046,80 @@ ensure_uv() {
 ensure_uv
 
 # Older uv installs from the lock without checking its hashes, and says
-# nothing; --torch-backend (the CPU PyTorch lock) first appears in 0.6.9.
+# nothing; --torch-backend (the CPU PyTorch lock) first appears in 0.6.9 and
+# `python install --no-bin` (the private Python) in 0.8.0.
 UV_VERSION=$(uv --version 2>/dev/null | awk '{print $2}')
-if ! awk -v v="${UV_VERSION:-0}" 'BEGIN { split(v, p, "."); a = p[1] + 0; b = p[2] + 0; c = p[3] + 0
-        exit !(a > 0 || b > 6 || (b == 6 && c >= 9)) }'; then
-    err "uv ${UV_VERSION:-unknown} is older than 0.6.9, which this installer needs for --torch-backend and hash checks."
+if ! awk -v v="${UV_VERSION:-0}" 'BEGIN { split(v, p, "."); exit !(p[1] + 0 > 0 || p[2] + 0 >= 8) }'; then
+    err "uv ${UV_VERSION:-unknown} is older than 0.8.0, which this installer needs for a private Python, --torch-backend and hash checks."
     echo "  Update it: uv self update   (or reinstall: curl -LsSf https://astral.sh/uv/install.sh | sh)"
     exit 1
+fi
+
+# --- The venv's Python ---
+# A missing dependency lock stops setup before any Python is picked,
+# downloaded or rebuilt on (the lock step below needs it too).
+DEPS_LOCK="$INSTALL_DIR/deps/vhir.lock"
+if [[ "${TORCH_VARIANT:-}" == cpu ]]; then
+    DEPS_LOCK="$INSTALL_DIR/deps/vhir-cpu.lock"
+fi
+if [[ ! -f "$DEPS_LOCK" ]]; then
+    err "Dependency lock not found: $DEPS_LOCK"
+    exit 1
+fi
+
+VENV_DIR=$(realpath -m "$VENV_DIR")
+mkdir -p "$(dirname "$VENV_DIR")"
+
+# The venv's interpreter comes from deps/python-choice.sh. install.lock is held
+# for the rest of this run; a rebuild an earlier run left part-way is put back
+# first, and what a finished one left of its old venv is removed.
+source "$INSTALL_DIR/deps/python-choice.sh"
+pc_rerun "$INSTALL_DIR/setup-sift.sh" ${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"}
+SETUP_RERUN=$REPLY  # the lock's and the process check's refusals end with it
+pc_lock "$SETUP_RERUN" || exit 1
+pc_resume "$VENV_DIR"
+
+# A folder that is neither a venv nor empty gets no Python: the venv step
+# stops on it before anything is picked or downloaded.
+NOT_A_VENV=false
+if [[ -d "$VENV_DIR" && ! -f "$VENV_DIR/bin/python" && ! -f "$VENV_DIR/pyvenv.cfg" ]] \
+    && [[ -n "$(find "$VENV_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    NOT_A_VENV=true
+fi
+
+if [[ $NOT_A_VENV == false ]] \
+    && { [[ ! -f "$VENV_DIR/bin/python" ]] || ! pc_main check "$VENV_DIR"; }; then
+    if ! pc_pick; then
+        err "No final Python 3.11 or 3.12 in /usr/bin, and a private Python 3.12 could not be downloaded"
+        exit 1
+    fi
+    PYTHON=$PC_PYTHON
+    if [[ $PC_KIND == system ]] && ! "$PYTHON" -m pip --version &>/dev/null; then
+        err "pip not found for $PYTHON"
+        echo "  Install: sudo apt install python3-pip"
+        exit 1
+    fi
+    ok "Python $PYTHON"
+elif [[ $NOT_A_VENV == false ]]; then
+    # A kept venv on 3.13 or later: kept, and said once
+    pc_untested "$VENV_DIR"
+    if [[ -n $REPLY ]]; then warn "$REPLY"; fi
+fi
+
+# A rebuilt venv gets opencti-mcp again when the old one had it (the OpenCTI
+# step below), with no question: gateway.yaml's threatintel entry runs it. The
+# old venv's python may not run (an OS upgrade removed it), so its dist-info
+# is looked for, before the rebuild moves the old venv or the venv step
+# removes it.
+OPENCTI_KEPT=false
+for _dist in "$VENV_DIR"/lib/python*/site-packages/opencti_mcp-*.dist-info; do
+    if [[ -d "$_dist" ]]; then
+        OPENCTI_KEPT=true
+    fi
+done
+if [[ -f "$VENV_DIR/bin/python" ]] && ! pc_main check "$VENV_DIR"; then
+    info "Rebuilding the virtual environment at $VENV_DIR on $PYTHON..."
+    pc_rebuild "$VENV_DIR" "$PYTHON" "$SETUP_RERUN" || exit 1
 fi
 
 # Every third-party package is installed at the version and hash in the lock
@@ -1101,9 +1148,6 @@ torch_index_hint() {
 }
 
 # --- Virtual environment ---
-VENV_DIR=$(realpath -m "$VENV_DIR")
-mkdir -p "$(dirname "$VENV_DIR")"
-
 if [[ -d "$VENV_DIR" && ! -f "$VENV_DIR/bin/python" ]]; then
     if [[ -f "$VENV_DIR/pyvenv.cfg" ]]; then
         warn "Broken virtual environment detected at $VENV_DIR — recreating..."
@@ -1117,7 +1161,7 @@ fi
 
 if [[ ! -d "$VENV_DIR" ]]; then
     info "Creating virtual environment at $VENV_DIR..."
-    if ! uv venv "$VENV_DIR" --python "$PYTHON" --seed --quiet; then
+    if ! uv venv "$VENV_DIR" --python "$PYTHON" --no-python-downloads --seed --quiet; then
         err "Failed to create virtual environment"
         exit 1
     fi
@@ -1206,11 +1250,16 @@ fi
 # --- OpenSearch MCP (evidence indexing — optional) ---
 OPENSEARCH_SETUP_FAILED=""  # the setup script to re-run, if it ran and failed
 OPENSEARCH_SNAPSHOTS_FAILED=""  # the same, when only its snapshots weren't set up
-# setup-opensearch.sh exits 3 when OpenSearch runs but its snapshots aren't set up
+OPENSEARCH_KEPT_DATA=""  # the same, when it stopped over kept data with no opensearch.yaml
+# setup-opensearch.sh exits 3 when OpenSearch runs but its snapshots aren't set
+# up, and 4 when it has data but no opensearch.yaml (it writes no new password)
 opensearch_setup_failed() {
     if [ "$1" -eq 3 ]; then
         warn "OpenSearch is running, but its snapshots aren't set up (see above)."
         OPENSEARCH_SNAPSHOTS_FAILED="$SETUP_OS_SCRIPT"
+    elif [ "$1" -eq 4 ]; then
+        warn "OpenSearch setup stopped: it has data but no ~/.vhir/opensearch.yaml (see above)."
+        OPENSEARCH_KEPT_DATA="$SETUP_OS_SCRIPT"
     else
         warn "OpenSearch setup failed. Run manually: $SETUP_OS_SCRIPT"
         OPENSEARCH_SETUP_FAILED="$SETUP_OS_SCRIPT"
@@ -1299,8 +1348,9 @@ fi
 # --- OpenCTI (optional) ---
 # Installed with the lock like everything else. Reinstalled whenever it's
 # already there, so an install from before keeps its dependencies at the
-# lock's versions.
-if $INSTALL_OPENCTI || uv pip show --python "$VENV_PYTHON" opencti-mcp &>/dev/null; then
+# lock's versions; a rebuilt venv gets it again when the old one had it.
+if $INSTALL_OPENCTI || $OPENCTI_KEPT \
+    || uv pip show --python "$VENV_PYTHON" opencti-mcp &>/dev/null; then
     info "Installing opencti-mcp..."
     if ! uv pip install --python "$VENV_PYTHON" --quiet "${LOCKED[@]}" -e "$INSTALL_DIR/packages/opencti"; then
         warn "opencti install failed. Continuing without it."
@@ -1320,6 +1370,8 @@ if ! "$VENV_PYTHON" "$INSTALL_DIR/deps/check-lock.py" --final --lock "$LOCK"; th
     err "Installed packages conflict (listed above)."
     exit 1
 fi
+# The new venv stays: the old one, the rebuild record and the traps go.
+pc_finish
 
 # =============================================================================
 # Phase 5: Smoke Tests
@@ -1641,24 +1693,6 @@ else
     chmod 600 "$VHIR_CONFIG"
 fi
 
-# Write VHIR_EXAMINER to shell profile
-SHELL_RC_EXAMINER=""
-if [[ -f "$HOME/.bashrc" ]]; then SHELL_RC_EXAMINER="$HOME/.bashrc";
-elif [[ -f "$HOME/.zshrc" ]]; then SHELL_RC_EXAMINER="$HOME/.zshrc"; fi
-
-if [[ -n "$SHELL_RC_EXAMINER" ]]; then
-    if grep -q "^export VHIR_EXAMINER=" "$SHELL_RC_EXAMINER" 2>/dev/null; then
-        sed -i --follow-symlinks "s/^export VHIR_EXAMINER=.*/export VHIR_EXAMINER=\"$EXAMINER_NAME\"/" "$SHELL_RC_EXAMINER"
-    else
-        # Prepend marker if not already present (Phase 12 will add PATH under it)
-        if ! grep -q "# Valhuntir Platform" "$SHELL_RC_EXAMINER" 2>/dev/null; then
-            echo "" >> "$SHELL_RC_EXAMINER"
-            echo "# Valhuntir Platform" >> "$SHELL_RC_EXAMINER"
-        fi
-        [[ -s "$SHELL_RC_EXAMINER" && -n "$(tail -c1 "$SHELL_RC_EXAMINER")" ]] && echo >> "$SHELL_RC_EXAMINER"
-        echo "export VHIR_EXAMINER=\"$EXAMINER_NAME\"" >> "$SHELL_RC_EXAMINER"
-    fi
-fi
 export VHIR_EXAMINER="$EXAMINER_NAME"
 
 # --- Signing passphrase and key ---
@@ -1735,6 +1769,44 @@ else
     ok "Token generated"
 fi
 
+# This box's address for a client of its gateway: one rule (sift_gateway.address) names it for
+# the certificate a fresh install makes, the join text and the local client's URL, so a URL
+# names the address its certificate was made for. Its warnings (a static IP it passes over)
+# show on stderr.
+gw_address() {  # gw_address BIND: the address, or nothing
+    "$VENV_PYTHON" -I -m sift_gateway.address "$1" || true
+}
+gw_url_host() {  # in a URL or scp, an IPv6 address goes in brackets (RFC 3986)
+    if [[ "$1" == *:* && "$1" != \[* ]]; then echo "[$1]"; else echo "$1"; fi
+}
+gw_cert() {  # the certificate the gateway serves: gateway.yaml's, else the installer's own
+    local cert
+    cert=$("$VENV_PYTHON" -I -c 'import os, sys, yaml
+g = (yaml.safe_load(open(sys.argv[1])) or {}).get("gateway") or {}
+print(os.path.expanduser((g.get("tls") or {}).get("certfile") or ""))' "$GATEWAY_CONFIG" 2>/dev/null) || cert=""
+    echo "${cert:-$HOME/.vhir/tls/gateway-cert.pem}"
+}
+cert_covers() {  # cert_covers ADDR: the gateway's certificate names ADDR
+    local cert out
+    cert=$(gw_cert)
+    if [[ "$1" == *:* || "$1" =~ ^[0-9.]+$ ]]; then
+        out=$(openssl x509 -in "$cert" -noout -checkip "$1" 2>/dev/null) || return 1
+    else
+        out=$(openssl x509 -in "$cert" -noout -checkhost "$1" 2>/dev/null) || return 1
+    fi
+    [[ "$out" == *" does match "* ]]
+}
+cert_not_covering() {  # cert_not_covering ADDR: the line for a kept certificate that doesn't name ADDR
+    warn "The existing certificate doesn't cover this machine's address ($1), so a client can't join with it."
+    if [[ "$(gw_cert)" == "$HOME/.vhir/tls/gateway-cert.pem" ]]; then
+        echo "  To make new certificates for this address, delete $HOME/.vhir/tls/ and run setup-sift.sh --remote again."
+    fi
+}
+sh_word() {  # one shell word, read back as it is: quoted only when it needs it (as shlex.quote)
+    local safe='^[A-Za-z0-9_@%+=:,./-]+$' sq="'" q="'\"'\"'"
+    if [[ "$1" =~ $safe ]]; then printf '%s' "$1"; else printf "'%s'" "${1//$sq/$q}"; fi
+}
+
 # =============================================================================
 # Phase 7b: Static IP Configuration (--remote only)
 # =============================================================================
@@ -1785,12 +1857,19 @@ if $REMOTE_MODE; then
     TLS_DIR="$HOME/.vhir/tls"
     mkdir -p "$TLS_DIR"
 
-    # Determine SAN entries — use static IP if configured, else detect
-    HOST_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1")
-    [[ -n "$STATIC_IP" ]] && HOST_IP="$STATIC_IP"
+    # SAN entries: the address the join text names (the gateway's bind, gateway.yaml's on a
+    # re-run, else the "0.0.0.0" this install writes), plus this box's name and loopback
+    TLS_BIND=$("$VENV_PYTHON" -I -c 'import sys, yaml
+print(((yaml.safe_load(open(sys.argv[1])) or {}).get("gateway") or {}).get("host") or "")' "$GATEWAY_CONFIG" 2>/dev/null) || TLS_BIND=""
+    HOST_IP=$(gw_address "${TLS_BIND:-0.0.0.0}")
     HOST_NAME=$(hostname 2>/dev/null || echo "localhost")
 
-    SAN="IP:$HOST_IP,DNS:$HOST_NAME,DNS:localhost,IP:127.0.0.1"
+    SAN="DNS:$HOST_NAME,DNS:localhost,IP:127.0.0.1"
+    if [[ "$HOST_IP" == *:* || "$HOST_IP" =~ ^[0-9.]+$ ]]; then
+        SAN="IP:$HOST_IP,$SAN"
+    elif [[ -n "$HOST_IP" ]]; then
+        SAN="DNS:$HOST_IP,$SAN"
+    fi
 
     if [[ -f "$TLS_DIR/ca-cert.pem" ]] && [[ -f "$TLS_DIR/gateway-cert.pem" ]]; then
         info "Existing TLS certificates found. Preserving."
@@ -1908,12 +1987,34 @@ for name, module in expected:
         config.setdefault("backends", {})[name] = entry
         added.append(name)
 
-if added:
-    with open(config_path, "w") as f:
+# An entry written before --deferred-tools (v0.5.x) names no mode, so
+# forensic-mcp starts in resources mode: give it the flag, and change nothing
+# else in it. An entry that names a mode (--resources: the examiner's choice)
+# is left as it is.
+fm = config.get("backends", {}).get("forensic-mcp")
+args = fm.get("args") if isinstance(fm, dict) else None
+flagged = (isinstance(args, list) and "forensic_mcp" in args
+           and not any(a in ("--resources", "--deferred-tools") for a in args))
+if flagged:
+    args.append("--deferred-tools")
+
+if added or flagged:
+    # It holds the gateway's key: only its owner's (0600) before anything is
+    # written, whatever its mode was
+    fd = os.open(config_path, os.O_WRONLY | os.O_CREAT, 0o600)
+    os.fchmod(fd, 0o600)
+    os.ftruncate(fd, 0)
+    with os.fdopen(fd, "w") as f:
         yaml.dump(config, f, default_flow_style=False, sort_keys=False)
-    for n in added:
-        print(f"  Added backend: {n}")
+    kind = "backends" if len(added) > 1 else "backend"
+    changed = [f"added {kind} {', '.join(added)}"] if added else []
+    if flagged:
+        changed.append("set forensic-mcp to tools mode (--deferred-tools)")
+    print(f"  Updated {config_path}: {'; '.join(changed)}."
+          " Comments in that file are not kept.")
 else:
+    # Nothing to write: the file it holds the key in is still only its owner's
+    os.chmod(config_path, 0o600)
     print("  All expected backends already present.")
 MERGE_EOF
 
@@ -1997,11 +2098,14 @@ for name, module in core_backends + optional:
         entry["env"]["OPENSEARCH_CONFIG"] = os.path.expanduser("~/.vhir/opensearch.yaml")
     config["backends"][name] = entry
 
-with open("$GATEWAY_CONFIG", "w") as f:
+# It holds the gateway's key: only its owner's (0600) before anything is written
+fd = os.open("$GATEWAY_CONFIG", os.O_WRONLY | os.O_CREAT, 0o600)
+os.fchmod(fd, 0o600)
+os.ftruncate(fd, 0)
+with os.fdopen(fd, "w") as f:
     yaml.dump(config, f, default_flow_style=False, sort_keys=False)
 PYEOF
 
-    chmod 600 "$GATEWAY_CONFIG"
     ok "Generated: $GATEWAY_CONFIG"
 fi
 
@@ -2076,6 +2180,14 @@ manifest = {
     "case_dir": os.path.expanduser("~/cases"),
     "git": git_hashes,
 }
+import platform, sys
+base = getattr(sys, "_base_executable", sys.executable)
+private = os.path.realpath(os.path.expanduser("~/.vhir/python")) + os.sep
+manifest["python"] = {
+    "version": platform.python_version(),
+    "source": "managed" if os.path.realpath(base).startswith(private) else "system",
+    "path": base,
+}
 # Says the user chose (asked, or --cpu/--gpu); kept from the last manifest otherwise.
 if "${TORCH_RECORD:-}":
     manifest["torch_variant"] = "${TORCH_RECORD:-}"
@@ -2110,37 +2222,6 @@ SHELL_RC=""
 if [[ -f "$HOME/.bashrc" ]]; then SHELL_RC="$HOME/.bashrc";
 elif [[ -f "$HOME/.zshrc" ]]; then SHELL_RC="$HOME/.zshrc"; fi
 
-if [[ -n "$SHELL_RC" ]]; then
-    # Clean up pre-rebrand marker and its associated lines
-    if grep -q "# ValiHuntIR Platform" "$SHELL_RC" 2>/dev/null; then
-        sed -i --follow-symlinks '/# ValiHuntIR Platform/d' "$SHELL_RC"
-    fi
-    if grep -q "# Valhuntir Platform" "$SHELL_RC" 2>/dev/null; then
-        # Marker exists — update PATH line in-place (handles changed venv path)
-        if grep -q '# vhir-path' "$SHELL_RC" 2>/dev/null; then
-            sed -i --follow-symlinks "s|^export PATH=.*# vhir-path|export PATH=\"$VHIR_BIN:\$PATH\"  # vhir-path|" "$SHELL_RC"
-        else
-            # Marker exists but no PATH line — append after marker
-            echo "export PATH=\"$VHIR_BIN:\$PATH\"  # vhir-path" >> "$SHELL_RC"
-        fi
-        ok "Updated venv PATH in $SHELL_RC"
-    else
-        echo "" >> "$SHELL_RC"
-        echo "# Valhuntir Platform" >> "$SHELL_RC"
-        echo "export PATH=\"$VHIR_BIN:\$PATH\"  # vhir-path" >> "$SHELL_RC"
-        ok "Added venv to PATH in $SHELL_RC"
-    fi
-
-    # VHIR_CASES_DIR — so vhir CLI resolves ~/cases (or custom --cases-dir)
-    if grep -q "^export VHIR_CASES_DIR=" "$SHELL_RC" 2>/dev/null; then
-        sed -i --follow-symlinks "s|^export VHIR_CASES_DIR=.*|export VHIR_CASES_DIR=\"$CASE_DIR\"|" "$SHELL_RC"
-    else
-        [[ -s "$SHELL_RC" && -n "$(tail -c1 "$SHELL_RC")" ]] && echo >> "$SHELL_RC"
-        echo "export VHIR_CASES_DIR=\"$CASE_DIR\"" >> "$SHELL_RC"
-    fi
-else
-    warn "No .bashrc or .zshrc found. Add to your shell profile: export PATH=\"$VHIR_BIN:\$PATH\""
-fi
 if [[ ":$PATH:" != *":$VHIR_BIN:"* ]]; then
     export PATH="$VHIR_BIN:$PATH"
 fi
@@ -2152,10 +2233,6 @@ if [[ -f "$VHIR_BIN/vhir" && ! -e "$VHIR_BIN/valhuntir" ]]; then
 fi
 
 # Tab completion
-if [[ -z "${SHELL_RC:-}" ]]; then
-    if [[ -f "$HOME/.bashrc" ]]; then SHELL_RC="$HOME/.bashrc";
-    elif [[ -f "$HOME/.zshrc" ]]; then SHELL_RC="$HOME/.zshrc"; fi
-fi
 if command -v register-python-argcomplete &>/dev/null; then
     COMP_LINE='eval "$(register-python-argcomplete vhir)"'
     if [[ -n "$SHELL_RC" ]] && ! grep -q "register-python-argcomplete vhir" "$SHELL_RC" 2>/dev/null; then
@@ -2181,12 +2258,23 @@ exec "$VENV_DIR/bin/python" -I -m sift_gateway --config "$GATEWAY_CONFIG"
 SCRIPT
 chmod +x "$GATEWAY_START"
 
+# The host and TLS gateway.yaml has (a re-run keeps an existing one's), no secret printed
+GW_READ='import sys, yaml; g = (yaml.safe_load(open(sys.argv[1])) or {}).get("gateway") or {}; print(g.get("host") or "127.0.0.1", "yes" if g.get("tls") else "no")'
+read -r GW_HOST GW_TLS < <("$VENV_PYTHON" -I -c "$GW_READ" "$GATEWAY_CONFIG" 2>/dev/null || echo "- no")
+
+# The health check asks the gateway on an address it listens on: on all IPv4 addresses (or an
+# unread gateway.yaml) 127.0.0.1, on all IPv6 addresses ::1, on one address that address
+case "$GW_HOST" in
+    ::) HEALTH_HOST="[::1]" ;;
+    0.0.0.0|-|"") HEALTH_HOST=127.0.0.1 ;;
+    *) HEALTH_HOST=$(gw_url_host "$GW_HOST") ;;
+esac
 # Determine protocol for health check
-if $REMOTE_MODE; then
-    HEALTH_URL="https://127.0.0.1:$GATEWAY_PORT/health"
+if [[ "$GW_TLS" == yes ]]; then
+    HEALTH_URL="https://$HEALTH_HOST:$GATEWAY_PORT/health"
     CURL_EXTRA="-k"  # self-signed cert
 else
-    HEALTH_URL="http://127.0.0.1:$GATEWAY_PORT/health"
+    HEALTH_URL="http://$HEALTH_HOST:$GATEWAY_PORT/health"
     CURL_EXTRA=""
 fi
 
@@ -2194,11 +2282,12 @@ fi
 GATEWAY_PID=""
 GW_DIRECT_PID=""
 GW_DIRECT_FAILED=false
+GW_DIRECT_EXITED=false  # the direct start's process exited (it couldn't bind, say)
 if curl -sf ${CURL_EXTRA:+"$CURL_EXTRA"} "$HEALTH_URL" &>/dev/null; then
     ok "Gateway already running on port $GATEWAY_PORT"
 elif ! $MANUAL_START; then
     info "Starting gateway on port $GATEWAY_PORT..."
-    "$VENV_DIR/bin/python" -I -m sift_gateway --config "$GATEWAY_CONFIG" >/dev/null 2>&1 &
+    ( [[ -z ${PC_LOCK_FD:-} ]] || exec {PC_LOCK_FD}>&-; exec "$VENV_DIR/bin/python" -I -m sift_gateway --config "$GATEWAY_CONFIG" >/dev/null 2>&1 ) &
     GATEWAY_PID=$!
     GW_DIRECT_PID=$GATEWAY_PID
 
@@ -2210,6 +2299,7 @@ elif ! $MANUAL_START; then
         sleep 1
         if ! kill -0 "$GATEWAY_PID" 2>/dev/null; then
             GW_DIRECT_FAILED=true
+            GW_DIRECT_EXITED=true
             GATEWAY_PID=""
             break
         fi
@@ -2224,6 +2314,27 @@ elif ! $MANUAL_START; then
     fi
 fi
 
+# With no systemd service to restart, a gateway that exited at start while
+# something else holds its port (a gateway an earlier install started
+# directly, still serving the old config) is never replaced: stop and say who
+stop_if_port_held() {
+    $GW_DIRECT_EXITED && command -v ss &>/dev/null || return 0
+    local holder name="another process" pid="" re='\(\("([^"]+)",pid=([0-9]+)'
+    holder=$(ss -Hltnp "sport = :$GATEWAY_PORT" 2>/dev/null || true)
+    [[ -n "$holder" ]] || return 0
+    if [[ "$holder" =~ $re ]]; then
+        name="${BASH_REMATCH[1]}"; pid="${BASH_REMATCH[2]}"
+    fi
+    err "Port $GATEWAY_PORT is still held by $name${pid:+ (PID $pid)}, so the new gateway couldn't start."
+    echo "  It is likely the gateway an earlier install started directly (no systemd), still serving its old config."
+    if [[ -n "$pid" ]]; then
+        echo "  Stop it (kill $pid), then run setup-sift.sh again."
+    else
+        echo "  Stop it (ss -ltnp 'sport = :$GATEWAY_PORT' shows it), then run setup-sift.sh again."
+    fi
+    exit 1
+}
+
 # Determine auto-start behavior
 AUTOSTART=true
 if $MANUAL_START; then
@@ -2237,6 +2348,7 @@ elif [[ "$MODE" == "custom" ]] && ! $AUTO_YES; then
     [[ "$START_CHOICE" != "1" ]] && AUTOSTART=false
 fi
 
+GW_SERVICE_ENABLED=false  # the systemd user service was enabled: the summary says so only then
 if $AUTOSTART; then
     if command -v systemctl &>/dev/null && systemctl --user status &>/dev/null 2>&1; then
         SYSTEMD_DIR="$HOME/.config/systemd/user"
@@ -2253,6 +2365,7 @@ Environment=VHIR_EXAMINER=$EXAMINER_NAME
 Environment=VHIR_CASES_DIR=$CASE_DIR
 PassEnvironment=DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
 MemoryMax=75%
+MemorySwapMax=0
 OOMPolicy=continue
 KillMode=process
 TimeoutStopSec=10
@@ -2271,8 +2384,10 @@ SERVICE
         GW_DIRECT_PID=""  # systemd's gateway is the one serving now
 
         systemctl --user daemon-reload 2>/dev/null
-        systemctl --user enable vhir-gateway.service 2>/dev/null && \
+        if systemctl --user enable vhir-gateway.service 2>/dev/null; then
+            GW_SERVICE_ENABLED=true
             ok "Systemd service enabled (auto-start at login)"
+        fi
         if systemctl --user is-active vhir-gateway.service &>/dev/null; then
             systemctl --user restart vhir-gateway.service 2>/dev/null && \
                 ok "Gateway restarted via systemd" || \
@@ -2291,6 +2406,7 @@ SERVICE
         fi
     else
         warn "systemd user sessions not available (WSL or container?)"
+        stop_if_port_held
         if $GW_DIRECT_FAILED; then
             info "Gateway not answering yet: waiting for it below. If it never answers, check $GATEWAY_CONFIG"
         fi
@@ -2300,6 +2416,7 @@ SERVICE
         fi
     fi
 else
+    stop_if_port_held
     ok "Manual start: $GATEWAY_START"
     if systemctl --user is-enabled vhir-gateway.service &>/dev/null; then
         warn "Auto-start is still on from an earlier install: the gateway starts at boot. To turn it off: systemctl --user disable vhir-gateway"
@@ -2351,33 +2468,63 @@ done
 if $REMOTE_MODE; then
     header "Multi-Machine Setup"
 
-    # Detect host IP for join instructions
-    HOST_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || echo 'THIS_IP')
+    # Detect host IP for join instructions: an address the gateway listens on, by the rule the
+    # gateway's own URL and a fresh install's certificate use (sift_gateway.address). On one
+    # address, that address; on all addresses of a family ("0.0.0.0" listens on IPv4 only, "::"
+    # on IPv6 only), the static IP of that family, else this box's stable address of that
+    # family on its route out.
+    LISTED=$(hostname -I 2>/dev/null | awk '{$1 = $1; print}') || LISTED=""  # one space apart
+    GW_BIND=${GW_HOST:-0.0.0.0}
+    [[ "$GW_BIND" == - ]] && GW_BIND=0.0.0.0
+    IP_FAMILY=""
+    case "$GW_BIND" in
+        ::) IP_FAMILY=IPv6 ;;
+        0.0.0.0) IP_FAMILY=IPv4 ;;
+    esac
+    HOST_IP=$(gw_address "$GW_BIND")
+    HOST_URL=$(gw_url_host "$HOST_IP")
+    # ssh reaches the box by any address it has
+    SSH_IP=${HOST_IP:-$(awk '{print $1}' <<<"$LISTED")}
 
-    if $GATEWAY_READY; then
+    if [[ "$GW_TLS" != yes ]]; then
+        # --remote not applied: join-code would open this gateway without TLS
+        warn "--remote not applied: $GATEWAY_CONFIG has no TLS (or couldn't be read), so no join code was made and the gateway wasn't opened to the network."
+        echo "  To apply --remote: run setup-sift.sh --uninstall, answer yes only to [6] \"Remove gateway config and credentials?\" (a new bearer token replaces the old one), then run setup-sift.sh --remote. See docs/librechat-setup.md."
+        echo "  If OpenSearch is installed, copy ~/.vhir/opensearch.yaml aside before [6] and put it back before the reinstall: [6] removes it, and OpenSearch's kept data needs the password in it."
+        echo "  On a box without systemd (WSL, a container), also stop the gateway the earlier install started directly, before the reinstall: log out, or kill the PID that holds port $GATEWAY_PORT (ss -ltnp 'sport = :$GATEWAY_PORT' shows it)."
+    elif [[ -z "$HOST_IP" ]]; then
+        # an address of the other family can't reach the gateway: no URL rather than one that fails
+        warn "This box has no $IP_FAMILY address a remote client can reach, and the gateway listens on $GW_HOST ($IP_FAMILY only), so no join code was made."
+        echo "  hostname -I lists: ${LISTED:-nothing}$([[ $IP_FAMILY == IPv6 ]] && echo ' (link-local fe80 and temporary addresses do not count)')"
+        echo "  Give this box an $IP_FAMILY address, then generate a join code with:"
+        echo "    vhir setup join-code"
+    elif ! cert_covers "$HOST_IP"; then
+        # a kept certificate made for another address: a client can't verify the gateway at this one
+        cert_not_covering "$HOST_IP"
+    elif $GATEWAY_READY; then
         # Generate join code for the remote LLM client machine. Network
         # Configuration already asked about the static IP: join-code doesn't ask again.
         JOIN_OUTPUT=$(VHIR_ASSUME_DEFAULTS=$AUTO_YES VHIR_STATIC_IP_SETTLED=1 "$VENV_DIR/bin/vhir" setup join-code 2>&1) || true
         JOIN_CODE=$(echo "$JOIN_OUTPUT" | grep "Join code:" | awk '{print $3}') || true  # no code: grep fails, and set -e would stop the install
 
         if [[ -n "$JOIN_CODE" ]]; then
-            GW_URL="https://$HOST_IP:$GATEWAY_PORT"
+            GW_URL="https://$HOST_URL:$GATEWAY_PORT"
             echo ""
             echo -e "${BOLD}Remote client setup${NC} (run on the machine where your LLM client runs):"
             echo ""
             # Codex and Claude Code trust the gateway's self-signed CA only from a copy on the client
             echo "  First copy this SIFT's CA certificate there, so your LLM client trusts the gateway:"
-            echo "    Linux, macOS: mkdir -p ~/.vhir/tls && scp $(whoami)@$HOST_IP:.vhir/tls/ca-cert.pem ~/.vhir/tls/"
-            echo "    Windows:      scp $(whoami)@$HOST_IP:.vhir/tls/ca-cert.pem ."
+            echo "    Linux, macOS: mkdir -p ~/.vhir/tls && scp $(sh_word "$(whoami)@$HOST_URL:.vhir/tls/ca-cert.pem") ~/.vhir/tls/"
+            echo "    Windows:      scp $(whoami)@$HOST_URL:.vhir/tls/ca-cert.pem ."
             echo "                  (the installer then says how your LLM client uses it)"
             echo ""
             echo "  Linux (full support):"
             echo "    curl -fsSL https://raw.githubusercontent.com/AppliedIR/Valhuntir/main/setup-client-linux.sh \\"
-            echo "      | bash -s -- --sift=$GW_URL --code=$JOIN_CODE"
+            echo "      | bash -s -- $(sh_word "--sift=$GW_URL") --code=$JOIN_CODE"
             echo ""
             echo "  macOS:"
             echo "    curl -fsSL https://raw.githubusercontent.com/AppliedIR/Valhuntir/main/setup-client-macos.sh \\"
-            echo "      | bash -s -- --sift=$GW_URL --code=$JOIN_CODE"
+            echo "      | bash -s -- $(sh_word "--sift=$GW_URL") --code=$JOIN_CODE"
             echo ""
             echo "  Windows (PowerShell):"
             echo "    Invoke-WebRequest -Uri https://raw.githubusercontent.com/AppliedIR/Valhuntir/main/setup-client-windows.ps1 -OutFile setup-client-windows.ps1"
@@ -2388,7 +2535,10 @@ if $REMOTE_MODE; then
             echo "  network addresses."
 
             # Offer to generate a second join code for Windows wintools
-            if prompt_yn "Will you connect a Windows forensic workstation?" "n"; then
+            if [[ "$HOST_IP" == *:* ]]; then
+                echo ""
+                echo "  Windows forensic workstations join a gateway reachable at an IPv4 address."
+            elif prompt_yn "Will you connect a Windows forensic workstation?" "n"; then
                 WIN_OUTPUT=$(VHIR_STATIC_IP_SETTLED=1 "$VENV_DIR/bin/vhir" setup join-code 2>&1) || true
                 WIN_CODE=$(echo "$WIN_OUTPUT" | grep "Join code:" | awk '{print $3}') || true  # no code: grep fails, and set -e would stop the install
                 if [[ -n "$WIN_CODE" ]]; then
@@ -2419,7 +2569,7 @@ if $REMOTE_MODE; then
     echo ""
     echo -e "${BOLD}SSH Access${NC}"
     echo "  For CLI operations (approve, review, report), SSH into this machine:"
-    echo "    ssh $(whoami)@$HOST_IP"
+    echo "    ssh $(whoami)@${SSH_IP:-THIS_IP}"
 fi
 
 # =============================================================================
@@ -2428,10 +2578,28 @@ fi
 
 header "LLM Client Configuration"
 
-if $REMOTE_MODE; then
-    SIFT_URL="https://127.0.0.1:$GATEWAY_PORT"
+# The local client reaches the gateway on an address it listens on: on all IPv4 addresses (or an
+# unread gateway.yaml) 127.0.0.1; on all IPv6 addresses, with TLS, this box's address by the one
+# rule (the one its certificate names), else ::1; on one address, that address. With TLS, the
+# certificate must name it, so a kept certificate made for another address configures nothing.
+SIFT_URL=""
+case "$GW_HOST" in
+    0.0.0.0|-|"") SIFT_HOST=127.0.0.1 ;;
+    ::) if [[ "$GW_TLS" == yes ]]; then SIFT_HOST=$(gw_address ::); else SIFT_HOST=::1; fi ;;
+    *) SIFT_HOST=$GW_HOST ;;
+esac
+if [[ "$GW_TLS" == yes ]]; then
+    if [[ -z "$SIFT_HOST" ]]; then
+        warn "This box has no IPv6 address a client can reach, and the gateway listens on :: (IPv6 only), so the LLM client here wasn't configured."
+        echo "  Give this box an IPv6 address, then run setup-sift.sh --remote again."
+    elif [[ "$SIFT_HOST" != 127.0.0.1 ]] && ! cert_covers "$SIFT_HOST"; then
+        cert_not_covering "$SIFT_HOST"
+        echo "  The LLM client here wasn't configured."
+    else
+        SIFT_URL="https://$(gw_url_host "$SIFT_HOST"):$GATEWAY_PORT"
+    fi
 else
-    SIFT_URL="http://127.0.0.1:$GATEWAY_PORT"
+    SIFT_URL="http://$(gw_url_host "$SIFT_HOST"):$GATEWAY_PORT"
 fi
 
 # Prompt for client if not set via --client flag
@@ -2442,16 +2610,15 @@ if [[ -z "$CLIENT" ]] && ! $AUTO_YES; then
     echo "  1. Claude Code      CLI agent (full forensic controls)"
     echo "  2. Codex            CLI agent (Valhuntir's Codex profile)"
     echo "  3. LibreChat        Web UI (MCP-only)"
-    echo "  4. Other / manual   Raw config for any MCP client"
     echo ""
-    CLIENT_CHOICE=$(prompt "Choose" "1")
-    case "$CLIENT_CHOICE" in
-        1) CLIENT="claude-code" ;;
-        2) CLIENT="codex" ;;
-        3) CLIENT="librechat" ;;
-        4) CLIENT="other" ;;
-        *) CLIENT="other" ;;
-    esac
+    while [[ -z "$CLIENT" ]]; do  # an unknown answer is asked again
+        CLIENT_CHOICE=$(prompt "Choose" "1")
+        case "$CLIENT_CHOICE" in
+            1) CLIENT="claude-code" ;;
+            2) CLIENT="codex" ;;
+            3) CLIENT="librechat" ;;
+        esac
+    done
 elif [[ -z "$CLIENT" ]]; then
     # -y mode: default to claude-code
     CLIENT="claude-code"
@@ -2467,7 +2634,7 @@ fi
 # and how to fix it.
 if ! $GATEWAY_READY; then
     gw_also=""
-    if $REMOTE_MODE; then
+    if $REMOTE_MODE && [[ "$GW_TLS" == yes ]]; then
         gw_also=", and no join code was generated"
     fi
     if $MANUAL_START; then
@@ -2480,10 +2647,12 @@ if ! $GATEWAY_READY; then
         warn "The gateway didn't answer within ${GW_WAIT_BOUND}s: the AI client may be configured with a single combined server$gw_also."
         warn "The finding challenger needs the per-backend servers. Once the gateway answers, run:"
     fi
-    if $REMOTE_MODE; then
+    if $REMOTE_MODE && [[ "$GW_TLS" == yes ]]; then
         echo "    vhir setup join-code"
     fi
-    echo "    vhir setup client --client=$CLIENT --sift=$SIFT_URL"
+    if [[ -n "$SIFT_URL" ]]; then
+        echo "    vhir setup client --client=$CLIENT --sift=$SIFT_URL"
+    fi
 fi
 
 # vhir setup client -y changes the user's own Claude files (after a backup,
@@ -2501,21 +2670,16 @@ fi
 # Its output says whether the controls were applied (not when the user kept
 # their own file).
 CLIENT_LOG=$(mktemp)
-if ! "$VENV_DIR/bin/vhir" setup client --client="$CLIENT" --sift="$SIFT_URL" -y $ASK_USER_FILES \
+if [[ -z "$SIFT_URL" ]]; then
+    :  # no address the gateway's certificate names: said above
+elif ! "$VENV_DIR/bin/vhir" setup client --client="$CLIENT" --sift="$SIFT_URL" -y $ASK_USER_FILES \
     < "$CLIENT_IN" | tee "$CLIENT_LOG"; then
     warn "Client configuration failed. Run manually: vhir setup client"
+    info "Or add these lines to your shell's startup file (~/.bashrc, ~/.zshenv):"
+    printf '    export %s\n' "PATH=$(printf %q "$VHIR_BIN"):\$PATH" \
+        "VHIR_CASES_DIR=$(printf %q "$CASE_DIR")" "VHIR_EXAMINER=$(printf %q "$EXAMINER_NAME")"
 fi
 
-
-# Global deployment message for claude-code
-if grep -qx '  Forensic controls deployed:' "$CLIENT_LOG" 2>/dev/null; then
-    echo ""
-    echo -e "${BOLD}Forensic controls deployed globally.${NC}"
-    echo "Claude Code can be launched from any directory on this machine."
-    echo "Audit logging, permission guardrails, and MCP tools will always apply."
-    echo ""
-    echo "Run /welcome in Claude Code to verify your installation and get oriented."
-fi
 # vhir's undo block (stdout, after a -y change to the user's own files), kept
 # to repeat as the installer's last output.
 UNDO_BLOCK=$(awk '/^  vhir setup client -y changed these files/ { on = 1 }
@@ -2529,32 +2693,39 @@ rm -f "$CLIENT_LOG"
 
 header "Installation Complete"
 
+# gateway.yaml as it stands now, not as it was read before the gateway started
+read -r GW_HOST GW_TLS < <("$VENV_PYTHON" -I -c "$GW_READ" "$GATEWAY_CONFIG" 2>/dev/null || echo "- no")
 PROTOCOL="http"
-BIND_ADDR="127.0.0.1"
-if $REMOTE_MODE; then
+BIND_ADDR="${GW_HOST:--}"
+if [[ "${GW_TLS:-}" == yes ]]; then
     PROTOCOL="https"
-    BIND_ADDR="0.0.0.0"
 fi
 
 echo "Tier:        $TIER_DISPLAY"
 echo "Examiner:    $EXAMINER_NAME"
 echo "Case dir:    $CASE_DIR"
-echo "Gateway:     $PROTOCOL://$BIND_ADDR:$GATEWAY_PORT"
-if $AUTOSTART; then
+if [[ "$BIND_ADDR" == - ]]; then
+    echo "Gateway:     couldn't read $GATEWAY_CONFIG (port $GATEWAY_PORT)"
+else
+    echo "Gateway:     $PROTOCOL://$BIND_ADDR:$GATEWAY_PORT"
+fi
+if $REMOTE_MODE && [[ "$BIND_ADDR" != - && "${GW_TLS:-}" != yes ]]; then
+    echo "             --remote not applied: the existing gateway.yaml kept its host and TLS; see docs/librechat-setup.md"
+fi
+if $GW_SERVICE_ENABLED; then
     echo "Auto-start:  enabled (systemd)"
 else
     echo "Start:       $GATEWAY_START"
 fi
 
 echo ""
-if $REMOTE_MODE; then
-    echo -e "${BOLD}Bearer token:${NC} $TOKEN"
-    echo "  (Stored in gateway config. Remote clients use join codes instead.)"
+# The token stays in the gateway config: the summary never prints it.
+echo "Token:       stored in $GATEWAY_CONFIG"
+if $REMOTE_MODE && [[ "${GW_TLS:-}" == yes ]]; then
+    echo "  (Remote clients use join codes instead.)"
     echo ""
     echo -e "${BOLD}TLS CA certificate:${NC}"
     echo "  $HOME/.vhir/tls/ca-cert.pem"
-else
-    echo "Token:       stored in $GATEWAY_CONFIG"
 fi
 
 # The backend is registered either way and answers until a tool needs the cluster.
@@ -2566,6 +2737,11 @@ fi
 if [ -n "$OPENSEARCH_SNAPSHOTS_FAILED" ]; then
     echo ""
     err "OpenSearch snapshots aren't set up: 'vhir backup --include-opensearch' can't save indices. Re-run: bash $OPENSEARCH_SNAPSHOTS_FAILED"
+    INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
+fi
+if [ -n "$OPENSEARCH_KEPT_DATA" ]; then
+    echo ""
+    err "OpenSearch setup stopped: put the old ~/.vhir/opensearch.yaml back, or reset its data (see its message above). Then re-run: bash $OPENSEARCH_KEPT_DATA"
     INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
 fi
 if [[ -n "$EZ_FAILED" ]]; then
@@ -2666,6 +2842,8 @@ case "$CLIENT" in
         echo "    vhir case init <case-name>"
         echo "    cd ~/cases/<case-name>"
         echo "    codex -p valhuntir"
+        echo ""
+        echo "  Ask Codex to run the vhir-welcome skill for an introduction."
         ;;
     librechat)
         echo "  To start an investigation:"
@@ -2683,7 +2861,7 @@ echo "  To connect a Windows forensic workstation:"
 echo "    Run setup-windows.ps1 on the Windows machine and follow the prompts."
 echo "    Windows 10/11 refuses to run scripts by default: first run Set-ExecutionPolicy -Scope Process Bypass -Force, which allows them for that PowerShell window only."
 
-if $REMOTE_MODE; then
+if $REMOTE_MODE && [[ "${GW_TLS:-}" == yes ]]; then
     echo ""
     echo "Remote clients: run the setup commands shown above on each client machine."
 fi

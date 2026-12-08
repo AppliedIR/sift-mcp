@@ -64,7 +64,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .schemas import CONTEXT_INITIAL_DATA, CONTEXT_SCHEMA
+from .schemas import CONTEXT_INITIAL_DATA, CONTEXT_SCHEMA, data_version
 
 logger = logging.getLogger(__name__)
 from ..analysis.hashes import get_hash_column
@@ -88,6 +88,7 @@ class ContextDB:
         self.read_only = read_only
         self.cache_size = cache_size
         self._conn: sqlite3.Connection | None = None
+        self._stats: tuple[tuple, dict] | None = None  # read-only counts, by version
 
         # Configure LRU cache sizes based on cache_size parameter
         if cache_size > 0:
@@ -573,9 +574,29 @@ class ContextDB:
 
     # ==================== Statistics ====================
 
-    def get_stats(self) -> dict:
-        """Get database statistics."""
+    _STATS_TABLES = (
+        ("lolbins", "lolbins"),
+        ("hijackable_dlls", "hijackable_dlls"),
+        ("vulnerable_drivers", "vulnerable_drivers"),
+        ("expected_processes", "expected_processes"),
+        ("suspicious_filenames", "suspicious_filenames"),
+        ("suspicious_pipe_patterns", "suspicious_pipes"),
+        ("windows_named_pipes", "windows_pipes"),
+        ("protected_process_names", "protected_processes"),
+    )
+
+    def probe(self) -> None:
+        """Read one row of each table: liveness without counting."""
         conn = self.connect()
+        for table, _ in self._STATS_TABLES:
+            conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+
+    def get_stats(self) -> dict:
+        """Get database statistics, counted again for a read-only file only after a write."""
+        conn = self.connect()
+        version = data_version(conn)
+        if self._stats is not None and self._stats[0] == version:
+            return dict(self._stats[1])
 
         stats = {
             "lolbins": 0,
@@ -588,21 +609,12 @@ class ContextDB:
             "protected_processes": 0,
         }
 
-        tables = [
-            ("lolbins", "lolbins"),
-            ("hijackable_dlls", "hijackable_dlls"),
-            ("vulnerable_drivers", "vulnerable_drivers"),
-            ("expected_processes", "expected_processes"),
-            ("suspicious_filenames", "suspicious_filenames"),
-            ("suspicious_pipe_patterns", "suspicious_pipes"),
-            ("windows_named_pipes", "windows_pipes"),
-            ("protected_process_names", "protected_processes"),
-        ]
-
-        for table, key in tables:
+        for table, key in self._STATS_TABLES:
             cursor = conn.execute(f"SELECT COUNT(*) FROM {table}")
             stats[key] = cursor.fetchone()[0]
 
+        if self.read_only:
+            self._stats = (version, dict(stats))
         return stats
 
     # ==================== Cache Operations ====================

@@ -1,6 +1,6 @@
 ---
 name: vhir-tool-reference
-description: Which Valhuntir MCP tool or SIFT tool to use for a question, file, IOC or artifact, and the step-by-step workflows that combine them (IOC investigation, threat actor research, detection engineering, malware analysis, disk, memory, timeline and network). Use when choosing tools or planning a multi-step analysis.
+description: Which Valhuntir MCP tool or SIFT tool to use for a question, file, IOC or artifact, and the step-by-step workflows that combine them (IOC investigation, threat actor research, detection engineering, malware analysis, disk, memory, timeline and network), and what agents working at the same time share. Use when choosing tools, planning a multi-step analysis or splitting work between agents.
 metadata:
   source: claude-code/full/TOOL_REFERENCE.md
 ---
@@ -20,14 +20,58 @@ RIGHT: User asks about IOC -> Query tools FIRST -> Write response based on resul
 ```
 
 ### 2. Parallel Tool Calls
-When multiple queries needed, call ALL in a single message:
-```
-WRONG: [Tool 1] -> wait -> [Tool 2] -> wait -> [Tool 3]
-RIGHT: [Tool 1, Tool 2, Tool 3] -> wait once -> all results
-```
+When several independent queries are needed, make them together in one turn
+rather than one after another. Calls to different backends then overlap, so
+the turn waits for the slowest rather than the sum; calls to one backend
+still take turns, as most backends answer one call at a time. A query that
+needs an earlier result waits for it.
+Agents working at the same time share some tools: see Working with agents.
 
 ### 3. Syntax From the Installed Tool
 Before building a tool's command line, call get_tool_help (get_windows_tool_help on Windows) and use a recipe for the installed version, or the tool's own help. Exit codes differ by tool and version: judge a run from its output and the files it wrote.
+
+---
+
+## Working with agents
+
+When the work is split between agents, one per host or per question, each
+agent hunts and drafts findings. The investigator runs the skeptic on each
+draft, shows it to the examiner and records it: an agent doesn't record.
+
+- **Hand content on unchanged.** Pass a drafted finding's quotes and the
+  skeptic's checks on exactly as they were produced, never retyped or
+  summarized. When record_finding grades an artifact other than FULL, or
+  stores a challenge as not_challenged, tell the examiner which artifact or
+  check and why, and read the reason it gives. Ask the agent or the skeptic
+  again, rather than mending the text yourself, when the reason names
+  something they can fix: a quote the cited run didn't produce, an audit id
+  no entry records, or a malformed challenge. Some grades are expected for
+  the source and stay however often you ask: a threat-intel or baseline
+  citation is graded as reference data, not evidence; an input only the AI
+  declared is graded DECLARED; a finding no isolated skeptic could run on is
+  stored as not_challenged. Keep these, say so in the finding, and don't
+  drop the intel.
+- **OpenSearch and Windows triage calls take turns.** Each of these backends
+  answers one call at a time for all agents on this gateway, so a long
+  OpenSearch query holds up every other agent's OpenSearch calls, and a call
+  that waits long enough reaches the gateway's time limit, which is a tool
+  failure. When several agents query at once, keep each query narrow: a time
+  range, a host or one index. Threat-intel lookups run alongside each other,
+  but only a few at a time on each platform: the rest wait, and one that
+  waits past its time limit comes back unavailable, "timed out", which is a
+  result, not a tool failure. Look up a handful of IOCs at once, not dozens.
+  This is how opensearch-mcp, windows-triage and the threat-intel server run
+  their tools; there is no setting.
+- **SIFT commands run one at a time.** sift-mcp runs one run_command or
+  check_tools call at a time for all agents on this gateway, so a long
+  command holds up the others. Give agents separate questions, not separate
+  commands of one job, and expect waits when several of them run tools. This
+  is fixed in sift-mcp's server.py; there is no setting.
+- **At most three ingests run at once.** Ingest and enrichment runs share
+  three places; a run waiting for its hosts to be confirmed holds none. When
+  a run is refused for this, wait for a running one to end (idx_ingest_status
+  shows them) and start it again, once, not in a loop. The limit is
+  MAX_RUNNING in opensearch-mcp's ingest_status.py.
 
 ---
 
@@ -115,6 +159,8 @@ User Question
 | Disk Forensics | sift-mcp `run_command` (fls, mmls, icat) | — |
 | Registry Analysis | sift-mcp `run_command` (regripper, RECmd) | — |
 | Timeline Creation | sift-mcp `run_command` (log2timeline, psort) | mactime |
+
+**LONG RUNS:** if `run_command` answers with state queued or running, the run goes on: call `get_sift_run(run_id)` (each call waits up to 60 s) while it answers queued or running, and tell the examiner its progress. Never send the command again. finished or stopped: read the reply as `run_command`'s own (stopped: its time or output limit ended it). failed: it didn't run (a refusal if it names what to change in your call, else a failure). unknown: sift-mcp has no record of it, so its result is unknown: tell the examiner, and don't run it again (what it wrote may be in `extractions/<run_id>/` and the case audit). wintools runs: `get_windows_run`, the same way.
 
 ---
 

@@ -16,8 +16,8 @@ pytestmark = pytest.mark.skipif(
     not shutil.which("node"), reason="node is not installed"
 )
 
-_NAMES = ["safeStr", "escapeHtml", "escapeAttr", "hostOpsHtml", "renderHostOps", "hostOp",
-          "hostDecide", "hostOpEnded"]  # fmt: skip
+_NAMES = ["safeStr", "shownText", "escapeRaw", "escapeHtml", "escapeAttr",
+          "hostOpsHtml", "renderHostOps", "hostOp", "hostDecide", "hostOpEnded"]  # fmt: skip
 
 _PAGE = """
 const panes = {hostsOps: {innerHTML: ''}, hostDetail: {innerHTML: ''}};

@@ -86,4 +86,4 @@ def content_hash(record: dict) -> str:
         ensure_ascii=False,
         default=_as_sent,
     )
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()

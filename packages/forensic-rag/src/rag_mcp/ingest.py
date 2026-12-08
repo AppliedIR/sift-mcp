@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,7 @@ class ScanResult:
 
     supported: list[Path]
     unsupported: list[tuple[Path, str]]  # (path, rejection message)
+    unlistable: list[tuple[Path, str]] = field(default_factory=list)  # (folder, why)
 
 
 @dataclass
@@ -192,7 +194,19 @@ def scan_knowledge_folder(
             else:
                 unsupported.append((path, message))
 
-    return ScanResult(supported=supported, unsupported=unsupported)
+    # rglob passes over a folder it can't list without a word: name each one,
+    # so its files are never read as deleted
+    unlistable: list[tuple[Path, str]] = []
+
+    def _named(err: OSError) -> None:
+        unlistable.append((Path(err.filename or folder), err.strerror or str(err)))
+
+    for _ in os.walk(folder, onerror=_named):
+        pass
+
+    return ScanResult(
+        supported=supported, unsupported=unsupported, unlistable=unlistable
+    )
 
 
 # =============================================================================
@@ -500,9 +514,21 @@ def get_document_records(path: Path, source_prefix: str = "user") -> list[dict]:
         - Validates file format
         - Enforces file size limits
     """
-    ok, _ = validate_format(path)
+    records, why = read_document_records(path, source_prefix)
+    if why and validate_format(path)[0]:
+        logger.warning(f"File validation failed for {path.name}: {why}")
+    return records
+
+
+def read_document_records(
+    path: Path, source_prefix: str = "user"
+) -> tuple[list[dict], str]:
+    """A document's records, and "" when it was read. One that can't be read
+    (bytes that aren't UTF-8, too large, unreadable) gives no records and the
+    reason, so a caller can name it rather than read it as empty."""
+    ok, message = validate_format(path)
     if not ok:
-        return []
+        return [], message
 
     try:
         # Security: Check file size before reading
@@ -511,19 +537,18 @@ def get_document_records(path: Path, source_prefix: str = "user") -> list[dict]:
         ext = path.suffix.lower()
 
         if ext == ".jsonl":
-            return process_jsonl_file(path, source_prefix)
+            return process_jsonl_file(path, source_prefix), ""
         elif ext == ".json":
-            return process_json_file(path, source_prefix)
+            return process_json_file(path, source_prefix), ""
         else:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
-            return chunk_text(text, str(path), source_prefix)
+            return chunk_text(text, str(path), source_prefix), ""
 
-    except ValueError as e:
-        logger.warning(f"File validation failed for {path.name}: {e}")
-        return []
-    except Exception:
-        return []
+    except UnicodeDecodeError as e:
+        return [], f"not valid UTF-8 ({e.reason} at byte {e.start})"
+    except Exception as e:
+        return [], str(e) or type(e).__name__
 
 
 # =============================================================================
@@ -573,9 +598,13 @@ def check_for_changes(
             if current_hash != files_state[rel_path].get("hash"):
                 modified.append(path)
 
-    # Find deleted files
+    # Find deleted files: never one under a folder that couldn't be listed,
+    # whose files are unknown, not gone
+    blind = [p for p, _ in scan.unlistable]
     for rel_path in files_state:
-        if rel_path not in current_files:
+        if rel_path not in current_files and not any(
+            (folder / rel_path).is_relative_to(b) for b in blind
+        ):
             deleted.append(rel_path)
 
     return ChangeSet(new=new, modified=modified, deleted=deleted)

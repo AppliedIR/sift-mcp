@@ -104,7 +104,7 @@ def _closed(case, job_id, timeout=30.0):
         if log.exists():
             for line in log.read_text().splitlines():
                 e = json.loads(line)
-                if e.get("job_id") == job_id:
+                if e.get("job_id") == job_id and e.get("tool") != "hash_started":
                     return e
         time.sleep(0.05)
     return None
@@ -140,7 +140,9 @@ def test_a_larger_file_is_hashed_once_in_the_background_for_every_caller(
         str(f), 4096, st.st_ino, st.st_mtime_ns,
     )  # fmt: skip
     assert done["requested_by"] == "op-1" and done["started"] <= done["finished"]
-    assert [e for e in _entries(case) if e.get("job_id") == p1.job_id] == [done]
+    mine = [e for e in _entries(case) if e.get("job_id") == p1.job_id]
+    assert mine[1:] == [done]  # one result, after the job's one start entry
+    assert mine[0]["tool"] == "hash_started"
 
 
 def test_a_background_hash_that_cant_read_its_file_says_so(case, monkeypatch):
@@ -377,7 +379,8 @@ def _job_entries(case, job_id, rows, timeout=30.0):
     while time.monotonic() < deadline:
         log = case / "audit" / "file-identity.jsonl"
         found = [e for e in (_entries(case) if log.exists() else [])
-                 if e.get("job_id") == job_id]  # fmt: skip
+                 if e.get("job_id") == job_id
+                 and e.get("tool") != "hash_started"]  # fmt: skip
         if sum(len(e.get("files") or [e]) for e in found) >= rows:
             return found
         time.sleep(0.05)

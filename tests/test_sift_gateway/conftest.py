@@ -4,7 +4,17 @@ from unittest.mock import MagicMock
 
 import pytest
 from mcp.types import Tool
+from sift_gateway import server
 from sift_gateway.backends.base import MCPBackend
+
+
+@pytest.fixture(autouse=True)
+def held_file(tmp_path, monkeypatch):
+    """The file of backends the examiner stopped: the test's own, never the
+    real ~/.vhir one."""
+    path = tmp_path / "vhir" / "gateway-held.json"
+    monkeypatch.setattr(server, "_held_path", lambda: path, raising=False)
+    return path
 
 
 class MockBackend(MCPBackend):

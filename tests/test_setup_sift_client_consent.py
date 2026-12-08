@@ -3,20 +3,18 @@
 vhir asks before changing a user's own Claude files, and only when stdin is
 a terminal. The installer ran it with -y and stdin inherited (under
 `curl | bash`, the script itself). Now -y gives it /dev/null (no consent),
-and otherwise it gets the installer's terminal. "Forensic controls deployed
-globally" is printed only when vhir setup client reports it applied them.
-The blocks are taken from the script and run under its own shell options
+and otherwise it gets the installer's terminal.
+The block is taken from the script and run under its own shell options
 with a stub vhir.
 """
 
-import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
 SCRIPT = (Path(__file__).parent.parent / "setup-sift.sh").read_text()
-# From the optional comment through the call's failure warning.
+# From the optional comment through the failure branch's closing fi.
 _call = SCRIPT.index('"$VENV_DIR/bin/vhir" setup client')
 _start = max(
     SCRIPT.rfind("# vhir setup client -y changes", 0, _call),
@@ -24,9 +22,8 @@ _start = max(
 )
 _start = _start if _start != -1 else SCRIPT.rfind("\n", 0, _call) + 1
 _end = SCRIPT.index("\n", SCRIPT.index("Client configuration failed", _call)) + 1
-_end += 3 if SCRIPT.startswith("fi\n", _end) else 0
+_end = SCRIPT.index("\nfi\n", _end - 1) + 4
 CLIENT = SCRIPT[_start:_end]
-MESSAGE = re.search(r"# Global deployment message.*?\nfi\n", SCRIPT, re.S).group(0)
 
 
 def _bash(snippet, home, stdin=None, **env):
@@ -66,7 +63,7 @@ def _install(tmp_path, tty, auto_yes="false", read_from=None):
         SIFT_URL="http://x",
     )
     with open(tty) as terminal:  # the installer's own stdin is the terminal
-        return _bash(CLIENT + MESSAGE, tmp_path, stdin=terminal, **env)
+        return _bash(CLIENT, tmp_path, stdin=terminal, **env)
 
 
 @pytest.mark.parametrize(
@@ -88,27 +85,15 @@ def test_client_setup_gets_a_terminal_only_without_y(
     assert " -y" in out and ("--ask-user-files" in out) is (auto_yes == "false")
 
 
-def test_deployed_message_when_vhir_applied_the_controls(stub, tmp_path):
-    out = _install(tmp_path, stub("  Forensic controls deployed:"))
-    assert "Forensic controls deployed globally." in out
+def test_the_dead_deployed_block_is_gone_and_its_neighbours_stay():
+    # vhir prints "deployed globally.", never the colon line it grepped for
+    assert "Forensic controls deployed" not in SCRIPT
+    assert "Type /welcome inside Claude Code for an introduction." in SCRIPT
+    assert "# vhir's undo block" in SCRIPT
 
 
-def test_no_deployed_message_when_vhir_kept_the_users_settings(stub, tmp_path):
-    # the user's kept settings.json still names the hook; that's not "deployed"
-    (tmp_path / ".claude").mkdir()
-    (tmp_path / ".claude" / "settings.json").write_text('{"x": "forensic-audit.sh"}')
-    out = _install(tmp_path, stub("  Forensic controls NOT applied to settings.json"))
-    assert "Forensic controls deployed globally." not in out
-
-
-def test_a_failed_client_setup_warns_and_the_install_goes_on(stub, tmp_path):
-    out = _install(tmp_path, stub(rc=1))
-    assert "WARN Client configuration failed" in out
-    assert "Forensic controls deployed globally." not in out
-
-
-def test_only_vhirs_own_status_line_counts(stub, tmp_path):
-    out = _install(
-        tmp_path, stub("  NOTE: Forensic controls deployed: none, see above")
-    )
-    assert "Forensic controls deployed globally." not in out
+def test_no_test_feeds_the_colon_line_vhir_never_prints():
+    colon = "Forensic controls deployed" + ":"
+    tests = Path(__file__).parent.rglob("*.py")
+    hits = [p.name for p in tests if colon in p.read_text()]
+    assert hits == []

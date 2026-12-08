@@ -32,6 +32,17 @@ class TestExecutor:
         with pytest.raises(ExecutionTimeoutError):
             execute(["sleep", "30"], timeout=2)
 
+    @pytest.mark.parametrize("limit", [0.0, -1])
+    def test_a_time_limit_that_leaves_no_time_never_starts_the_command(
+        self, tmp_path, limit
+    ):
+        marker = tmp_path / "ran"
+        script = tmp_path / "writes.py"
+        script.write_text(f"open({str(marker)!r}, 'w').close()\n")
+        with pytest.raises(ExecutionError, match="did not start"):
+            execute([sys.executable, str(script)], timeout=limit)
+        assert not marker.exists()
+
     def test_command_list_preserved(self):
         result = execute(["echo", "a", "b", "c"])
         assert result["command"] == ["echo", "a", "b", "c"]
@@ -170,6 +181,11 @@ class TestSaveOutputBlockedPrefixes:
 class TestByteLimit:
     """Tests for incremental pipe reading with byte limit enforcement."""
 
+    @pytest.fixture(autouse=True)
+    def _no_case(self, monkeypatch):
+        """No case, whatever pointer HOME holds (in one, stdout is kept whole)."""
+        monkeypatch.setattr("sift_mcp.executor.resolve_case_dir", lambda: "")
+
     def test_normal_output_unaffected(self, monkeypatch):
         monkeypatch.delenv("VHIR_CASE_DIR", raising=False)
         result = execute(["echo", "hello"])
@@ -277,6 +293,7 @@ class TestKillCause:
     def cg(self, tmp_path, monkeypatch):
         """A cgroup v2 tree of its own: the gateway's group /g, no kills yet."""
         monkeypatch.delenv("VHIR_CASE_DIR", raising=False)
+        monkeypatch.setattr(executor, "resolve_case_dir", lambda: "")
         (tmp_path / "cgroup").write_text("1:name=systemd:/x\n0::/g\n")
         g = tmp_path / "fs" / "g"
         g.mkdir(parents=True)

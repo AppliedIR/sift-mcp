@@ -228,10 +228,7 @@ def _r5(tmp_path, clone):
         "TOOL_REFERENCE.md": ((lite / "TOOL_REFERENCE.md").read_bytes(), 0o644),
         "FORENSIC_TOOLS.md": ((shared / "FORENSIC_TOOLS.md").read_bytes(), 0o644),
         "hooks/forensic-audit.sh": (HOOK_V2.encode(), 0o755),
-        ".claude/settings.json": (
-            SETTINGS.replace("$CLAUDE_PROJECT_DIR", str(project)).encode(),
-            0o644,
-        ),
+        ".claude/settings.json": (SETTINGS.encode(), 0o644),  # as shipped
         ".claude/commands/case.md": (b"valhuntir case command\n", 0o644),
     }
     got = {
@@ -262,6 +259,46 @@ def test_an_older_shipped_hook_is_replaced_without_asking(tmp_path, clone):
     assert (project / "hooks" / "forensic-audit.sh").read_text() == HOOK_V2
     assert "Updated forensic-audit.sh (an earlier Valhuntir version)" in out
     assert "NOT deployed" not in out and _backups(project) == []
+
+
+# settings.json as shipped now; an earlier version wrote SETTINGS with the
+# project folder in place of $CLAUDE_PROJECT_DIR
+NEW_SETTINGS = '{"hooks": "\\"$CLAUDE_PROJECT_DIR\\"/hooks/forensic-audit.sh"}\n'
+
+
+def _filled_in(clone, project):
+    """The clone ships NEW_SETTINGS; the project has an earlier version's file."""
+    (clone / "claude-code" / "lite" / "settings.json").write_text(NEW_SETTINGS)
+    _git(clone, "commit", "-qam", "v3")
+    (project / ".claude").mkdir(parents=True, exist_ok=True)
+    return SETTINGS.replace("$CLAUDE_PROJECT_DIR", str(project))
+
+
+@pytest.mark.parametrize("folder", ["my project", "project"], ids=["spaced", "plain"])
+def test_an_earlier_versions_filled_in_settings_are_replaced_without_asking(
+    tmp_path, clone, folder
+):
+    project = tmp_path / folder
+    settings = project / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(_filled_in(clone, project))
+    rc, out = _run(tmp_path, clone, project)  # no terminal, no -y
+    assert rc == 0, out
+    assert settings.read_text() == NEW_SETTINGS
+    assert "Updated settings.json (an earlier Valhuntir version)" in out
+    assert "NOT deployed" not in out and _backups(project) == []
+
+
+def test_filled_in_settings_the_user_also_changed_are_kept(tmp_path, clone):
+    project = _project(tmp_path)
+    settings = project / ".claude" / "settings.json"
+    mine = _filled_in(clone, project).replace("}", ', "mine": true}')
+    settings.write_text(mine)
+    rc, out = _run(tmp_path, clone, project)  # no terminal, no -y
+    assert rc == 0, out
+    assert settings.read_text() == mine
+    assert "settings.json differs" in out and "NOT deployed" in out
+    assert _backups(project) == []
 
 
 # --- The .mcp.json merge ------------------------------------------------------

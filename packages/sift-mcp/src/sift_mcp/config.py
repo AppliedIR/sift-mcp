@@ -28,6 +28,12 @@ class SiftConfig:
     # Max bytes captured from subprocess (safety limit for runaway processes)
     max_output_bytes: int = 52_428_800  # 50MB
 
+    # Free bytes kept on a kept output's filesystem: its writing stops below it
+    disk_floor_bytes: int = 2_147_483_648  # 2 GiB
+
+    # Most bytes of one run's kept output: past it the run is stopped
+    max_saved_bytes: int = 21_474_836_480  # 20 GiB
+
     # Max bytes of tool output returned in MCP response (~2,500 tokens)
     response_byte_budget: int = 10_240  # 10KB
 
@@ -67,6 +73,18 @@ class SiftConfig:
         if os.environ.get("SIFT_MAX_OUTPUT"):
             try:
                 cfg.max_output_bytes = int(os.environ["SIFT_MAX_OUTPUT"])
+            except ValueError:
+                pass
+
+        if os.environ.get("SIFT_DISK_FLOOR"):
+            try:
+                cfg.disk_floor_bytes = int(os.environ["SIFT_DISK_FLOOR"])
+            except ValueError:
+                pass
+
+        if os.environ.get("SIFT_MAX_SAVED"):
+            try:
+                cfg.max_saved_bytes = int(os.environ["SIFT_MAX_SAVED"])
             except ValueError:
                 pass
 

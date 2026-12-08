@@ -68,7 +68,7 @@ ROWS = {
     ),
     "ingest skill": (
         lambda: _lines("skills/vhir-ingest/SKILL.md"),
-        "6. Run PECmd on SIFT (run_command); use wintools-mcp for autorunsc, sigcheck and SrumECmd",
+        "Run PECmd on SIFT (run_command); use wintools-mcp for autorunsc, sigcheck and SrumECmd.",
         "(autorunsc, sigcheck, PECmd)",
     ),
     "escalation skill, sigcheck": (

@@ -7,17 +7,18 @@ from pathlib import Path
 
 import anyio
 import yaml
+from sift_common import byte_note
 from sift_common import file_identity as fi
 from sift_common import host_identity as hi
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, RedirectResponse, Response
 from starlette.routing import Route
 from vhir_cli.provenance_view import roots_of
 
-from case_dashboard import hosts, signing
+from case_dashboard import JSONResponse, hosts, signing
 
 logger = logging.getLogger(__name__)
 
@@ -272,6 +273,7 @@ def _judged(case_dir: Path) -> dict:
     kinds = {"findings": "finding", "timeline": "timeline", "iocs": "ioc"}
     records: dict[str, list[dict]] = {"findings": [], "timeline": [], "iocs": []}
     notes: dict[str, str] = {}
+    byte_notes: dict[str, str] = {}  # an item holding a byte that isn't UTF-8
     for key, rec in result.records:
         if not isinstance(rec, dict):
             continue
@@ -314,10 +316,13 @@ def _judged(case_dir: Path) -> dict:
             notes[rid] = VALID_NOTE
         else:
             item["verification"] = status.lower()
+        if note := byte_note(rec):
+            byte_notes[rid] = note
         records[key].append(item)
     summary = verification_json(view)
     summary["notices"] = list(result.notices)
     summary["badge_notes"] = notes
+    summary["byte_notes"] = byte_notes
     # a case file verify_case couldn't read: refused by name, never an empty list
     unread = {key: msg for code, msg in result.failures if code == "CASE_FILE_UNREADABLE"
               for key, name in _ITEM_FILES if msg.startswith(f"{name} ")}  # fmt: skip
@@ -385,6 +390,19 @@ async def get_timeline(request: Request) -> JSONResponse:
     return JSONResponse(await _served(case_dir, "timeline"))
 
 
+def _hash_state(case_dir: Path, item):
+    """An entry as listed: one recorded pending (a job id, no hash yet) says
+    how its hash stands, as `vhir evidence list` does: PENDING, or ERROR with
+    the error when its job ended without a result. The registry is never
+    written."""
+    if not isinstance(item, dict) or item.get("sha256") or not item.get("job_id"):
+        return item
+    from vhir_cli.commands import evidence
+
+    listed = getattr(evidence, "_listed", None)  # a vhir without it: PENDING
+    return listed(case_dir, item) if listed else {**item, "hash_status": "PENDING"}
+
+
 # A plain-def endpoint: Starlette runs it in a worker thread (anyio.to_thread),
 # so a slow case read never holds the gateway's event loop. So do the others
 # below that read case files.
@@ -394,6 +412,7 @@ def get_evidence(request: Request) -> JSONResponse:
         return _no_case_response()
     raw = _load_json(case_dir / "evidence.json")
     evidence = raw.get("files", []) if isinstance(raw, dict) else (raw or [])
+    evidence = [_hash_state(case_dir, e) for e in evidence]
 
     # Build referenced_by reverse index: evidence path → finding IDs
     findings = _load_json(case_dir / "findings.json") or []
@@ -672,13 +691,51 @@ async def post_delta(request: Request) -> JSONResponse:
 
 
 async def delete_delta_item(request: Request) -> JSONResponse:
-    """Remove the caller's own staged entry for the id (or one with no
-    `staged_by`), under the case lock. Others' entries are never touched."""
+    """Remove the caller's own staged entry for the id, under the case lock.
+    A body {"entries": [...]} names the versions the page undoes: only an
+    entry of the caller's equal to one of them goes. With no body, the
+    caller's entry, else one with no `staged_by`. Others' are never touched."""
     case_dir = _resolve_case_dir()
     if not case_dir:
         return _no_case_response()
 
     item_id = request.path_params["id"]
+    # As POST does: a Content-Length over the limit is refused before reading
+    content_length = request.headers.get("content-length")
+    try:
+        if content_length and int(content_length) > _MAX_DELTA_SIZE:
+            return JSONResponse(
+                {"error": "Request body too large (max 1 MB)"},
+                status_code=413,
+            )
+    except ValueError:
+        pass
+
+    body = await request.body()
+    if len(body) > _MAX_DELTA_SIZE:
+        return JSONResponse(
+            {"error": "Request body too large (max 1 MB)"},
+            status_code=413,
+        )
+    versions = None
+    if body:
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError:
+            return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+        versions = data.get("entries") if isinstance(data, dict) else None
+        if not isinstance(versions, list) or not versions:
+            return JSONResponse(
+                {"error": 'Expected {"entries": [...]}, one or more'},
+                status_code=400,
+            )
+        for v in versions:
+            problem = signing.entry_problem(v)
+            if not problem and v["id"] != item_id:
+                problem = f"An entry for {v['id']} can't undo {item_id}"
+            if problem:
+                return JSONResponse({"error": problem}, status_code=400)
+
     caller = _resolve_examiner(request)
     if not caller:
         return JSONResponse({"error": "No examiner identity"}, status_code=401)
@@ -693,7 +750,7 @@ async def delete_delta_item(request: Request) -> JSONResponse:
         return JSONResponse({"error": "No delta file"}, status_code=404)
 
     remaining, refusal = await signing.locked(
-        signing._delete_locked, case_dir, item_id, caller
+        signing._delete_locked, case_dir, item_id, caller, versions
     )
     if refusal:
         return refusal
@@ -769,7 +826,13 @@ def _verify_folder(case_dir: Path, entry: dict) -> dict:
     }
 
 
+_UNREGISTERED = "hash recorded, not yet in the registry: run vhir evidence verify"
+
+
 async def verify_evidence(request: Request) -> JSONResponse:
+    """A file's hash against the registry's. One registered pending (no hash
+    in the registry yet) is never compared: once its hash is known it's
+    "unregistered", and the registry is left for `vhir evidence verify`."""
     case_dir = _resolve_case_dir()
     if not case_dir:
         return _no_case_response()
@@ -829,6 +892,16 @@ async def verify_evidence(request: Request) -> JSONResponse:
             }
         )
     computed_hash = hashes[p]
+    if not stored_hash:  # registered pending: nothing in the registry to compare
+        return JSONResponse(
+            {
+                "path": entry["path"],
+                "computed_sha256": computed_hash,
+                "status": "unregistered",
+                "note": _UNREGISTERED,
+                **({"notes": _notes(entry)} if _notes(entry) else {}),
+            }
+        )
 
     match = computed_hash == stored_hash
     return JSONResponse(

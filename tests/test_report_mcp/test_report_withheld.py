@@ -43,9 +43,17 @@ IOC = {"id": "IOC-tester-001", "value": VALUE, "type": "domain-name",
        "approved_at": "2026-10-08T12:00:00+00:00",
        "source_findings": [FINDING["id"]]}  # fmt: skip
 CONTENT = f"# Report\n\nBeacon to {VALUE}.\n"
+# a case that fails verification counts no approved record, so only a status
+# report saves: one naming no value, or one citing the TODO that holds VALUE
+STATUS = "# Status\n\nWork continues on the case.\n"
+TODO = {"todo_id": "TODO-tester-001", "description": f"Check the beacon to {VALUE}",
+        "status": "open", "priority": "medium", "assignee": "",
+        "related_findings": []}  # fmt: skip
+TODO_CONTENT = f"# Status\n\nTODO-tester-001: beacon to {VALUE}.\n"
 NONE_SHOWN = "No approved, verified findings."
-# generate_report's profiles, and save_report's default (""), which takes any
-PROFILE_NAMES = ("full", "executive", "timeline", "ioc", "findings", "status", "")
+# generate_report's profiles, and save_report's default (None: the profile
+# omitted), which is full
+PROFILE_NAMES = ("full", "executive", "timeline", "ioc", "findings", "status", None)
 
 
 @pytest.fixture
@@ -199,6 +207,13 @@ def item_missing(name):
     return change
 
 
+def ioc_missing(case):
+    """The signed IOC record is gone; a DRAFT record still holds VALUE."""
+    kept = {"id": "IOC-tester-002", "value": VALUE, "type": "domain-name",
+            "status": "DRAFT", "source_findings": [FINDING["id"]]}  # fmt: skip
+    _rewrite(case / "iocs.json", lambda d: [kept])
+
+
 def key_second(case):
     ev = _record(case, "timeline.json", EVENT["id"])
     _sign(Ed25519PrivateKey.generate(), "timeline", ev, ev.get("approved_at") or AT)
@@ -248,7 +263,7 @@ CASE_LEVEL = {  # cell: (how the case is built, the change, the codes verify emi
     "CB_middle": ("resigned", cb_middle, ["CHAIN_BROKEN"]),
     "CCD": ("resigned", ccd, ["CHAIN_COPY_DIVERGED"]),
     "DUP_same_file": ("signed", dup, ["DUPLICATE_ID"]),
-    "ITEM_MISSING_ioc": ("signed", item_missing("iocs.json"), ["ITEM_MISSING"]),
+    "ITEM_MISSING_ioc": ("signed", ioc_missing, ["ITEM_MISSING"]),
     "ITEM_MISSING_event": ("signed", item_missing("timeline.json"), ["ITEM_MISSING"]),
     "ITEM_MISSING_findings": ("resigned", item_missing("findings.json"),
                               ["ITEM_MISSING"]),
@@ -279,7 +294,8 @@ TITLES = {"F-tester-001": FINDING["title"], "F-tester-002": "Second beacon"}
 def _save(rs, case, content=CONTENT, profile="full"):
     """(the tool's reply, the saved text): the save must have written."""
     tool = {t.name: t for t in rs.create_server()._tool_manager.list_tools()}
-    got = tool["save_report"].fn(filename="r.md", content=content, profile=profile)
+    given = {} if profile is None else {"profile": profile}
+    got = tool["save_report"].fn(filename="r.md", content=content, **given)
     assert got.get("status") == "saved", got
     saved = (case / "reports" / "r.md").read_text()
     assert "Traceback" not in saved, saved[-800:]
@@ -300,7 +316,7 @@ def test_a_blanked_view_saves_withheld(rs, tmp_path, monkeypatch, cell):
     assert sorted({c for c, _ in result.failures}) == codes, result.failures
     view = approved_view(case)
     assert [view[k] for k in ("findings", "timeline", "iocs")] == [[], [], []]
-    got, saved = _save(rs, case)
+    got, saved = _save(rs, case, STATUS, "status")
     for where, lines in (("reply", got["verification_block"]),
                          ("saved", saved.splitlines())):  # fmt: skip
         assert _withheld_lines(lines) == [f"Approved findings: {W}"], (where, lines)
@@ -311,15 +327,15 @@ def test_a_blanked_view_saves_withheld(rs, tmp_path, monkeypatch, cell):
 def test_a_failing_case_saves_the_callers_text_defanged(
     rs, tmp_path, monkeypatch, cell
 ):
-    """VALUE is an IOC record's value, and the caller's text names it. The
-    saved text holds it defanged only."""
-    if cell == "ITEM_MISSING_ioc":
-        pytest.skip("its iocs.json is []: no record holds VALUE, only text names it")
+    """VALUE is an IOC record's value, and the caller's text names it, in a
+    paragraph citing the TODO that holds it. The saved text holds it defanged
+    only."""
     build, change, codes = CASE_LEVEL[cell]
     case = BUILD[build](tmp_path, monkeypatch)
     change(case)
     assert sorted({c for c, _ in verify_case(case).failures}) == codes
-    _, saved = _save(rs, case)
+    (case / "todos.json").write_text(json.dumps([TODO]))
+    _, saved = _save(rs, case, TODO_CONTENT, "status")
     assert saved.count(VALUE) == 0, saved[-1500:]
     assert DEFANGED in saved.split("\n\n```")[0], saved[-1500:]  # control: the text
 

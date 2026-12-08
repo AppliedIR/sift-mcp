@@ -102,10 +102,16 @@ def _produce(case, folder, members=MEMBERS, wait=True) -> str:
     for o in _entry(case, aid)["outputs"] if wait else []:
         deadline = time.monotonic() + 30
         while o["sha256"].startswith("pending:") and time.monotonic() < deadline:
-            if o["sha256"][8:] in (log.read_text() if log.exists() else ""):
+            if o["sha256"][8:] in _closed_jobs(log):
                 break
             time.sleep(0.05)
     return aid
+
+
+def _closed_jobs(log) -> set[str]:
+    """The ids of the jobs with a result: not those only recorded as started."""
+    lines = log.read_text().splitlines() if log.exists() else []
+    return {e["job_id"] for e in map(json.loads, lines) if e["tool"] != "hash_started"}
 
 
 def _cite(case, folder, quote="row a.csv:alpha"):

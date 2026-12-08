@@ -52,6 +52,13 @@ def test_forensic_tools_are_routed_and_everyday_utilities_are_not():
         assert utility not in routed
 
 
+def test_forensic_tools_outside_the_catalog_are_routed_and_hashers_are_not():
+    routed = {row[0]: row[1] for row in _table()}
+    for tool in ("istat", "fsstat", "qemu-img", "ewfexport", "ntfsinfo"):
+        assert routed[tool] == "sift-mcp run_command", tool
+    assert "sha256sum" not in routed and "sqlite3" not in routed
+
+
 @pytest.mark.parametrize(
     "command,key",
     [
@@ -61,6 +68,7 @@ def test_forensic_tools_are_routed_and_everyday_utilities_are_not():
         ("FOO=1 env -u PATH BAR=2 MFTECmd -f x", "MFTECmd"),
         ("nice -n 5 fls -r img.dd", "fls"),
         ("vhir ingest /evidence/host1", "vhir ingest"),
+        ("grep x f | vol -f y", "vol"),
     ],
 )
 def test_a_routed_command_gets_its_route_and_the_advisory(command, key):
@@ -73,11 +81,10 @@ def test_a_routed_command_gets_its_route_and_the_advisory(command, key):
 
 @pytest.mark.parametrize(
     "command",
-    ["ls -la", "grep x f | vol -f y", "vhir case list", "", "echo 'unterminated"],
+    ["ls -la", "vhir case list", "", "echo 'unterminated"],
 )
 def test_anything_else_gets_nothing(command):
-    """Only the first command counts (a routed tool later in a pipe isn't
-    marked: a stated limitation)."""
+    """A command without a route, and a line the shell can't parse."""
     assert _route(command) is None
 
 

@@ -42,6 +42,7 @@ from .sources import (
 from .stores import (
     DEFAULT_SPACE,
     ModelMismatchError,
+    cleanup_failed,
     cleanup_shipped,
     examiner_files,
     guard_model,
@@ -291,7 +292,9 @@ def build(
             f"  WARNING: {len(ingested_docs)} ingested document(s) will be lost!"
         )
         logger.info("           ChromaDB is rebuilt from scratch.")
-        logger.info("           Re-run 'python -m rag_mcp.ingest' after build.")
+        logger.info(
+            "           Re-run 'python -m rag_mcp.refresh --skip-online' after build."
+        )
         logger.info("")
         for name, info in ingested_docs.items():
             result.ingested_documents += 1
@@ -451,6 +454,7 @@ def build(
     # The examiner store: user/ is outside chroma/, so the rebuild left it
     # alone; bring it in line with the folder, commit, then clean up
     logger.info(f"  Your documents: {len(examiner_files(knowledge_dir))} file(s)")
+    sync = None  # set once the examiner store has committed
     try:
         sync = sync_examiner_store(
             data_dir,
@@ -460,11 +464,16 @@ def build(
             space=(collection.metadata or {}).get("hnsw:space", DEFAULT_SPACE),
         )
         logger.info(f"  Examiner store: {sync.record_count} records")
-        cleanup_shipped(data_dir, knowledge_dir, collection, logger.info)
+        cleanup_shipped(data_dir, knowledge_dir, collection, logger.info, sync)
     except Exception as e:
         result.status = "error"
-        result.errors.append(f"Examiner store not updated: {e}")
-        logger.error(f"  Examiner store not updated: {e}")
+        why = (
+            f"Examiner store not updated: {e}"
+            if sync is None
+            else cleanup_failed(sync, e)  # it committed: only the cleanup failed
+        )
+        result.errors.append(why)
+        logger.error(f"  {why}")
 
     # =========================================================================
     # Summary

@@ -391,8 +391,10 @@ async def test_two_parallel_calls_after_a_death_start_one_child(gws, standin):
 async def test_a_call_held_past_its_start_gets_the_before_send_text(
     gws, standin, route, monkeypatch
 ):
-    """A call passes the start and waits in the tool-map rebuild; meanwhile its
-    child dies and a second call resets the session."""
+    """A call's start waits in the tool-map rebuild; meanwhile its child dies.
+    A second call waits for that start (it holds the start lock): the held
+    call gets the before-send text, and the second call starts the backend
+    again and is answered from its new process."""
     row = _Row()
     gw = await gws(_conf(standin))
     backend = gw.backends["standin"]
@@ -414,9 +416,16 @@ async def test_a_call_held_past_its_start_gets_the_before_send_text(
         await asyncio.wait_for(entered.wait(), 30)
         [child] = _kids(str(standin))
         await _kill(child)
-        _, second, _ = await _call(client, "ping")
-        row.check("call 2", second == _failed("ping", _before("ping")), second)
+        call2 = asyncio.ensure_future(_call(client, "ping"))
+        await asyncio.sleep(0.5)
+        row.check("call 2 waits for the start", not call2.done(), call2)
         release.set()
+        _, second, _ = await call2
+        row.check(
+            "call 2 from a new pid",
+            second.startswith("pid ") and second != f"pid {child}",
+            second,
+        )
         _, text, _ = await held
         row.check("the held call", text == _failed("ping", _before("ping")), text)
         if route == "per-backend":  # the aggregate rebuild dropped the backend
@@ -908,6 +917,7 @@ async def test_health_reports_a_dead_child_and_doesnt_reset_it(
         checker = asyncio.ensure_future(gw._late_start_checker())
         await asyncio.sleep(2)
         await gw.stop_late_start_checker(checker)
+        gw._checker_stopping = False  # only the checker stopped: no shutdown
         row.check("no new child", _kids(str(standin)) == [], _kids(str(standin)))
         _, text, _ = await _call(client, "ping")
         row.check("call 1", text == _failed("ping", _before("ping")), text)

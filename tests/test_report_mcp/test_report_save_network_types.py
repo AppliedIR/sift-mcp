@@ -52,6 +52,16 @@ def _route(route, t, v) -> tuple:
     return [], [_record(t, v)]
 
 
+def _grounds(text) -> dict:
+    """An approved timeline event whose description is `text`. A full report
+    is saved only when an approved record holds each value it names; a row
+    that saves a DRAFT finding's or record's value opts in (grounds=True), and
+    the finding and records under test keep their status: defanging reads
+    findings.json and iocs.json, not the timeline."""
+    return {"id": "T-tester-900", "status": "APPROVED", "description": text,
+            "timestamp": "2026-10-08T09:00:00+00:00"}  # fmt: skip
+
+
 def _finding(fid, obs, iocs, status="DRAFT", title="Beacon") -> dict:
     return {"id": fid, "title": title, "observation": obs, "interpretation": "i",
             "confidence": "HIGH", "status": status, "iocs": iocs}  # fmt: skip
@@ -66,17 +76,22 @@ def rs(tmp_path, monkeypatch):
     return rs
 
 
-def _save(rs, root, monkeypatch, findings, records, content) -> str:
+def _save(rs, root, monkeypatch, findings, records, content, *, grounds=False) -> str:
     """The saved body of save_report on a case holding `findings` and
-    `records`, called through call_tool."""
+    `records`, called through call_tool. `grounds`: the case also holds an
+    approved event whose description is the content (_grounds)."""
     case = root / "INC-NET"
     case.mkdir(parents=True)
     (case / "reports").mkdir()
-    (case / "CASE.yaml").write_text(yaml.dump({"case_id": "INC-NET", "name": "Net"}))
+    # one ledger chain per save: a row that saves twice signs two cases
+    case_id = f"INC-NET-{root.name}"
+    (case / "CASE.yaml").write_text(yaml.dump({"case_id": case_id, "name": "Net"}))
     (case / "findings.json").write_text(json.dumps(findings))
     (case / "iocs.json").write_text(json.dumps(records))
-    (case / "timeline.json").write_text("[]")
-    if any(i.get("status") == "APPROVED" for i in [*findings, *records]):
+    (case / "timeline.json").write_text(
+        json.dumps([_grounds(content)] if grounds else [])
+    )
+    if grounds or any(i.get("status") == "APPROVED" for i in [*findings, *records]):
         sign_approved(case)
     monkeypatch.setenv("VHIR_CASE_DIR", str(case))
     assert not rs._ACTIVE_CASE_FILE.exists(), "an active case resolves"
@@ -90,9 +105,10 @@ def _save(rs, root, monkeypatch, findings, records, content) -> str:
     return saved.read_text()
 
 
-def _saved(rs, root, monkeypatch, obs, iocs, records) -> str:
+def _saved(rs, root, monkeypatch, obs, iocs, records, *, grounds=False) -> str:
     content = f"# Report\n\n{obs}\n"
-    return _save(rs, root, monkeypatch, [_finding(F, obs, iocs)], records, content)
+    findings = [_finding(F, obs, iocs)]
+    return _save(rs, root, monkeypatch, findings, records, content, grounds=grounds)
 
 
 def _defanged(body, v):
@@ -125,7 +141,9 @@ def test_every_table_spelling_is_defanged(
 ):
     v = TABLE[cid]
     iocs, recs = _route(route, VARIANTS[variant](spelling), v)
-    _defanged(_saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs), v)
+    _defanged(
+        _saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs, grounds=True), v
+    )
 
 
 # -- the type rule and the selector are vhir-cli's, looked up through its defang ----
@@ -158,10 +176,10 @@ def test_patching_the_owner_flips_every_route(rs, tmp_path, monkeypatch, name, r
     attr, patch, t, v, obs = FLIPS[name]
     obs = obs or f"Seen: {v} ."
     iocs, recs = _route(route, t, v)
-    before = _saved(rs, tmp_path / "a", monkeypatch, obs, iocs, recs)
+    before = _saved(rs, tmp_path / "a", monkeypatch, obs, iocs, recs, grounds=True)
     with monkeypatch.context() as m:
         m.setattr(defang, attr, patch)
-        after = _saved(rs, tmp_path / "b", monkeypatch, obs, iocs, recs)
+        after = _saved(rs, tmp_path / "b", monkeypatch, obs, iocs, recs, grounds=True)
     got = (_flip_outcome(before, v, obs), _flip_outcome(after, v, obs))
     want = ("live", "defanged") if name == "type-rule-true" else ("defanged", "live")
     assert got == want, f"{name} on {route}: {got}"
@@ -177,7 +195,9 @@ NEGATIVES = (("file:name", "a.ps1"), ("named-pipe", "svc.pipe.example"),
 @pytest.mark.parametrize("t,v", NEGATIVES)
 def test_a_non_network_type_stays_live(rs, tmp_path, monkeypatch, t, v, route):
     iocs, recs = _route(route, t, v)
-    _live(_saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs), v)
+    _live(
+        _saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs, grounds=True), v
+    )
 
 
 # (value, its own type, the network key another finding or record holds it under)
@@ -220,16 +240,93 @@ def test_a_free_text_network_type_and_every_url_path_spelling_are_defanged(
     rs, tmp_path, monkeypatch, t, v, route
 ):
     iocs, recs = _route(route, t, v)
-    _defanged(_saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs), v)
+    _defanged(
+        _saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs, grounds=True), v
+    )
 
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_ipv4_of_c2_with_a_port_is_kept_live(rs, tmp_path, monkeypatch, route):
     v = "10.1.2.3:443"
     iocs, recs = _route(route, "IPv4-of-C2", v)
-    body = _saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs)
+    body = _saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs, grounds=True)
     assert v in body, "the address isn't live in the saved report"
     assert fanged(IP) not in body, "the address is defanged in the saved report"
+
+
+# -- a URL or an IPv4 address, whatever type it folds to ---------------------------
+
+ADDR, LINK = "10.9.8.7", "http://evil.example.com/x"
+# (type, value): a URL- or IPv4-shaped value under a type that folds to a
+# non-network table id, and a range under one
+SHAPED = (("hostname", ADDR), ("hostname", LINK), ("user-account", ADDR),
+          ("file:path", LINK), ("process:command-line", LINK), ("file:name", ADDR),
+          ("hostname", "10.9.8.0/24"))  # fmt: skip
+NAMED = (("hostname", "ws01.corp.example"), ("user-account", "svc.backup"),
+         ("file:name", "a.ps1"), ("process:command-line", "rundll32.exe"),
+         ("named-pipe", "svc.pipe.example"))  # fmt: skip
+
+
+def _under_key(route, t, v) -> tuple:
+    """`v` typed `t`, held under a network key on one route."""
+    inner = [{"value": v, "type": t}]
+    return {"dict": ({"domain": inner}, []), "list": ([{"url": inner}], []),
+            "record": ([], [_record("url", inner)])}[route]  # fmt: skip
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_an_ipv4_typed_address_is_defanged(rs, tmp_path, monkeypatch, route):
+    iocs, recs = _route(route, "ipv4-addr", ADDR)
+    body = _saved(
+        rs, tmp_path, monkeypatch, f"Seen: {ADDR} .", iocs, recs, grounds=True
+    )
+    _defanged(body, ADDR)
+
+
+@pytest.mark.parametrize("held", ["own", "under-key"])
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("t,v", SHAPED)
+def test_a_url_or_ipv4_value_is_defanged_whatever_its_type(
+    rs, tmp_path, monkeypatch, t, v, route, held
+):
+    iocs, recs = (_route if held == "own" else _under_key)(route, t, v)
+    _defanged(
+        _saved(rs, tmp_path, monkeypatch, f"Seen: {v} .", iocs, recs, grounds=True), v
+    )
+
+
+@pytest.mark.parametrize("held", ["own", "under-key"])
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("t,v", SHAPED)
+def test_a_url_or_ipv4_value_under_an_approved_finding_is_defanged(
+    rs, tmp_path, monkeypatch, t, v, route, held
+):
+    """The cells above with the finding approved (and, on the record route, its
+    record approved), signed as a case is: the finding reaches PROVENANCE, and
+    the value is in the saved body, defanged."""
+    iocs, recs = (_route if held == "own" else _under_key)(route, t, v)
+    recs = [_record(r["type"], r["value"], status="APPROVED") for r in recs]
+    obs = f"Seen: {v} ."
+    finding = _finding(F, obs, iocs, status="APPROVED")
+    body = _save(rs, tmp_path, monkeypatch, [finding], recs, f"# Report\n\n{obs}\n")
+    assert f"[{F}] Beacon" in body.split("PROVENANCE")[-1], "not in PROVENANCE"
+    _defanged(body, v)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("t,name", NAMED)
+def test_a_name_stays_live_beside_an_address_of_its_type(
+    rs, tmp_path, monkeypatch, t, name, route
+):
+    """A name and an IPv4 address under the same non-network type, in one
+    case: the address is defanged and the name stays live."""
+    iocs = {"list": [{"value": name, "type": t}, {"value": ADDR, "type": t}],
+            "dict": {t: [name, ADDR]}, "record": []}[route]  # fmt: skip
+    recs = [_record(t, name), _record(t, ADDR, rid=IOC2)] if route == "record" else []
+    obs = f"Seen: {name} and {ADDR} ."
+    body = _saved(rs, tmp_path, monkeypatch, obs, iocs, recs, grounds=True)
+    _live(body, name)
+    _defanged(body, ADDR)
 
 
 # -- nesting and records ---------------------------------------------------------
@@ -322,7 +419,7 @@ def test_a_nested_value_is_walked_to_the_display_limit(
     the iocs field, so no depth limit applies and the body holds no "..."."""
     iocs, recs, values = _nesting_case(tag, route, depth)
     obs = "Seen: " + ", ".join(values) + "."
-    body = _saved(rs, tmp_path, monkeypatch, obs, iocs, recs)
+    body = _saved(rs, tmp_path, monkeypatch, obs, iocs, recs, grounds=True)
     if depth <= 8:
         for v in values:
             _defanged(body, v)
@@ -346,7 +443,7 @@ def test_a_record_value_reaches_the_limit_a_finding_iocs_field_does(
     lines = []
     for where, iocs, recs in (("finding", value, []),
                               ("record", [], [_record("domain-name", value)])):  # fmt: skip
-        body = _saved(rs, tmp_path / where, monkeypatch, obs, iocs, recs)
+        body = _saved(rs, tmp_path / where, monkeypatch, obs, iocs, recs, grounds=True)
         lines.append([s for s in body.splitlines() if "Seen: " in s])
     want = f"Seen: {v if depth == 9 else fanged(v)}."
     assert lines[0] == lines[1], lines
@@ -368,7 +465,9 @@ def test_a_uri_or_c2_record_and_an_other_type_under_url_are_defanged(
     rs, tmp_path, monkeypatch, name
 ):
     iocs, recs, v = RECORDS[name]
-    _defanged(_saved(rs, tmp_path, monkeypatch, f"Seen: {v}.", iocs, recs), v)
+    _defanged(
+        _saved(rs, tmp_path, monkeypatch, f"Seen: {v}.", iocs, recs, grounds=True), v
+    )
 
 
 # -- an IPv4 address with a port --------------------------------------------------
@@ -401,7 +500,7 @@ def _port_cells():
 def test_an_ipv4_address_with_a_port(rs, tmp_path, monkeypatch, name, iocs, recs, live):
     """Typed ipv4-addr (any spelling), typed "", or untyped: no whole 10.1.2.3
     is live. Typed otherwise, the bare address is kept live, as before."""
-    body = _saved(rs, tmp_path, monkeypatch, OBS_PORT, iocs, recs)
+    body = _saved(rs, tmp_path, monkeypatch, OBS_PORT, iocs, recs, grounds=True)
     assert PORT in body or fanged(IP) + ":443" in body, "the address isn't in the save"
     assert len(BARE.findall(body)) == live, BARE.findall(body)
     if live:

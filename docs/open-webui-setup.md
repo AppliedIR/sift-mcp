@@ -1,3 +1,5 @@
+No longer supported as of 0.6.6.2; kept for existing installs.
+
 # Open WebUI Setup
 
 Open WebUI is an MCP-only client for Valhuntir: it reaches the case only

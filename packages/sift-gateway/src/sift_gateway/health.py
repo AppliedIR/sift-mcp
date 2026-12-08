@@ -29,6 +29,9 @@ async def health_endpoint(request: Request) -> JSONResponse:
             },
             "tools_count": 42
         }
+
+    The top-level status is "starting" while any backend is in the boot
+    start, else "ok" when every backend is, else "degraded".
     """
     gateway = request.app.state.gateway
 
@@ -37,7 +40,7 @@ async def health_endpoint(request: Request) -> JSONResponse:
             result = await asyncio.wait_for(
                 backend.health_check(), timeout=_HEALTH_CHECK_TIMEOUT
             )
-            return name, result
+            return name, gateway.health_shown(name, result)
         except asyncio.TimeoutError:
             logger.warning(
                 "Health check timed out for backend %s after %ds",
@@ -67,11 +70,15 @@ async def health_endpoint(request: Request) -> JSONResponse:
         backend_health[name] = entry
 
     tools_count = len(gateway._tool_map)
-    all_ok = all(h.get("status") == "ok" for h in backend_health.values())
+    statuses = [h.get("status") for h in backend_health.values()]
+    if "starting" in statuses:
+        status = "starting"
+    else:
+        status = "ok" if all(s == "ok" for s in statuses) else "degraded"
 
     return JSONResponse(
         {
-            "status": "ok" if all_ok else "degraded",
+            "status": status,
             "backends": backend_health,
             "tools_count": tools_count,
         }

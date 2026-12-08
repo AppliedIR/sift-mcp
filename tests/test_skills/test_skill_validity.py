@@ -32,7 +32,8 @@ def _front(skill: Path) -> dict:
 def test_the_shipped_set():
     assert [p.name for p in DIRS] == [
         "finding-skeptic", "vhir-ingest", "vhir-malware-escalation", "vhir-playbooks",
-        "vhir-report-writing", "vhir-tool-reference", "vhir-welcome",
+        "vhir-report-writing", "vhir-start-case", "vhir-tool-reference",
+        "vhir-welcome",
     ]  # fmt: skip
 
 

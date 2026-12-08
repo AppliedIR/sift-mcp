@@ -567,6 +567,13 @@ def _normalize_challenge(
                           a for c in stored for a in c["audit_ids"]))}  # fmt: skip
             if contradiction:
                 marker["contradiction"] = contradiction
+            if outcome in ("stands", "revised") and all(
+                c["result"] == "not run" for c in stored
+            ):  # nothing the skeptic ran stands behind it
+                marker["outcome"] = "not_challenged"
+                marker["reason"] = (
+                    f'every stored check is "not run" (sent as {outcome})'
+                )
     skeptic = raw.get("skeptic")
     if isinstance(skeptic, dict):
         marker["skeptic"] = {
@@ -574,8 +581,8 @@ def _normalize_challenge(
         }
         marker["skeptic"]["self_reported"] = True
     warnings = []
-    if marker["outcome"] == "not_challenged" and marker["reason"].startswith(
-        "malformed"
+    if marker["outcome"] == "not_challenged" and (
+        outcome != "not_challenged" or marker["reason"].startswith("malformed")
     ):
         warnings.append(f"challenged: {marker['reason']}; stored as not challenged.")
     warnings += [f"challenged: {c['name']}: not run ({c['reason']})."
@@ -787,6 +794,14 @@ def _detect_ioc_type(value: str) -> tuple[str, str]:
     # User account (domain\user or UPN)
     if re.match(r"^[a-zA-Z0-9._-]+\\[a-zA-Z0-9._-]+$", v):
         return "user-account", "identity"
+
+    # A prefetch file name as Windows writes it: the exe's name, cut at 29
+    # characters (so it may have lost its extension), "-", 8 hex digits, ".pf"
+    # (EVIL.EXE-1A2B3C4D.pf). Before the domain test, which it passes, since
+    # .pf is also a top-level domain. One token: "tool.exe X.EXE-1A2B3C4D.pf"
+    # stays a command line
+    if re.match(r"^[^/\\\s]{1,29}-[0-9a-f]{8}\.pf$", v, re.IGNORECASE):
+        return "file:name", "host"
 
     # File name with executable extension (before domain — .exe/.sys/.dll match domain regex)
     _EXE_EXTS = (
@@ -1049,90 +1064,6 @@ class CaseManager:
         return (
             override.strip().lower() if override and override.strip() else self.examiner
         )
-
-    def get_case_status(self, case_id: str | None = None) -> dict:
-        """Get investigation summary."""
-        case_dir = self._resolve_case_dir(case_id)
-        meta = self._load_case_meta(case_dir)
-        findings = self._load_findings(case_dir)
-        timeline = self._load_timeline(case_dir)
-        evidence = self._load_evidence_registry(case_dir)
-        todos = self._load_todos(case_dir)
-
-        resp = {
-            "case_id": meta["case_id"],
-            "name": meta.get("name", ""),
-            "status": meta.get("status", "unknown"),
-            "examiner": meta.get("examiner", ""),
-            "findings": {
-                "total": len(findings),
-                "draft": sum(1 for f in findings if f.get("status") == "DRAFT"),
-                "approved": sum(1 for f in findings if f.get("status") == "APPROVED"),
-                "rejected": sum(1 for f in findings if f.get("status") == "REJECTED"),
-            },
-            "timeline_events": len(timeline),
-            "evidence_files": len(evidence.get("files", [])),
-            "todos": {
-                "total": len(todos),
-                "open": sum(1 for t in todos if t.get("status") == "open"),
-                "completed": sum(1 for t in todos if t.get("status") == "completed"),
-            },
-        }
-
-        # Layer 4: platform capabilities detection
-        import importlib.util
-
-        capabilities = {
-            "opensearch": importlib.util.find_spec("opensearch_mcp") is not None,
-            "remnux": False,
-            "wintools": False,
-            "forensic_rag": importlib.util.find_spec("rag_mcp") is not None,
-            "opencti": importlib.util.find_spec("opencti_mcp") is not None,
-            "sift_tools": True,
-        }
-        try:
-            gw_path = Path.home() / ".vhir" / "gateway.yaml"
-            if gw_path.exists():
-                gw_config = yaml.safe_load(gw_path.read_text()) or {}
-                backends = gw_config.get("backends", {})
-                capabilities["remnux"] = "remnux-mcp" in backends
-                capabilities["wintools"] = "wintools-mcp" in backends
-        except Exception:
-            pass
-        resp["platform_capabilities"] = capabilities
-
-        guidance = ["Available investigation capabilities:"]
-        guidance.append("- SIFT forensic tools via run_command (65+ tools)")
-        if capabilities["opensearch"]:
-            guidance.append(
-                "- Evidence indexing: idx_ingest for structured querying at scale"
-            )
-        if capabilities["remnux"]:
-            guidance.append(
-                "- Malware analysis on REMnux, each step logged with log_external_action"
-                " (recorded as declared): upload_from_host + analyze_file"
-            )
-        if capabilities["wintools"]:
-            guidance.append(
-                "- Windows offline analysis: run_windows_command on forensic workstation"
-            )
-        if capabilities["forensic_rag"]:
-            guidance.append(
-                "- Knowledge search: search_knowledge (Sigma, MITRE ATT&CK, KAPE)"
-            )
-        if capabilities["opencti"]:
-            guidance.append(
-                "- Threat intel: lookup_ioc (each platform's records, no verdict),"
-                " search_threat_intel"
-            )
-        guidance.append("")
-        guidance.append(
-            "Do not rely solely on OpenSearch queries. "
-            "Call suggest_tools(artifact_type='...') for deep analysis recommendations."
-        )
-        resp["investigation_guidance"] = "\n".join(guidance)
-
-        return resp
 
     def list_cases(self) -> list[dict]:
         """List all cases."""
@@ -1438,6 +1369,7 @@ class CaseManager:
 
         # Extend audit_ids with shell audit IDs + artifact audit IDs
         audit_ids = list(sanitized.get("audit_ids", []))
+        sent_ids = set(audit_ids)  # the finding-level ids, as the caller sent them
         audit_ids.extend(shell_audit_ids)
         audit_ids.extend(artifact_aids)
         sanitized["audit_ids"] = list(dict.fromkeys(audit_ids))
@@ -1481,6 +1413,16 @@ class CaseManager:
 
         if not_checked:
             audit_warnings.append(not_checked)
+        # A finding-level id the case's audit logs don't hold (or a malformed
+        # one) is stored with the finding, and named here so it can be fixed.
+        # The ids this call made itself (shell, artifact) aren't named.
+        unfound = [a for a in provenance["none"] if a in sent_ids]
+        if unfound:
+            shown = ", ".join(str(a)[:100] for a in unfound[:5])
+            more = f" ({len(unfound)} in all)" if len(unfound) > 5 else ""
+            audit_warnings.append(
+                f"Audit ids found in no audit log of this case: {shown}{more}."
+            )
 
         # Alternatives and the challenge marker: never merged into audit_ids
         doubt_warnings: list[str] = []
@@ -2014,9 +1956,13 @@ class CaseManager:
 
         Scans audit/*.jsonl but the file-identity log to determine where each
         audit_id came from:
-        - MCP: found in any audit file except claude-code.jsonl, or a
-          file-identity id in `loaded_ids` (what the case's provenance load read)
+        - MCP: found in a backend's own audit file (pv.is_backend_audit_file),
+          or a file-identity id in `loaded_ids` (what the case's provenance load read)
         - HOOK: found in claude-code.jsonl
+        - SHELL: found only in another audit file, which no backend writes
+        A "hook-" id is only ever minted by the audit hooks: it is HOOK when
+        found in claude-code.jsonl, else SHELL, never MCP. A symlinked
+        claude-code.jsonl is not read.
         - UNCHECKED: a file-identity id not in `loaded_ids`, and no evidence
           trail on its own. The caller knows whether that load read the
           file-identity log (then the id isn't in it) or not (then it's
@@ -2033,9 +1979,15 @@ class CaseManager:
 
         # Build audit_id -> source lookup from audit files
         eid_source: dict[str, str] = {}
+        rank = self._PROVENANCE_TIERS.index
         if audit_dir.is_dir():
             for jsonl_file in _scanned_logs(audit_dir):
-                source = "HOOK" if jsonl_file.name == "claude-code.jsonl" else "MCP"
+                name = jsonl_file.name
+                if name == "claude-code.jsonl" and jsonl_file.is_symlink():
+                    continue
+                source = "HOOK" if name == "claude-code.jsonl" else "SHELL"
+                if pv.is_backend_audit_file(name):
+                    source = "MCP"
                 try:
                     with _audit_text(jsonl_file) as f:
                         for line in f:
@@ -2047,12 +1999,12 @@ class CaseManager:
                                 eid = entry.get("audit_id", "")
                                 if not eid:
                                     continue
-                                existing = eid_source.get(eid)
-                                if existing is None:
-                                    eid_source[eid] = source
-                                elif source == "MCP":
-                                    # MCP > HOOK priority
-                                    eid_source[eid] = "MCP"
+                                tier = source
+                                if tier == "MCP" and str(eid).startswith("hook-"):
+                                    tier = "SHELL"
+                                # MCP > HOOK > SHELL, whatever order the logs are read in
+                                old = eid_source.get(eid, tier)
+                                eid_source[eid] = min(tier, old, key=rank)
                             except json.JSONDecodeError:
                                 continue
                 except OSError:
@@ -2209,8 +2161,7 @@ class CaseManager:
             if not value:
                 continue
             if not ioc_types.untyped(explicit_type):
-                ioc_type = ioc_types.canonical(explicit_type) or explicit_type
-                category = ioc_types.CATEGORY.get(ioc_type, "host")
+                ioc_type, category = explicit_type, ioc_types.CATEGORY[explicit_type]
             else:
                 ioc_type, category = _detect_ioc_type(value)
                 # Override unknown → user-account if value matches affected_account

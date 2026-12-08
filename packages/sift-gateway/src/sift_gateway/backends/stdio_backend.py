@@ -9,6 +9,7 @@ import weakref
 from contextlib import AsyncExitStack
 
 import anyio
+import sift_common
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.shared.exceptions import McpError
@@ -123,7 +124,6 @@ def _listing_text(backend: str) -> str:
 
 # Timeout (seconds) for backend operations
 _TOOL_LIST_TIMEOUT = 30
-_TOOL_CALL_TIMEOUT = 300
 _PING_TIMEOUT = 5  # health: no answer in time is busy, not gone
 _STOP_TIMEOUT = 15
 _POLL = 1  # a call looks at its connection this often
@@ -362,11 +362,13 @@ class StdioMCPBackend(MCPBackend):
         return RuntimeError(text(self.name, name))
 
     async def call_tool(self, name: str, arguments: dict) -> list:
+        # read per call: a patch of sift_common.DEADLINE moves this bound
+        deadline = sift_common.DEADLINE
         result = await self._watched(
             name,
             lambda session: session.call_tool(name, arguments),
-            _TOOL_CALL_TIMEOUT,
-            lambda: call_timeout(self.name, name, _TOOL_CALL_TIMEOUT),
+            deadline,
+            lambda: call_timeout(self.name, name, deadline),
         )
         return ToolResult(result.content, is_error=bool(result.isError))
 

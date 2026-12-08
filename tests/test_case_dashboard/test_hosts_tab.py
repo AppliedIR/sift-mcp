@@ -404,7 +404,7 @@ def _js_function(name: str) -> str:
 
 
 def _render(call: str, data) -> str:
-    names = ["safeStr", "escapeHtml", "escapeAttr", "hostNamesHtml", "hostsHeaderHtml", "hostRunsHtml",
+    names = ["safeStr", "shownText", "escapeRaw", "escapeHtml", "escapeAttr", "hostNamesHtml", "hostsHeaderHtml", "hostRunsHtml",
              "hostProposedHtml", "hostPivotsHtml", "hostRowsHtml", "hostDetailHtml",
              "hostCorrectionsHtml", "hostOpsHtml", "hostListRowsHtml", "hostListPagerHtml",
              "formatTimeShort", "impactedHosts", "impactedHostsHtml"]  # fmt: skip
@@ -560,6 +560,33 @@ def test_a_former_name_pivots_to_the_machine(case, client):
     assert (row["canonical"], row["former"]) == ("SECOND", ["FIRST"])
     assert [p["id"] for p in row["pivots"]] == ["F-tester-001"]
     assert u in row["units"]
+
+
+def test_a_host_page_with_a_byte_line_shows_the_host(case, client):
+    """A decision line that isn't UTF-8 (a rename to a name holding a byte,
+    written as the writer writes it: surrogatepass) is read as the writer
+    wrote it: the host's page answers 200, the name and the rename shown."""
+    unit(case, "evidence/WKS-RAW", "WKS-RAW")
+    page = client.get("/api/hosts").json()
+    (g,) = page["proposed"]
+    first = {"pairs": g["pairs"], "canonical": "FIRST"}
+    assert _decide(client, page, "confirm", {"groups": [first]}).status_code == 200
+    (m,) = hi.load(case).machines.values()
+    size = (case / hi.OBSERVATIONS).stat().st_size
+    rename = {
+        "machine": m.keys[0],
+        "canonical": "SECOND\udcff",
+    }  # a name read from a\xff
+    hi.append_decision(
+        case, {"action": "rename", "examiner": "t", "args": rename}, size, door="R"
+    )
+    assert b"SECOND\xed\xb3\xbf" in (case / hi.DECISIONS).read_bytes()  # not UTF-8
+    r = client.get(f"/api/hosts/{m.id}")
+    assert r.status_code == 200
+    assert r.json()["canonical"] == "SECOND\udcff"
+    assert [
+        h["args"]["canonical"] for h in r.json()["history"] if h["action"] == "rename"
+    ] == ["SECOND\udcff"]
 
 
 def test_a_page_holds_at_most_200_machines(case, client):
@@ -725,6 +752,20 @@ class TestConfirmAllIsPerItem:
         assert body["confirmed"] == ["WKS01"]
         assert hi.load(case).machine_of_pair(late, "LATE") is None
 
+    def test_confirm_all_records_the_page_s_offset(self, case, client):
+        """As a group confirm and Start now do: the confirm lifts the matched
+        flag only from names bound by that offset (with none, from them all)."""
+        folder(case, "WKS01")
+        page = client.get("/api/hosts").json()
+        folder(case, "LATE")  # the log grows after the page
+        assert hi.load(case).obs_offset > page["obs_offset"]
+        resp = _confirm_all(client, page)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["confirmed"] == ["WKS01"], resp.text
+        (rec,) = [r for r in _decisions(case) if r["action"] == "confirm"]
+        assert rec["args"].get("proposed") is True, rec
+        assert rec.get("offset") == page["obs_offset"], rec
+
     def test_a_name_the_ai_gave_is_skipped(self, case, client):
         u = hi.unit_key("evidence/mem.raw")
         hi.append_observations(
@@ -808,8 +849,8 @@ class TestTheGuardsRefusalsAreReported:
         page = client.get("/api/hosts").json()
         sent = {}
 
-        def guard(case_dir, record, seen_offset, door="portal"):
-            sent.update(record=record, door=door)
+        def guard(case_dir, record, seen_offset, door="portal", seen_decisions=None):
+            sent.update(record=record, door=door, seen_decisions=seen_decisions)
             return {
                 "size": 0,
                 "appended": 1,
@@ -819,6 +860,7 @@ class TestTheGuardsRefusalsAreReported:
         monkeypatch.setattr(hi, "append_decision_items", guard)
         body = _confirm_all(client, page).json()
         assert sent["record"]["args"]["proposed"] is True and sent["door"] == "portal"
+        assert sent["seen_decisions"] == page["dec_offset"]
         first, second = (i["canonical"] for i in sent["record"]["args"]["machines"])
         assert [(x["canonical"], x["reason"]) for x in body["skipped"]] == [
             (first, "two machine ids")
@@ -853,11 +895,7 @@ class TestTheGuardsRefusalsAreReported:
                 "run_id": "run-1",
                 "machines": [],
                 "refused": [
-                    {
-                        "index": 0,
-                        "reason": "not its unit's machine",
-                        "machine": {"canonical": "WKS01"},
-                    }
+                    {"pairs": [[u, "WKS01"]], "reason": "not its unit's machine"}
                 ],
             },
         )
@@ -866,3 +904,147 @@ class TestTheGuardsRefusalsAreReported:
         assert body["skipped"] == [
             {"canonical": "WKS01", "reason": "not its unit's machine"}
         ]
+
+    def test_a_refused_start_now_is_shown_by_its_names_not_a_made_up_one(
+        self, case, client, monkeypatch
+    ):
+        """The guard (stood in at its boundary) refuses Start now's only item:
+        the page shows the unit's own name, never a name Start now numbered."""
+        u = unit(case, "evidence/disk7", "WKS01")
+        hg.record_wait(case, "run-7", [u])
+        page = client.get("/api/hosts").json()
+        monkeypatch.setattr(
+            hi,
+            "append_decision_items",
+            lambda *a, **k: {
+                "size": 0,
+                "appended": 0,
+                "refused": [{"index": 0, "reason": "two machine ids"}],
+            },
+        )
+        body = _decide(client, page, "start_now", {"run_id": "run-7"}).json()
+        assert body["refused"] == [
+            {"pairs": [[u, "WKS01"]], "reason": "two machine ids"}
+        ]
+        assert body["skipped"] == [{"canonical": "WKS01", "reason": "two machine ids"}]
+
+
+class TestARunThatPassedTheGate:
+    def _passed_with_a_late_name(self, case):
+        """The gate waits on the unit, the examiner confirms it, the run
+        passes, and one of its records then gives a name (the late door)."""
+        u = unit(case, "evidence/WKS01", "WKS01")
+        calls = []
+
+        def examiner(summary):
+            calls.append(summary)
+            if len(calls) == 1:
+                hi.append_decision(
+                    case,
+                    {"action": "confirm", "examiner": "tester",
+                     "args": {"machines": [{"key": hi.new_machine_key(),
+                                            "canonical": "WKS01",
+                                            "pairs": [[u, "WKS01"]]}]}},
+                    hi.load(case).obs_offset,
+                )  # fmt: skip
+
+        hg.wait_for_hosts(case, "run-1", [u], examiner, poll=0.01)
+        assert len(calls) == 1
+        hi.get_or_mint(case, u, "LATE-NAME")
+        assert hi.load(case).machine_of_pair(u, "LATE-NAME").state == hi.NEW
+        return u
+
+    def test_it_is_not_listed_as_waiting(self, case, client):
+        self._passed_with_a_late_name(case)
+        assert client.get("/api/hosts/runs").json()["runs"] == []
+
+    def test_start_now_on_it_is_refused_and_writes_nothing(self, case, client):
+        u = self._passed_with_a_late_name(case)
+        before = _decisions(case)
+        page = client.get("/api/hosts").json()
+        resp = _decide(client, page, "start_now", {"run_id": "run-1"})
+        assert resp.status_code == 409, resp.text
+        assert "no run 'run-1' is waiting" in resp.json()["error"]
+        assert _decisions(case) == before and _audit(case) == []
+        assert hi.load(case).machine_of_pair(u, "LATE-NAME").state == hi.NEW
+
+
+def test_a_row_confirm_keeps_flagged_a_name_merged_in_after_its_page(case, client):
+    """The page sends the decision-log offset it was read at: a name a merge
+    brought to the machine after the page stays flagged matched during ingest."""
+    rd01 = unit(case, "evidence/RD01", "RD01")
+    item = {"key": hi.new_machine_key(), "canonical": "RD01", "pairs": [[rd01, "RD01"]]}
+    hi.append_decision(
+        case, {"action": "start_now", "args": {"machines": [item]}},
+        hi.load(case).obs_offset, door="start_now",
+    )  # fmt: skip
+    late = (rd01, "rd01.corp.test")
+    old = hi.get_or_mint(case, *late)[0]
+    assert hi.FLAG_MATCHED_DURING_INGEST in hi.load(case).pair_flags[late]
+    srv9 = hi.get_or_mint(case, unit(case, "evidence/SRV9", "SRV9"), "SRV9")[0]
+    page = client.get("/api/hosts").json()
+    hi.append_decision(
+        case, {"action": "merge", "args": {"into": srv9, "from": [old]}},
+        hi.load(case).obs_offset, door="R",
+    )  # fmt: skip
+    group = {"machine": srv9, "canonical": "SRV9"}
+    resp = client.post("/api/hosts/decisions", json={
+        "action": "confirm", "args": {"groups": [group]},
+        "seen_offset": page["obs_offset"], "seen_decisions": page["dec_offset"],
+    })  # fmt: skip
+    assert resp.status_code == 200, resp.text
+    assert hi.FLAG_MATCHED_DURING_INGEST in hi.load(case).pair_flags[late]
+
+
+def test_confirm_all_keeps_flagged_a_name_merged_in_after_its_page(case, client):
+    """Confirm all through the guard itself: the confirm lifts the flag over
+    every name of the machine, so only the page's decision-log offset keeps
+    flagged a name a merge brought after the page."""
+    rd01 = unit(case, "evidence/RD01", "RD01")
+    item = {"key": hi.new_machine_key(), "canonical": "RD01", "pairs": [[rd01, "RD01"]]}
+    hi.append_decision(
+        case, {"action": "start_now", "args": {"machines": [item]}},
+        hi.load(case).obs_offset, door="start_now",
+    )  # fmt: skip
+    late = (rd01, "rd01.corp.test")
+    old = hi.get_or_mint(case, *late)[0]
+    assert hi.FLAG_MATCHED_DURING_INGEST in hi.load(case).pair_flags[late]
+    srv9 = unit(case, "evidence/SRV9", "SRV9")
+    k9 = hi.get_or_mint(case, srv9, "SRV9", evidence="x", canonical="SRV9")[0]
+    again = unit(case, "evidence/again/SRV9", "SRV9")  # waits, proposed to join SRV9
+    # a second source: Confirm all takes no unit with thin evidence
+    hi.append_observations(case, [
+        {"kind": "name", "unit": again, "raw": "SRV9",
+         "evidence": "Security event log", "origin": "artifact"},
+    ])  # fmt: skip
+    page = client.get("/api/hosts").json()
+    assert [g["joins"] for g in page["proposed"] if g["joins"]] == ["SRV9"]
+    hi.append_decision(
+        case, {"action": "merge", "args": {"into": k9, "from": [old]}},
+        hi.load(case).obs_offset, door="R",
+    )  # fmt: skip
+    resp = _confirm_all(client, page)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["confirmed"] == ["SRV9"], resp.text
+    state = hi.load(case)
+    assert state.machine_of_pair(again, "SRV9").id == state.machine_of_pair(*late).id
+    assert hi.FLAG_MATCHED_DURING_INGEST in state.pair_flags.get(late, [])
+
+
+def test_a_join_group_with_one_source_is_confirmed_on_its_own(case, client):
+    """Confirm all leaves a unit with thin evidence to the examiner; the page
+    offers its join group unflagged, and one Confirm of it goes through."""
+    srv9 = unit(case, "evidence/SRV9", "SRV9")
+    k9 = hi.get_or_mint(case, srv9, "SRV9", evidence="x", canonical="SRV9")[0]
+    again = unit(case, "evidence/again/SRV9", "SRV9")  # one hive name only
+    page = client.get("/api/hosts").json()
+    (group,) = (g for g in page["proposed"] if g["joins"])
+    assert (group["joins"], group["flags"]) == ("SRV9", [])
+    args = {"groups": [{k: group[k] for k in ("pairs", "machine", "canonical")}]}
+    resp = client.post("/api/hosts/decisions", json={
+        "action": "confirm", "args": args,
+        "seen_offset": page["obs_offset"], "seen_decisions": page["dec_offset"],
+    })  # fmt: skip
+    assert resp.status_code == 200, resp.text
+    state = hi.load(case)
+    assert state.machine_of_pair(again, "SRV9").id == state.key_machine[k9]

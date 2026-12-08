@@ -40,10 +40,13 @@ from .sources import (
 )
 from .stores import (
     DEFAULT_SPACE,
+    UNLESS_MOVED,
     ModelMismatchError,
+    cleanup_failed,
     cleanup_shipped,
     guard_model,
     sync_examiner_store,
+    unread_lines,
 )
 from .utils import (
     compute_file_hash,
@@ -54,6 +57,14 @@ from .utils import (
 
 logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
 logger = logging.getLogger(__name__)
+
+# How a refresh whose shipped-store cleanup failed says what it held back: the
+# bundled check's removals (the cleanup, Phase 1 and Phase 2's replacements
+# still remove records this refresh). Its qualifier is the per-file lines' own.
+UNREAD_KEPT = (
+    f"Records of files and folders that couldn't be read are kept, {UNLESS_MOVED}. "
+    "Shipped documents removed from the release are deleted at the next refresh."
+)
 
 
 @dataclass
@@ -159,6 +170,9 @@ def refresh(
     ):
         for rel in rels:
             logger.info(f"  {label}: {rel}")
+    for line in unread_lines(sync):
+        result.warnings.append(line)
+        logger.warning(f"  {line}")
     if not (sync.new or sync.modified or sync.deleted):
         logger.info("  No changes detected")
     result.documents_added += len(sync.new)
@@ -166,9 +180,20 @@ def refresh(
     result.documents_deleted += len(sync.deleted)
     result.records_added += sync.records_added
     result.records_removed += sync.records_removed
+    # The bundled check below reads the shipped state the cleanup rewrites: if
+    # the cleanup failed, that state may still list an examiner file, which
+    # would read as a deleted bundled one, so its removals are held until the
+    # next refresh (adds and updates go on)
+    cleaned = True
     if not check_only:
         logger.info(f"  Examiner store: {sync.record_count} records")
-        cleanup_shipped(data_dir, knowledge_dir, collection, logger.info)
+        try:  # after the commit: what it removed stands, the next refresh retries
+            cleanup_shipped(data_dir, knowledge_dir, collection, logger.info, sync)
+        except Exception as e:
+            cleaned = False
+            line = f"{cleanup_failed(sync, e)}. {UNREAD_KEPT}"
+            result.warnings.append(line)
+            logger.warning(f"  {line}")
 
     # =========================================================================
     # Phase 1: Online Sources
@@ -220,7 +245,15 @@ def refresh(
         changes = ChangeSet(new=[], modified=[], deleted=[])
         logger.info("  (bundled content skipped: --no-bundled)")
     else:
-        changes = check_for_changes(knowledge_dir, data_dir=data_dir, only_bundled=True)
+        try:
+            changes = check_for_changes(
+                knowledge_dir, data_dir=data_dir, only_bundled=True
+            )
+        except (OSError, ValueError) as e:  # its state can't be read: unknown
+            changes = ChangeSet(new=[], modified=[], deleted=[])
+            line = f"Bundled documents not checked: {type(e).__name__}: {e}"
+            result.warnings.append(line)
+            logger.warning(f"  {line}")
 
     # Report changes
     if changes.new:
@@ -231,6 +264,9 @@ def refresh(
         for path in changes.modified:
             rel_path = path.relative_to(knowledge_dir)
             logger.info(f"  MODIFIED: {rel_path}")
+    if changes.deleted and not cleaned:  # held: the cleanup above failed
+        logger.info(f"  {len(changes.deleted)} removal(s) held until the next refresh")
+        changes.deleted = []
     if changes.deleted:
         for rel_path in changes.deleted:
             logger.info(f"  DELETED: {rel_path}")

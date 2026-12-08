@@ -160,7 +160,7 @@ class TestPipeChecking:
         "postex_ssh_1234",
         "status_1234",
         "meterpreter",
-        "psexecsvc",
+        "psexesvc",
     ]
 
     # Windows pipes (expected)

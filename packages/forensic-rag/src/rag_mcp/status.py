@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import sys
-import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -39,12 +38,6 @@ from .utils import resolve_data_dir
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stderr)
 logger = logging.getLogger(__name__)
-
-# A status run's overall time limit, counted from the start of its process, so
-# loading the index and the lookups are inside it; the reserve is the part of
-# it kept for what follows the lookups.
-STATUS_DEADLINE = 45
-STATUS_RESERVE = 5
 
 
 @dataclass
@@ -70,18 +63,6 @@ class StatusResult:
     freshness: dict = field(default_factory=dict)
 
 
-def _process_start() -> float:
-    """When this process started, on the time.monotonic() clock (now, if unknown)."""
-    now = time.monotonic()
-    try:
-        stat = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
-        uptime = float(Path("/proc/uptime").read_text().split()[0])
-        age = uptime - int(stat[19]) / os.sysconf("SC_CLK_TCK")
-    except (OSError, ValueError, IndexError):
-        return now
-    return now - max(0.0, age)
-
-
 def freshness(status: StatusResult, state_kind: str | None, checked: bool) -> dict:
     """The index's freshness state, its lists and counts, and the one line both
     installers print. state_kind is read_sources_state()'s kind (None when the
@@ -102,7 +83,7 @@ def freshness(status: StatusResult, state_kind: str | None, checked: bool) -> di
     count = f"{len(enabled)} sources ({len(online)} looked up online"
     count += f"; {', '.join(embedded)} embedded)" if embedded else ")"
     if checked:
-        reason = "GitHub rate limit, network or the status time limit. Re-run later, or set GITHUB_TOKEN"
+        reason = "GitHub rate limit or network. Re-run later, or set GITHUB_TOKEN"
     else:
         reason = "the update check was not run"
 
@@ -162,7 +143,6 @@ def get_status(
     data_dir: Path | None = None,
     knowledge_dir: Path | None = None,
     check_updates: bool = True,
-    deadline: float | None = None,
 ) -> StatusResult:
     """
     Get complete index status.
@@ -170,8 +150,8 @@ def get_status(
     Args:
         data_dir: Data directory
         knowledge_dir: Knowledge directory
-        check_updates: Whether to check online sources for updates
-        deadline: When the lookups must end (a time.monotonic() value)
+        check_updates: Whether to check online sources for updates (one
+            quick lookup each, no retries)
 
     Returns:
         StatusResult with all status information
@@ -240,9 +220,7 @@ def get_status(
 
     if check_updates:
         rows = {}
-        for status in check_source_updates(
-            data_dir, read=state_read, deadline=deadline
-        ):
+        for status in check_source_updates(data_dir, read=state_read, quick=True):
             rows[status.name] = _row(
                 status.name,
                 status.latest_version,
@@ -449,7 +427,6 @@ def main() -> int:
         data_dir=args.data_dir,
         knowledge_dir=args.knowledge_dir,
         check_updates=not args.no_check,
-        deadline=_process_start() + STATUS_DEADLINE - STATUS_RESERVE,
     )
 
     if args.json:

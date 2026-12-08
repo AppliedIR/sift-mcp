@@ -491,14 +491,15 @@ def test_a_verdict_never_normalises_a_path_it_already_normalised(srv, monkeypatc
     (that second pass is what strips a prefix found inside a path)."""
     from windows_triage import server
     from windows_triage.analysis import paths
+    from windows_triage.analysis.verdicts import Verdict
     from windows_triage.db import known_good
 
     real, outputs, again = paths.normalize_path, set(), []
 
-    def counted(p):
+    def counted(p, **kw):  # check_file passes sysnative=
         if p in outputs:
             again.append(p)
-        out = real(p)
+        out = real(p, **kw)
         if out != p:
             outputs.add(out)
         return out
@@ -506,10 +507,15 @@ def test_a_verdict_never_normalises_a_path_it_already_normalised(srv, monkeypatc
     for mod in (paths, server, known_good):
         monkeypatch.setattr(mod, "normalize_path", counted)
     path = NESTED[0].format(f="rundll32.exe")
-    answer(srv, CF, {"path": path, "hash": "aa" * 32})
-    answer(srv, PT, {"process_name": path, "parent_name": path, "path": path})
-    answer(srv, "check_service", {"service_name": "Spooler", "binary_path": path})
+    replies = [
+        answer(srv, CF, {"path": path, "hash": "aa" * 32}),
+        answer(srv, PT, {"process_name": path, "parent_name": path, "path": path}),
+        answer(srv, "check_service", {"service_name": "Spooler", "binary_path": path}),
+    ]
     assert again == []
+    # A tool that raised answers {"error": ...} with no verdict, having checked nothing
+    verdicts = {v.value for v in Verdict}
+    assert all(r["verdict"] in verdicts for r in replies), replies
 
 
 # A service's ImagePath is normalised once too: a second NT prefix after the

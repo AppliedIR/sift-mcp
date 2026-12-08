@@ -41,6 +41,10 @@ matcher = "^(Bash|apply_patch)$"
 type = "command"
 command = "{hooks}/case-data-guard.sh"
 timeout = 10
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "{hooks}/forensic-audit.sh --client codex"
+timeout = 30
 
 # The finding-skeptic gets Claude's skeptic's read and query tools only
 [[hooks.PreToolUse]]

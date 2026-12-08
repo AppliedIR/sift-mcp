@@ -6,6 +6,7 @@ Each test is tagged with its matrix ID for traceability.
 
 from __future__ import annotations
 
+import os
 import time
 from unittest.mock import MagicMock, Mock, patch
 
@@ -1039,21 +1040,19 @@ class TestAdaptiveMetricsUnit:
 
 
 # ---------------------------------------------------------------------------
-# UAT 2026-04-23: rate limit defaults raised + env-tunable
+# UAT 2026-04-23: rate limit default raised + env-tunable
 # ---------------------------------------------------------------------------
 #
-# Previously rate_limit_queries=60/min, rate_limit_enrichment=10/HOUR — both
-# were arbitrarily conservative and bottlenecked bulk IOC enrichment (5,426
-# IOCs → 90 min wall clock, blocked entirely on the query limiter). Raised
-# to 600/min and 100/min with env overrides for operators on shared/SaaS
-# OpenCTI instances.
+# Previously rate_limit_queries=60/min, which bottlenecked bulk IOC lookups
+# (5,426 IOCs → 90 min wall clock). Raised to 600/min with an env override
+# for operators on shared/SaaS OpenCTI instances. The client writes nothing,
+# so there is no write limit.
 
 
 class TestRateLimitDefaultsAndEnv:
-    """Contract pin: defaults stay at the raised values; env vars override
-    them at Config.load() time; both limiters use a 60-second window in
-    client construction so operator tuning is predictable (was 3600 for
-    enrichment)."""
+    """The default stays at the raised value; the env var overrides it at
+    Config.load() time; the query limiter uses a 60-second window so
+    operator tuning is predictable."""
 
     def test_default_queries_limit_is_600_per_minute(self):
         cfg = Config(
@@ -1062,24 +1061,11 @@ class TestRateLimitDefaultsAndEnv:
         )
         assert cfg.rate_limit_queries == 600
 
-    def test_default_enrichment_limit_is_100_per_minute(self):
-        cfg = Config(
-            opencti_url="http://localhost:8080",
-            opencti_token=SecretStr("tok"),
-        )
-        assert cfg.rate_limit_enrichment == 100
-
     def test_env_override_queries(self, monkeypatch):
         monkeypatch.setenv("OPENCTI_RATE_LIMIT_QUERIES", "1200")
         monkeypatch.setenv("OPENCTI_TOKEN", "tok")
         cfg = Config.load()
         assert cfg.rate_limit_queries == 1200
-
-    def test_env_override_enrichment(self, monkeypatch):
-        monkeypatch.setenv("OPENCTI_RATE_LIMIT_ENRICHMENT", "30")
-        monkeypatch.setenv("OPENCTI_TOKEN", "tok")
-        cfg = Config.load()
-        assert cfg.rate_limit_enrichment == 30
 
     def test_env_invalid_value_falls_back_to_default(self, monkeypatch):
         """Unparseable env var must not crash — log warning + keep default.
@@ -1089,10 +1075,8 @@ class TestRateLimitDefaultsAndEnv:
         cfg = Config.load()
         assert cfg.rate_limit_queries == 600
 
-    def test_client_harmonises_limiter_windows_to_60s(self, monkeypatch):
-        """Both limiters must use window_seconds=60 post-UAT. If a future
-        refactor reintroduces an hourly window, this test catches it and
-        the docstring/comment needs updating too."""
+    def test_client_query_limiter_window_is_60s(self, monkeypatch):
+        """The query limiter must use window_seconds=60 post-UAT."""
         from opencti_mcp.client import OpenCTIClient
 
         monkeypatch.setattr(
@@ -1104,4 +1088,29 @@ class TestRateLimitDefaultsAndEnv:
         )
         client = OpenCTIClient(cfg)
         assert client._query_limiter.window == 60
-        assert client._enrichment_limiter.window == 60
+        assert not hasattr(client, "_enrichment_limiter")
+
+    @pytest.mark.parametrize("value", ["30", "not-an-int"])
+    def test_an_enrichment_limit_left_in_the_env_still_loads(
+        self, monkeypatch, caplog, value
+    ):
+        """An operator's env from an older release may still set
+        OPENCTI_RATE_LIMIT_ENRICHMENT: the config loads, the client starts and
+        the query limit is untouched, with at most one warning and no error."""
+        monkeypatch.setattr(
+            "opencti_mcp.client.OpenCTIClient.connect", lambda self: None
+        )
+        # only the variables below: an OPENCTI_* setting from the caller's env
+        # (a query limit, an unparseable timeout) would change the result
+        for name in [n for n in os.environ if n.startswith("OPENCTI_")]:
+            monkeypatch.delenv(name)
+        monkeypatch.setenv("OPENCTI_RATE_LIMIT_ENRICHMENT", value)
+        monkeypatch.setenv("OPENCTI_TOKEN", "tok")
+        with caplog.at_level("WARNING"):
+            cfg = Config.load()
+            client = OpenCTIClient(cfg)
+        assert cfg.rate_limit_queries == 600
+        assert client._query_limiter.max_calls == 600
+        assert client._query_limiter.window == 60
+        assert len(caplog.records) <= 1
+        assert all(r.levelname == "WARNING" for r in caplog.records)

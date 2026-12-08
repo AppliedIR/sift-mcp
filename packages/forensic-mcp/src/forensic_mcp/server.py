@@ -9,7 +9,7 @@ from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
 from pydantic import BeforeValidator, Field
-from sift_common import ioc_types
+from sift_common import ioc_types, show_tool_replies
 from sift_common.approvals import mark_approvals
 from sift_common.instructions import FORENSIC_MCP as _INSTRUCTIONS
 from sift_common.oplog import log_lookup
@@ -55,6 +55,74 @@ def _page(items: list, limit: int, offset: int) -> tuple[list, bool]:
     return items[offset:], False
 
 
+_KINDS = (
+    (type(None), "null"),
+    (bool, "true or false"),
+    ((int, float), "a number"),
+    (str, "text"),
+    (list, "a list"),
+)
+
+
+def _records(stored: list) -> tuple[list[dict], str]:
+    """The stored findings that are records, and a note naming each entry that
+    isn't one ("" when all are): one bad entry never hides the others."""
+    kept, bad = [], []
+    for n, entry in enumerate(stored, 1):
+        if isinstance(entry, dict):
+            kept.append(entry)
+            continue
+        kind = next((k for t, k in _KINDS if isinstance(entry, t)), "another type")
+        bad.append(f"entry {n} ({kind})")
+    if not bad:
+        return kept, ""
+    return kept, f"findings.json {', '.join(bad)} skipped: not a finding record"
+
+
+_SUMMARY_FIELDS = (
+    "id",
+    "title",
+    "status",
+    "confidence",
+    "type",
+    "provenance_grade",
+    "examiner",
+    "modified_at",
+)
+
+
+def _summary(finding: dict) -> dict:
+    """A finding as get_findings lists it: the summary fields, how many
+    artifacts it has, and its approval_verification when it has one."""
+    out = {k: finding.get(k) for k in _SUMMARY_FIELDS}
+    arts = finding.get("artifacts")
+    out["artifacts"] = len(arts) if isinstance(arts, list) else 0
+    if "approval_verification" in finding:
+        out["approval_verification"] = finding["approval_verification"]
+    return out
+
+
+def _chains_as_steps(finding: dict) -> dict:
+    """A copy of the finding with each artifact's provenance_chain given as
+    provenance_chain_steps, its length; the stored record is unchanged."""
+    arts = finding.get("artifacts")
+    if not isinstance(arts, list):
+        return dict(finding)
+    shown = []
+    for art in arts:
+        if not isinstance(art, dict):
+            shown.append(art)
+            continue
+        copy = {}
+        for k, v in art.items():
+            if k == "provenance_chain":  # the count, in the chain's place
+                copy["provenance_chain_steps"] = len(v) if isinstance(v, list) else 0
+            else:
+                copy[k] = v
+        shown.append(copy)
+    return {**finding, "artifacts": shown}
+
+
 def _build_finding_considerations(finding: dict) -> list[str]:
     """Assemble pre-acceptance guidance for a staged finding."""
     from forensic_knowledge import loader
@@ -93,9 +161,15 @@ def _build_finding_considerations(finding: dict) -> list[str]:
                     msg += f" How to avoid: {how}"
                 considerations.append(msg)
 
-    # Checkpoint requirements if finding type matches
-    if finding_type in ("attribution", "exclusion", "conclusion"):
-        checkpoint = loader.get_checkpoint(finding_type)
+    # Checkpoint requirements if finding type matches; a conclusion states
+    # the cause, so it takes the root_cause checkpoint
+    checkpoint_of = {
+        "attribution": "attribution",
+        "exclusion": "exclusion",
+        "conclusion": "root_cause",
+    }
+    if finding_type in checkpoint_of:
+        checkpoint = loader.get_checkpoint(checkpoint_of[finding_type])
         if checkpoint and isinstance(checkpoint, dict) and "guidance" in checkpoint:
             considerations.append(checkpoint["guidance"])
 
@@ -226,8 +300,9 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
           A check's audit_ids are the skeptic's own calls: one the finding
           also cites, or one not in the audit trail, stores that check as
           "not run", with the server's reason. A check's reason is up to 2,000
-          chars of text; past that, or not text, refuses the call. Checks past
-          20 are dropped. Example:
+          chars of text; past that, or not text, refuses the call. A stands or
+          revised challenge whose every check is "not run" is stored as not
+          challenged. Checks past 20 are dropped. Example:
             {"outcome": "stands", "checks": [{"name": "re-ran the 4624
             search", "result": "consistent", "audit_ids": ["<the skeptic's
             audit id>"]}], "skeptic": {"client": "<client>", "model":
@@ -406,46 +481,86 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
         return result
 
     @server.tool()
-    def get_findings(status: str = "", limit: int = 20, offset: Offset = 0):
-        """Return findings, optionally filtered by DRAFT/APPROVED/REJECTED.
+    def get_findings(
+        status: str = "",
+        limit: int = 20,
+        offset: Offset = 0,
+        finding_id: str = "",
+    ):
+        """List finding summaries, or read one finding whole by `finding_id`.
 
         Args:
-            status: Filter by DRAFT, APPROVED, or REJECTED. Empty = all.
-            limit: Max findings to return (default 20, 0 = all).
+            status: Filter the list by DRAFT, APPROVED, or REJECTED. Empty = all.
+            limit: Max findings to list (default 20, 0 = all).
             offset: Skip first N findings (for pagination).
+            finding_id: Read this one finding whole (e.g. F-alice-001);
+                status, limit and offset are then ignored.
 
-        Response includes total count so the LLM knows if results were
-        truncated. Use offset to paginate through large result sets.
+        The list (no finding_id) returns `findings`, `total`, `limit` and
+        `offset`: `total` says whether the page was truncated; use offset to
+        page through. Each list item is a summary: id, title, status,
+        confidence, type, provenance_grade, examiner, modified_at and
+        artifacts (how many the finding has). Call again with finding_id to
+        read a finding's observation, interpretation and artifacts.
 
-        Each finding dict contains:
+        With finding_id, `findings` holds that one finding and `total` is 1.
+        It has every stored field:
         - id, title, observation, interpretation, confidence, confidence_justification, type
         - audit_ids: list of evidence trail IDs
         - status: DRAFT, APPROVED, or REJECTED
-        - approval_verification (APPROVED only): VALID, or why its approval
-          doesn't verify (e.g. ALTERED_AFTER_APPROVAL): then treat it as not
-          approved; `warning` names each such finding
-        - provenance: MCP, HOOK, SHELL, or NONE (string — how evidence was obtained)
+        - provenance_grade: the chain grade of its worst evidence artifact
+          (CITED-UNVERIFIED, BROKEN, AMBIGUOUS, DECLARED or FULL); each artifact
+          carries its own provenance_grade and provenance_reason
+        - provenance (MCP, HOOK, SHELL or NONE): findings recorded before 0.6.4 only
         - content_hash: SHA-256 for integrity verification
-        - artifacts: list of {source, extraction, content, content_type, purpose} (if provided)
+        - artifacts: list of {source, extraction, content, content_type, purpose,
+          audit_id, provenance_*} (if provided); an artifact's provenance trace
+          is given as `provenance_chain_steps` (how many steps it has): the
+          Portal and `vhir review` show the steps
         - supporting_commands: list of {command, output_excerpt, purpose} (if provided)
         - Optional: mitre_ids, iocs, event_type, artifact_ref, related_findings
         - Metadata: staged, modified_at, created_by, examiner
+        An id the case doesn't have returns `error` naming it.
+
+        Both forms skip an entry of findings.json that isn't a finding
+        record; `note` then names it by position.
+
+        Both forms: an APPROVED finding carries approval_verification: VALID,
+        or why its approval doesn't verify (e.g. ALTERED_AFTER_APPROVAL):
+        then treat it as not approved; `warning` names each such finding.
         """
         try:
             case_dir = manager._require_active_case()  # one case for both reads
-            all_findings = manager.get_findings(status or None, case_dir)
-            total = len(all_findings)
-            paginated, _ = _page(all_findings, limit, offset)
-            out = {
-                "findings": paginated,
-                "total": total,
-                "limit": limit,
-                "offset": offset,
-            }
-            # an APPROVED finding is shown as approved only if it verifies
-            warning = mark_approvals(case_dir, paginated)
+            records, note = _records(manager.get_findings(None, case_dir))
+            if finding_id:
+                found = [f for f in records if f.get("id") == finding_id][:1]
+                if not found:
+                    why = f"Finding {finding_id} not found; get_findings lists the ids"
+                    missing = {"error": why, "findings": []}
+                    return {**missing, "note": note} if note else missing
+                # checked on the stored record, before its chains become counts
+                warning = mark_approvals(case_dir, found)
+                out = {"findings": [_chains_as_steps(found[0])], "total": 1}
+            else:
+                # the status filter as manager.get_findings applies it, on records only
+                want = status.upper() if status else None
+                all_findings = [
+                    f for f in records if not want or f.get("status") == want
+                ]
+                paginated, _ = _page(all_findings, limit, offset)
+                # an APPROVED finding is shown as approved only if it verifies:
+                # checked on the stored records, before they're summarised
+                warning = mark_approvals(case_dir, paginated)
+                out = {
+                    "findings": [_summary(f) for f in paginated],
+                    "total": len(all_findings),
+                    "limit": limit,
+                    "offset": offset,
+                }
             if warning:
                 out["warning"] = warning
+            if note:
+                out["note"] = note
             return out
         except Exception as e:
             logger.error("get_findings failed: %s", e)
@@ -632,6 +747,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
             f"Invalid reference_mode: {reference_mode!r} (expected 'resources' or 'tools')"
         )
 
+    show_tool_replies(server)
     return server
 
 
@@ -678,7 +794,6 @@ def _register_discipline_resources(server: FastMCP) -> None:
                 "interpretation",
                 "confidence",
                 "type",
-                "audit_ids",
                 "confidence_justification",
             ],
             "valid_types": sorted(VALID_TYPES),

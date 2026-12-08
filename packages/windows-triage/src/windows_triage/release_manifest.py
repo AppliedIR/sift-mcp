@@ -36,7 +36,7 @@ LICENCE_ASSET = "licenses.tar.zst"
 LICENCE_DIR = "licenses"  # under the data dir: one dir of licence files per clone
 LICENCE_FILE_MAX = 1024 * 1024  # bytes: a larger licence file is refused
 
-RELEASE_TAG = "triage-db-v2026.11.12"
+RELEASE_TAG = "triage-db-v2026.12.03"
 
 # Counts of the RELEASE_TAG release (its metadata.json).
 COUNTS: dict[str, dict[str, int]] = {

@@ -6,7 +6,8 @@
 # With --client codex (Codex's managed hooks): entries carry "client": "codex",
 # "event" ("shell" or "apply_patch") and "outside_case" when the session runs
 # outside the active case, and each run also records Codex's write_stdin text
-# (codex-stdin-capture.sh), which no hook sees.
+# (codex-stdin-capture.sh), which no hook sees. Codex runs it as a PreToolUse
+# hook too: the "requested" line, with no audit_id or output since nothing has run.
 # A skill load (matcher "Skill") is not audited: it appends one line to the
 # internal lookups log, ~/.vhir/logs/lookups.jsonl, with or without a case.
 # Receives JSON on stdin from Claude Code. Never exits 2 (would block).
@@ -115,11 +116,16 @@ mkdir -p "$AUDIT_DIR" 2>/dev/null || exit 0
 
 AUDIT_FILE="$AUDIT_DIR/claude-code.jsonl"
 
+EVENT=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('event',''))" 2>/dev/null) || EVENT=""
+
 # 5. Generate audit_id: the date, then a ULID (48-bit milliseconds, 80 random
 # bits), so it's unique without a counter: parallel calls never share one
+EVIDENCE_ID=""
+if [ "$EVENT" != PreToolUse ]; then
 TODAY=$(date -u +%Y%m%d)
 ULID=$(python3 -I -c "import os,time;n=(time.time_ns()//1000000)<<80|int.from_bytes(os.urandom(10),'big');print(''.join('0123456789abcdefghjkmnpqrstvwxyz'[(n>>s)&31] for s in range(125,-1,-5)))" 2>/dev/null) || exit 0
 EVIDENCE_ID="hook-${EXAMINER}-${TODAY}-${ULID}"
+fi
 
 # 6. Compute SHA-256 of command + output
 TOOL_RESPONSE=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('tool_response',''))" 2>/dev/null) || TOOL_RESPONSE=""
@@ -137,7 +143,6 @@ TOOL_USE_ID=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json
 SESSION_ID=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('session_id',''))" 2>/dev/null) || SESSION_ID=""
 CWD=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('cwd',''))" 2>/dev/null) || CWD=""
 OUTPUT_BYTES=$(printf '%s' "$TOOL_RESPONSE" | wc -c 2>/dev/null) || OUTPUT_BYTES=0
-EVENT=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('event',''))" 2>/dev/null) || EVENT=""
 ERROR=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('error',''))" 2>/dev/null) || ERROR=""
 REASON=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('reason',''))" 2>/dev/null) || REASON=""
 TOOL=$(printf '%s' "$PARSED" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('tool',''))" 2>/dev/null) || TOOL=""
@@ -184,6 +189,10 @@ if sys.argv[15]:  # the command has an MCP route: marked, never blocked
         entry.update(mcp_route=route['mcp_route'], mcp_tool=route.get('tool', ''))
     except (ValueError, KeyError, TypeError):
         pass
+if sys.argv[9] == 'PreToolUse':  # requested: nothing has run yet
+    for k in ('audit_id', 'output_hash', 'output_excerpt', 'output_bytes'):
+        del entry[k]
+    entry.update(call=entry.pop('event', 'shell'), event='requested')
 print(json.dumps(entry))
 " "$TOOL_USE_ID" "$EVIDENCE_ID" "$COMMAND" "$OUTPUT_HASH" "$OUTPUT_EXCERPT" "$OUTPUT_BYTES" "$CWD" "$SESSION_ID" "$EVENT" "$ERROR" "$REASON" "$CLIENT" "$TOOL" "$CASE_DIR" "$ROUTE" >> "$AUDIT_FILE" 2>/dev/null || true
 
@@ -203,7 +212,7 @@ fi
 
 # Codex: the write_stdin text typed since the last capture (a session killed
 # before its Stop hook loses none of it)
-if [ "$CLIENT" = codex ]; then
+if [ "$CLIENT" = codex ] && [ "$EVENT" != PreToolUse ]; then
     printf '%s' "$INPUT" | bash "$(dirname "$0")/codex-stdin-capture.sh" >/dev/null 2>&1 || true
 fi
 

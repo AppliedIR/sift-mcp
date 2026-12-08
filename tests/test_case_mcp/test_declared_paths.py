@@ -539,6 +539,22 @@ def test_an_absolute_entry_naming_a_file_or_none_is_unchanged(
 
 
 _BAD = (["evidence/nosuch.bin"], ["extractions/manual/rec.bni"])
+_NO_CASE = (
+    "not recorded: no case was active, not a failure, but this reply can never be "
+    "cited; ask the examiner to activate a case, then run the call again if it "
+    "changed nothing."
+)
+_RAN = (
+    "The call itself ran, but this reply is the only record that it did, and it has "
+    'no audit_id. Stop and tell the examiner, as "When a tool or the harness fails" '
+    "in your instructions says; calling it again repeats the call and "
+)
+_RAN_SAVED = (
+    "The call itself ran, but its audit entry may not have been saved, and this "
+    'reply has no audit_id. Stop and tell the examiner, as "When a tool or the '
+    'harness fails" in your instructions says; calling it again repeats the call '
+    "and "
+)
 
 
 @pytest.mark.parametrize("kind", ["no_case", "case_gone", "write_failed"])
@@ -549,17 +565,16 @@ def test_no_text_of_a_call_not_recorded_reads_as_a_record(case, monkeypatch, kin
         monkeypatch.delenv("VHIR_CASE_DIR")
         named, why = (
             _BAD[0] + _BAD[1],
-            {"audit": "not recorded: no case was active for this call"},
+            {"audit": _NO_CASE},
         )
     elif kind == "case_gone":
         (case / "CASE.yaml").unlink()
         why = {"warning": f"not recorded: {case} is no longer a case (no CASE.yaml). "
-               "The call itself ran; calling it again repeats it."}  # fmt: skip
+               f"{_RAN}isn't recorded either."}  # fmt: skip
     else:
         (case / "audit" / "case-mcp.jsonl").mkdir()
         why = {"warning": "Audit write failed — not recorded: [Errno 21] Is a directory: "
-               f"'{case / 'audit' / 'case-mcp.jsonl'}'. "
-               "The call itself ran; calling it again repeats it."}  # fmt: skip
+               f"'{case / 'audit' / 'case-mcp.jsonl'}'. {_RAN_SAVED}fails the same way."}  # fmt: skip
     r = _declare(create_server(), *_BAD)
     assert r == {
         "status": "not_recorded", "audit_id": None,
@@ -605,11 +620,69 @@ def test_a_missing_input_and_a_misspelled_output_are_named(case, srv):
 
 
 @pytest.mark.parametrize("nested", [False, True], ids=["folder", "nested-folder"])
-def test_a_folder_output_says_its_files_werent_recorded(case, srv, nested):
+def test_a_folder_output_is_recorded_as_its_files(case, srv, nested):
     out = case / "extractions" / "manual" / "msgtrk"
     (out / "sub" if nested else out).mkdir(parents=True)
-    (out / "sub" / "a.log" if nested else out / "a.log").write_text("x\n")
+    f = out / "sub" / "a.log" if nested else out / "a.log"
+    f.write_text("x\n")
     r = _declare(srv, ["evidence/orig.bin"], ["extractions/manual/msgtrk"])
+    assert "files_warning" not in r
+    outs = _entry(case / "audit", r["audit_id"])["outputs"]
+    assert [(o["path"], o["sha256"]) for o in outs] == [(str(f), _sha(b"x\n"))]
+
+
+@pytest.mark.parametrize("kind", ["empty", "symlink", "over-cap", "outside"])
+def test_a_folder_output_it_cant_list_says_its_files_werent_recorded(
+    case, srv, kind, tmp_path, monkeypatch
+):
+    from sift_common import file_identity as fi
+
+    out = case / "extractions" / "manual" / "msgtrk"
+    if kind == "empty":
+        out.mkdir()
+    elif kind == "symlink":
+        real = case / "extractions" / "manual" / "real"
+        real.mkdir()
+        (real / "a.log").write_text("x\n")
+        out.symlink_to(real)
+    elif kind == "over-cap":
+        monkeypatch.setattr(fi, "FOLDER_FILES", 1)
+        out.mkdir()
+        (out / "a.log").write_text("x\n")
+        (out / "b.log").write_text("y\n")
+    else:
+        out = tmp_path / "elsewhere"
+        out.mkdir()
+        (out / "a.log").write_text("x\n")
+    r = _declare(
+        srv,
+        ["evidence/orig.bin"],
+        [str(out) if kind == "outside" else "extractions/manual/msgtrk"],
+    )
+    folder = _FOLDER.format(out)
+    if kind == "over-cap":  # the reason, when it's the cap
+        folder = folder.replace(
+            ": its files weren't",
+            " of more than 1 files (the cap): none of its files were",
+        )
+    assert r["files_warning"] == _UNHASHED.format(out) + folder
+
+
+@pytest.mark.parametrize("mode", [0, 0o444], ids=["unreadable", "unsearchable"])
+def test_a_folder_output_with_a_subfolder_it_cant_read_says_its_files_werent_recorded(
+    case, srv, mode
+):
+    if os.geteuid() == 0:
+        pytest.skip("root reads a folder it has no permission for")
+    out = case / "extractions" / "manual" / "msgtrk"
+    (out / "sub").mkdir(parents=True)
+    (out / "a.log").write_text("x\n")
+    (out / "sub" / "b.log").write_text("y\n")
+    (out / "sub").chmod(mode)
+    try:
+        r = _declare(srv, ["evidence/orig.bin"], ["extractions/manual/msgtrk"])
+    finally:
+        (out / "sub").chmod(0o755)
     assert r["files_warning"] == _UNHASHED.format(out) + _FOLDER.format(out)
 
 
@@ -661,7 +734,8 @@ def test_the_docstrings_say_where_paths_resolve_and_the_way_out(case, srv):
         "active case folder here; run_command resolves one against its op "
         "folder, and evidence_register against the case folder. The reply's "
         "files_warning names each input_files or output_files entry recorded "
-        "without a hash; for a folder, name each of its files. When the call "
+        "without a hash; for a folder it can't record as its files (empty, "
+        "outside the case, a symlink, or over the cap), name each one. When the call "
         "isn't recorded, its status is not_recorded and its note says it can't "
         "be cited."
     ) in _description(srv, "log_external_action")

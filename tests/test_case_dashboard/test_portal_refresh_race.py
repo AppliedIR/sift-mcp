@@ -77,7 +77,6 @@ const ctx = vm.createContext(new Proxy(base, {
 vm.runInContext(SOURCE + `
 var T = {
   get delta() { return delta; },
-  set caseMeta(v) { caseMeta = v; },
   set selectedId(v) { selectedId = v; },
   loadAll, setDeltaEntry, saveDelta, doSkip, doTimelineSkip, doTimelineApprove,
 };`, ctx);
@@ -104,10 +103,11 @@ async function fire() {
 def _run(steps: str) -> dict:
     node = shutil.which("node") or pytest.skip("node isn't installed")
     source = _state() + "".join(
-        _fn(n) for n in ("me", "isOwn", "getDeltaEntry", "setDeltaEntry", "loadAll",
+        _fn(n) for n in ("me", "isOwn", "getDeltaEntry", "noteVersion", "setDeltaEntry", "loadAll",
                          "scheduleSave", "deltaForSave", "saveDelta", "doSkip",
                          "doTimelineSkip", "doTimelineApprove", "noteRemoved",
-                         "isClean") if f"function {n}(" in PAGE
+                         "isClean", "removeDeltaEntry", "undoReview",
+                         "sendUndo") if f"function {n}(" in PAGE
     ) + _unload()  # fmt: skip
     script = (
         f"const SOURCE = {json.dumps(source)};\n" + HARNESS
@@ -122,8 +122,8 @@ def _run(steps: str) -> dict:
 
 
 START = """
-T.caseMeta = { case_id: 'C-1', signing: { examiner: 'steve' } };
-T.loadAll(); await settle(); await answerAll();   // the page as it opened
+// the page as it opened: this load sets caseMeta, as in production
+T.loadAll(); await settle(); await answerAll();
 """
 
 
@@ -223,30 +223,6 @@ await answerAll();                                   // the refresh lands, witho
     assert _ids(out["delta"]) == ["F-1"]
 
 
-def test_an_unstage_while_a_save_is_out_is_saved_and_refreshes_again():
-    """Its DELETE lands before the save: the undo's own save follows, and then
-    the next refresh brings another examiner's entry."""
-    out = _run(
-        START
-        + """
-T.setDeltaEntry({ id: 'F-2', action: 'reject' });
-await fire(); await answerAll();                     // F-2 staged and saved
-T.setDeltaEntry({ id: 'F-1', action: 'approve' });
-await fire();                                        // F-1's save is out
-T.selectedId = 'F-2'; T.doSkip(); await settle();
-const del = pending.pop(); del[2]({}); await settle();   // the DELETE lands first
-const save = pending.shift(); save[2]({}); await settle();   // then the save
-await fire(); await answerAll();                     // the undo's save
-SERVER.items = [{ id: 'F-1', action: 'approve', staged_by: 'steve' },
-                { id: 'F-3', action: 'approve', staged_by: 'ann' }];
-T.loadAll(); await settle(); await answerAll();
-"""
-    )
-    assert _ids(out["posts"][-1]["items"]) == ["F-1"]
-    assert _ids(out["delta"]) == ["F-1", "F-3"]
-    assert out["statuses"][-1] == "saved"
-
-
 def test_decisions_signed_elsewhere_leave_the_page_and_are_never_posted_again():
     """Staged here, signed with `vhir approve` (it signs the portal's staged
     decisions and removes them from pending-reviews.json)."""
@@ -316,38 +292,6 @@ def test_an_undo_after_a_failed_save_keeps_and_saves_the_other_change():
     assert out["statuses"][-1] == "saved"
 
 
-def test_an_undo_refused_404_after_a_failed_save_still_retries_the_save():
-    """The server never had F-1, so its DELETE is a 404: the undo doesn't take,
-    F-1 stays on the page, and both decisions are saved."""
-    out = _undo_after_failed_save("del[3](new Error('Not found'))")
-    assert _ids(out["delta"]) == ["F-1", "F-3"]
-    assert _ids(out["posts"][-1]["items"]) == ["F-1", "F-3"]
-    assert out["statuses"][-1] == "saved"
-
-
-def test_an_undo_of_a_decision_not_yet_saved_is_saved_either_way():
-    """Pressed and undone inside the 1 s save wait: a 200 removes it, a 404
-    leaves it, and either way the page and the next save agree."""
-    for answer, ids in (
-        ("del[2]({})", []),
-        ("del[3](new Error('Not found'))", ["F-1"]),
-    ):
-        out = _run(
-            START
-            + """
-T.setDeltaEntry({ id: 'F-1', action: 'approve' });
-T.selectedId = 'F-1'; T.doSkip(); await settle();
-const del = pending.pop(); """
-            + answer
-            + """; await settle();
-await fire(); await answerAll();
-"""
-        )
-        assert _ids(out["delta"]) == ids
-        assert _ids(out["posts"][-1]["items"]) == ids
-        assert out["statuses"][-1] == "saved"
-
-
 def test_a_timeline_undo_after_a_failed_save_saves_what_is_left():
     out = _run(
         "SERVER.items = [{ id: 'T-1', type: 'timeline', action: 'approve', staged_by: 'steve' }];"
@@ -412,31 +356,6 @@ await fire(); await answerAll();
     assert _ids(out["delta"]) == ["F-1", "F-2", "F-4"]
     assert _ids(out["posts"][-1]["items"]) == ["F-1", "F-2", "F-4"]
     assert out["statuses"][-1] == "saved"
-
-
-def test_an_undo_that_lands_while_its_save_is_out_and_fails_is_saved_after():
-    """F-1's save is out; its undo's DELETE lands; then the save fails. The
-    status never reads saved until the undo's own save succeeds, and later
-    refreshes bring another examiner's entry."""
-    out = _run(
-        START
-        + """
-T.setDeltaEntry({ id: 'F-1', action: 'approve' });
-await fire();                                        // F-1's save is out
-T.selectedId = 'F-1'; T.doSkip(); await settle();
-const del = pending.pop(); del[2]({}); await settle();   // the undo lands
-pending.shift()[3](new Error('save failed')); await settle();   // the save fails
-SERVER.items = [{ id: 'F-1', action: 'approve', staged_by: 'steve' }];
-T.loadAll(); await settle(); await answerAll();      // a refresh before the retry
-await fire(); await answerAll();                     // the undo's save
-SERVER.items = [{ id: 'F-2', action: 'approve', staged_by: 'ann' }];
-T.loadAll(); await settle(); await answerAll();
-T.loadAll(); await settle(); await answerAll();
-"""
-    )
-    assert out["statuses"] == ["saving", "saving", "error", "saved"]
-    assert out["posts"][-1]["items"] == []
-    assert out["delta"] == [{"id": "F-2", "action": "approve", "staged_by": "ann"}]
 
 
 # -- Closing the page sends the delta unless nothing here is unsaved

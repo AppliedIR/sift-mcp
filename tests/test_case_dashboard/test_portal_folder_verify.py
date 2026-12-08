@@ -102,6 +102,8 @@ def test_the_page_shows_a_folder_s_result_with_its_count():
             " createElement: function() { return {set textContent(s) { this.innerHTML = String(s); }}; }};"
             f"async function apiFetch() {{ return {json.dumps(result)}; }}\n"
             + fn("safeStr")  # escapeHtml converts through it
+            + fn("shownText")  # and draws a byte in its shown form
+            + fn("escapeRaw")
             + fn("escapeHtml")
             + fn("verifyEvidence")
             + "\nverifyEvidence(0).then(function() { process.stdout.write(cell.innerHTML); });"
@@ -133,10 +135,16 @@ def _wait(case_dir, job_id):
     log = case_dir / "audit" / "file-identity.jsonl"
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if log.exists() and job_id in log.read_text():
+        entries = map(json.loads, log.read_text().splitlines()) if log.exists() else []
+        if any(_closes(e, job_id) for e in entries):
             return
         time.sleep(0.05)
     raise AssertionError(f"{job_id} never closed")
+
+
+def _closes(entry, job_id):
+    """An entry with a job's result: not the entry recording that it started."""
+    return entry.get("job_id") == job_id and entry.get("tool") != "hash_started"
 
 
 @pytest.fixture
@@ -307,7 +315,7 @@ def test_a_job_closed_in_several_entries_is_taken_whole(
     log, deadline = portal.dir / "audit" / "file-identity.jsonl", time.monotonic() + 30
     while time.monotonic() < deadline:
         closing = [e for e in map(json.loads, log.read_text().splitlines())
-                   if e.get("job_id") == job] if log.exists() else []  # fmt: skip
+                   if _closes(e, job)] if log.exists() else []  # fmt: skip
         if len(closing) == 2:
             break
         time.sleep(0.05)

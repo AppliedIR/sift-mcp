@@ -13,6 +13,26 @@ Design Decisions:
     4. Optional full registry: Separate database file for users who need it
 """
 
+import sqlite3
+
+
+def build_rows(conn: sqlite3.Connection) -> list:
+    """The sources rows each build writes: the file's build."""
+    try:
+        return conn.execute(
+            "SELECT name, last_sync_commit, last_sync_time, record_count FROM sources"
+            " ORDER BY name"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def data_version(conn: sqlite3.Connection) -> tuple:
+    """The key a read-only file's counts are kept under: the connection, and
+    SQLite's data_version, which moves on every commit another connection makes."""
+    return (conn, conn.execute("PRAGMA data_version").fetchone()[0])
+
+
 # ============================================================
 # known_good.db - Ground Truth Baselines (Hybrid Schema)
 # ============================================================
@@ -399,7 +419,7 @@ INSERT OR IGNORE INTO suspicious_pipe_patterns (pipe_pattern, is_regex, tool_nam
     ('postex_*', 1, 'cobalt_strike', 'Cobalt Strike post-exploitation'),
     ('status_*', 1, 'cobalt_strike', 'Cobalt Strike status pipe'),
     ('meterpreter', 0, 'metasploit', 'Metasploit named pipe'),
-    ('psexecsvc', 0, 'psexec', 'PsExec service pipe'),
+    ('psexesvc', 0, 'psexec', 'PsExec service pipe'),
     ('winsock', 0, 'metasploit', 'Common Metasploit pipe'),
     ('ntsvcs_*', 1, 'cobalt_strike', 'Cobalt Strike variant');
 

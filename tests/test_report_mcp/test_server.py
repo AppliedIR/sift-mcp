@@ -216,6 +216,31 @@ class TestGenerateReport:
         # 3 approved timeline events
         assert len(rd["timeline"]) == 3
 
+    def test_a_file_still_hashing_is_reported_as_hashing_never_with_a_hash(
+        self, case_dir
+    ):
+        """Registered pending (a job id, no hash yet): the report says it's
+        hashing, with its job, and gives it no sha256."""
+        from report_mcp.server import create_server
+
+        (case_dir / "evidence.json").write_text(
+            json.dumps(
+                {
+                    "files": [
+                        {"path": "/evidence/disk.E01", "job_id": "hash-0001"},
+                        {"path": "/evidence/memory.raw", "sha256": "bbb"},
+                    ]
+                }
+            )
+        )
+        result = _call_tool(create_server(), "generate_report", profile="full")
+        got = {e["path"]: e for e in result["report_data"]["evidence"]}
+        pending = got["/evidence/disk.E01"]
+        assert pending["hash"] == "hashing (job hash-0001)", pending
+        assert "sha256" not in pending, pending
+        assert got["/evidence/memory.raw"]["sha256"] == "bbb"
+        assert "hash" not in got["/evidence/memory.raw"]
+
     def test_executive_profile(self, case_dir):
         from report_mcp.server import create_server
 

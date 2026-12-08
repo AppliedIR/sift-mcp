@@ -332,7 +332,7 @@ def test_restarting_every_service_with_a_joined_backend_keeps_every_endpoint_wor
     assert no_task_errors(caplog) == []
 
 
-def test_a_stopped_backend_started_again_by_a_call_keeps_every_endpoint_working(
+def test_a_stopped_backend_started_again_by_the_examiner_keeps_every_endpoint_working(
     env, caplog
 ):
     other = Remote("other_echo").start()
@@ -342,15 +342,68 @@ def test_a_stopped_backend_started_again_by_a_call_keeps_every_endpoint_working(
         gateway_app(("other-mcp", other), ("wintools-mcp", first))
     ) as client:
         assert _service(client, "other-mcp", "stop").json()["status"] == "stopped"
-        # the call starts it again, from the request
-        assert probe(client, "/mcp/other-mcp") == (200, ["other_echo"], "hi")
+        # a call doesn't start it again: only the examiner does
+        assert probe(client, "/mcp/other-mcp") == (200, [], "")
         assert probe(client, "/mcp/wintools-mcp") == (200, ["first_echo"], "hi")
+        assert _service(client, "other-mcp", "start").json()["status"] == "started"
+        assert probe(client, "/mcp/other-mcp") == (200, ["other_echo"], "hi")
         assert _service(client, "other-mcp", "restart").status_code == 200
         assert probe(client, "/mcp/other-mcp") == (200, ["other_echo"], "hi")
         assert _service(client, "other-mcp", "stop").json()["status"] == "stopped"
         assert _service(client, "other-mcp", "start").json()["status"] == "started"
         assert probe(client, "/mcp/other-mcp") == (200, ["other_echo"], "hi")
     assert no_task_errors(caplog) == []
+
+
+def test_a_held_backend_joined_again_is_loaded_and_its_hold_ends(
+    env, held_file, caplog
+):
+    other = Remote("other_echo").start()
+    first = Remote("first_echo").start()
+    second = Remote("second_echo").start()
+    env.extend([other, first, second])
+    with TestClient(gateway_app(("other-mcp", other))) as client:
+        join(client, first)
+        wintools_answers(client, "/mcp/wintools-mcp", "first_echo")
+        for name in ("wintools-mcp", "other-mcp"):
+            assert _service(client, name, "stop").json()["status"] == "stopped"
+        held = json.loads(held_file.read_text(encoding="utf-8"))
+        assert sorted(held) == ["other-mcp", "wintools-mcp"]
+        join(client, second)  # the examiner's join brings it in, as a start does
+        wintools_answers(client, "/mcp/wintools-mcp", "second_echo")
+        assert json.loads(held_file.read_text(encoding="utf-8")) == ["other-mcp"]
+        # control: the one not joined stays held and stopped
+        assert not client.app.state.gateway.backends["other-mcp"].started
+        assert probe(client, "/mcp/other-mcp") == (200, [], "")
+    assert no_task_errors(caplog) == []
+
+
+def test_a_join_whose_start_cant_be_recorded_loads_nothing(env, held_file):
+    held_file.parent.mkdir(parents=True)
+    held_file.write_text('["wintools-mcp"]', encoding="utf-8")
+    with TestClient(gateway_app()) as client:
+        held_file.unlink()
+        held_file.parent.rmdir()
+        held_file.parent.write_text("a file where the folder goes", encoding="utf-8")
+        code = client.post(
+            "/api/v1/setup/join-code",
+            headers={"Authorization": f"Bearer {OWNER}"},
+            json={"expires_hours": 2},
+        ).json()["code"]
+        resp = client.post(
+            "/api/v1/setup/join",
+            json={
+                "code": code,
+                "machine_type": "wintools",
+                "hostname": "wks",
+                "wintools_url": "http://127.0.0.1:9/mcp",
+                "wintools_token": "tok-unused",
+            },
+        )
+        assert resp.status_code == 500, resp.text
+        want = "wintools-mcp not started: the start couldn't be recorded ("
+        assert resp.json()["error"].startswith(want), resp.text
+        assert "wintools-mcp" not in client.app.state.gateway._pending_backends
 
 
 # The same lifecycle with in-memory backends, for the steps a live run can't

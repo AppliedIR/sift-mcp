@@ -134,6 +134,7 @@ def _serve(monkeypatch, release: Path, tag_name: str = TAG) -> list[float]:
     def download_asset(url, dest):
         shutil.copyfile(url, dest)
 
+    monkeypatch.setattr(dd, "_github_headers", dict)  # no `gh auth token` run
     monkeypatch.setattr(dd, "_fetch_release", fetch_release)
     monkeypatch.setattr(dd, "_newest_release", lambda: fetch_release(None))
     monkeypatch.setattr(dd, "_get_asset_url", get_asset_url)
@@ -322,6 +323,7 @@ _KILL_DRIVER = textwrap.dedent(
         os.replace(ready.with_name(ready.name + ".tmp"), ready)
         signal.pause()
 
+    dd._github_headers = dict  # no `gh auth token` run
     dd._fetch_release = fetch_release
     dd._newest_release = lambda: fetch_release(None)
     dd._get_asset_url = get_asset_url

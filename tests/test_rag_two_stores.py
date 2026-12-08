@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import inspect
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -267,8 +269,11 @@ def test_a_crash_after_the_commit_shows_no_duplicate_and_converges(rig, monkeypa
         raise OSError("killed before the cleanup")
 
     monkeypatch.setattr(rig.refresh, "cleanup_shipped", crash)
-    with pytest.raises(OSError):
-        _refresh(rig)
+    result = _refresh(rig)  # a warning now, not a raise: the commit stands
+    said = [w for w in result.warnings if "killed before the cleanup" in w]
+    assert said and said[0].startswith("Examiner store updated ("), result.warnings
+    assert "failed: OSError: killed before the cleanup. " in said[0], said
+    assert said[0].endswith(UNREAD_KEPT), said
     assert _shipped(rig)["user_probe-note_0"] == NOTE
     assert _user(rig)["user_probe-note_0"] == NOTE
     texts = [r["text"] for r in _search(rig, NOTE, top_k=10)["results"]]
@@ -276,6 +281,293 @@ def test_a_crash_after_the_commit_shows_no_duplicate_and_converges(rig, monkeypa
 
     monkeypatch.setattr(rig.refresh, "cleanup_shipped", real)
     _refresh(rig)
+    assert "user_probe-note_0" not in _shipped(rig)
+
+
+def test_a_first_refresh_keeps_an_unreadable_note_s_legacy_records(rig):
+    """The first refresh after the upgrade can't read the note, so user/ gets
+    no entry for it: its legacy records stay in the shipped store, as the
+    warning says, until a refresh reads it into user/."""
+    _legacy_install(rig)
+    path = rig.know / "notes" / "probe-note.md"
+    raw = path.read_bytes()
+    path.write_bytes(raw[:10] + b"\xff" + raw[10:])
+    result = _refresh(rig)
+    said = [w for w in result.warnings if w.startswith("notes/probe-note.md: ")]
+    assert said and "are kept" in said[0], result.warnings
+    assert _shipped(rig).get("user_probe-note_0") == NOTE, result.warnings
+    assert "user_probe-note_0" not in _user(rig)
+    _refresh(rig)  # still unreadable: still kept
+    assert _shipped(rig).get("user_probe-note_0") == NOTE
+    path.write_text(NOTE)  # readable again: moved, then cleaned up
+    _refresh(rig)
+    assert _user(rig).get("user_probe-note_0") == NOTE
+    assert "user_probe-note_0" not in _shipped(rig)
+
+
+# how a refresh's cleanup-failed warning ends, word for word: its bundled
+# check's removals are held
+UNREAD_KEPT = (
+    "Records of files and folders that couldn't be read are kept, unless the "
+    "knowledge folder has moved since they were written. Shipped documents "
+    "removed from the release are deleted at the next refresh."
+)
+QUALIFIER = "unless the knowledge folder has moved since they were written"
+
+
+def test_every_kept_warning_takes_its_qualifier_from_one_constant(rig):
+    """The cleanup-failed warning and the per-file and per-folder lines say
+    "unless the knowledge folder has moved" in one constant's words, spelled
+    once in the source, so they can't drift apart."""
+    assert rig.stores.UNLESS_MOVED == QUALIFIER
+    warnings = (
+        rig.refresh.UNREAD_KEPT,
+        rig.stores.KEPT_UNTIL_READ,
+        rig.stores.FOLDER_KEPT,
+    )
+    assert all(QUALIFIER in text for text in warnings), warnings
+    assert rig.refresh.UNREAD_KEPT == UNREAD_KEPT
+    spelled = {
+        name: inspect.getsource(getattr(rig, name)).count(QUALIFIER)
+        for name in ("stores", "refresh")
+    }
+    assert spelled == {"stores": 1, "refresh": 0}, spelled
+
+
+def test_a_failed_shipped_state_write_suspends_the_bundled_deletions(rig, monkeypatch):
+    """The cleanup can't write the shipped state, so that state still lists
+    the unreadable note: the bundled check would read it as a deleted bundled
+    file and drop its records. It deletes nothing this refresh, and says so."""
+    _legacy_install(rig)
+    _break_the_note(rig.know)
+    shipped_state = rig.data / "user_state.json"
+    real = rig.stores.atomic_write_json
+
+    def write(path, data, *args, **kwargs):
+        if Path(path) == shipped_state:
+            raise OSError("read-only")
+        return real(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(rig.stores, "atomic_write_json", write)
+    result = _refresh(rig)
+    _phases_ran(rig, result)
+    said = [w for w in result.warnings if "failed: OSError: read-only" in w]
+    assert said and said[0].endswith(UNREAD_KEPT), result.warnings
+    assert _shipped(rig).get("user_probe-note_0") == NOTE, result.warnings
+    assert result.documents_deleted == 0, result.documents_deleted
+
+
+def test_a_removed_bundled_document_is_still_deleted_when_the_cleanup_works(rig):
+    """The control: with the cleanup done, the bundled check deletes a bundled
+    document that is gone, in the same refresh."""
+    _legacy_install(rig)
+    (rig.know / "AppliedIR" / "ref.md").unlink()
+    result = _refresh(rig)
+    _phases_ran(rig, result)
+    assert not [w for w in result.warnings if UNREAD_KEPT in w], result.warnings
+    assert "user_ref_0" not in _shipped(rig)
+
+
+# what the refresh says of an unreadable note's earlier records, word for word
+KEPT = (
+    "Its earlier records are kept, unless the knowledge folder has moved since "
+    "they were written; it is added again once it can be read."
+)
+
+
+def _break_the_note(know: Path) -> None:
+    path = know / "notes" / "probe-note.md"
+    raw = path.read_bytes()
+    path.write_bytes(raw[:10] + b"\xff" + raw[10:])
+
+
+def test_the_same_folder_spelled_another_way_keeps_the_legacy_records(rig, monkeypatch):
+    """The legacy records name the folder absolutely; this refresh is given
+    it relatively (--knowledge-dir knowledge). One folder: still held."""
+    _legacy_install(rig)
+    _break_the_note(rig.know)
+    monkeypatch.chdir(rig.know.parent)
+    result = _refresh(rig, knowledge_dir=Path(rig.know.name))
+    said = [w for w in result.warnings if w.startswith("notes/probe-note.md: ")]
+    assert said and said[0].endswith(KEPT), result.warnings
+    assert _shipped(rig).get("user_probe-note_0") == NOTE, result.warnings
+
+
+def test_a_legacy_record_whose_file_loops_is_kept_and_the_refresh_completes(rig):
+    """A legacy record's file is a symlink loop, which Path.resolve() raises
+    on (RuntimeError to 3.12, OSError after), beside an unreadable note: the
+    refresh runs every phase, and the record it can't place is kept."""
+    _legacy_install(rig)
+    loop, back = rig.tmp / "loop-a", rig.tmp / "loop-b"
+    loop.symlink_to(back)
+    back.symlink_to(loop)
+    client = _client(rig.data / "chroma")
+    client.get_collection("ir_knowledge").add(
+        ids=["user_loop_0"],
+        documents=[EDITED],
+        metadatas=[{"source": "user_loop", "file": str(loop / "x.md")}],
+        embeddings=[_vector(EDITED)],
+    )
+    client.close()
+    _break_the_note(rig.know)
+    result = _refresh(rig)
+    assert result.status in ("success", "no_changes"), (result.status, result.errors)
+    refreshed = json.loads((rig.data / "metadata.json").read_text())
+    assert "refreshed" in refreshed, refreshed  # phase 4 ran
+    assert _shipped(rig).get("user_loop_0") == EDITED  # unknown: held
+    assert _shipped(rig).get("user_probe-note_0") == NOTE
+
+
+def test_a_resolve_that_returns_the_loop_unresolved_holds_the_record(rig, monkeypatch):
+    """Python 3.13's resolve returns a looping link as it is, raising nothing
+    (modelled here, so the row runs on 3.10-3.12 too): resolution didn't
+    finish, so the record can't be placed and is held."""
+    _legacy_install(rig)
+    loop, back = rig.tmp / "loop-a", rig.tmp / "loop-b"
+    loop.symlink_to(back)
+    back.symlink_to(loop)
+    client = _client(rig.data / "chroma")
+    client.get_collection("ir_knowledge").add(
+        ids=["user_loop_0"],
+        documents=[EDITED],
+        metadatas=[{"source": "user_loop", "file": str(loop)}],
+        embeddings=[_vector(EDITED)],
+    )
+    client.close()
+    real = Path.resolve
+
+    def unfinished(self, strict=False):
+        return self if self == loop else real(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", unfinished)
+    _break_the_note(rig.know)
+    result = _refresh(rig)
+    _phases_ran(rig, result)
+    assert _shipped(rig).get("user_loop_0") == EDITED  # unknown: held
+
+
+def test_a_legacy_record_whose_file_is_a_dangling_link_is_cleaned_up(rig):
+    """A dangling link (its target removed) resolves, as far as it goes, to
+    where its target was: a moved file, not an unknown one, so beside an
+    unreadable note it is NOT held, as before the strict-first resolve."""
+    _legacy_install(rig)
+    target, link = rig.tmp / "gone.md", rig.tmp / "dangling.md"
+    target.write_text(EDITED)
+    link.symlink_to(target)
+    target.unlink()
+    client = _client(rig.data / "chroma")
+    client.get_collection("ir_knowledge").add(
+        ids=["user_dangling_0"],
+        documents=[EDITED],
+        metadatas=[{"source": "user_dangling", "file": str(link)}],
+        embeddings=[_vector(EDITED)],
+    )
+    client.close()
+    _break_the_note(rig.know)
+    result = _refresh(rig)
+    _phases_ran(rig, result)
+    assert "user_dangling_0" not in _shipped(rig)
+    assert _shipped(rig).get("user_probe-note_0") == NOTE  # the unread note: held
+
+
+def test_a_symlinked_knowledge_folder_still_holds_after_resolving(rig):
+    """The control: the folder reached through a link resolves to the one
+    the legacy records name, so the unreadable note's records are held."""
+    _legacy_install(rig)
+    link = rig.tmp / "knowledge-link"
+    link.symlink_to(rig.know, target_is_directory=True)
+    _break_the_note(rig.know)
+    result = _refresh(rig, knowledge_dir=link)
+    said = [w for w in result.warnings if w.startswith("notes/probe-note.md: ")]
+    assert said and said[0].endswith(KEPT), result.warnings
+    assert _shipped(rig).get("user_probe-note_0") == NOTE, result.warnings
+
+
+def _phases_ran(rig, result) -> None:
+    """The refresh returned, and its last phase (metadata.json) ran."""
+    assert result.status in ("success", "no_changes"), (result.status, result.errors)
+    refreshed = json.loads((rig.data / "metadata.json").read_text())
+    assert "refreshed" in refreshed, refreshed
+
+
+def test_an_unsearchable_legacy_folder_is_held_and_the_refresh_completes(rig):
+    """notes/ is mode 000: the cleanup can't tell whether a legacy entry in it
+    is bundled (a stat inside raises, before Python 3.13), so it holds it."""
+    _legacy_install(rig)
+    folder = rig.know / "notes"
+    if os.geteuid() == 0:
+        pytest.fail("runs as root, which reads an unreadable folder: run as a user")
+    folder.chmod(0)
+    try:
+        if os.access(folder, os.R_OK):
+            pytest.fail(f"{folder} is still readable after chmod 0")
+        result = _refresh(rig)
+    finally:
+        folder.chmod(0o755)
+    _phases_ran(rig, result)
+    assert _shipped(rig).get("user_probe-note_0") == NOTE, result.warnings
+
+
+def test_a_shipped_state_that_is_not_utf8_is_a_warning_and_the_phases_run(rig):
+    """The shipped store's user_state.json can't be decoded: the cleanup and
+    the bundled check say so, delete nothing, and the refresh goes on."""
+    _legacy_install(rig)
+    (rig.data / "user_state.json").write_bytes(b'{"version": 1, "files": {"\xff": 1}}')
+    result = _refresh(rig)
+    _phases_ran(rig, result)
+    said = [w for w in result.warnings if "UnicodeDecodeError" in w]
+    assert said and said[0].startswith("Examiner store updated ("), result.warnings
+    assert _shipped(rig).get("user_ref_0") == REF  # nothing removed
+    assert _shipped(rig).get("user_probe-note_0") == NOTE
+    assert _user(rig).get("user_probe-note_0") == NOTE
+
+
+def test_a_moved_folder_s_records_go_even_when_the_cleanup_then_fails(rig, monkeypatch):
+    """The knowledge folder moved, the note can't be read, and the cleanup
+    fails after its batch delete (at the package state's rename): the note's
+    old-path records are gone, and the warning's qualifier is why that's true."""
+    _legacy_install(rig)
+    moved = rig.tmp / "moved-knowledge"
+    rig.know.rename(moved)
+    _break_the_note(moved)
+    package_state = rig.pkg / "user_state.json"
+    package_state.write_text('{"version": 1, "files": {}}')
+    real = Path.rename
+
+    def rename(self, target):
+        if self == package_state:
+            raise OSError("rename refused")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    result = _refresh(rig, knowledge_dir=moved)
+    _phases_ran(rig, result)
+    said = [w for w in result.warnings if "failed: OSError: rename refused" in w]
+    assert said and said[0].endswith(UNREAD_KEPT), result.warnings
+    assert QUALIFIER in said[0], said
+    assert "user_probe-note_0" not in _shipped(rig)
+
+
+def test_a_moved_folder_s_legacy_records_are_still_cleaned_up(rig):
+    """The control: the legacy records name a folder that is gone (moved), so
+    nothing holds them, and they are cleaned up as before."""
+    _legacy_install(rig)
+    moved = rig.tmp / "moved-knowledge"
+    rig.know.rename(moved)
+    _break_the_note(moved)
+    result = _refresh(rig, knowledge_dir=moved)
+    said = [w for w in result.warnings if w.startswith("notes/probe-note.md: ")]
+    # named as unreadable in the new place, and the warning allows for the move
+    assert said and said[0].endswith(KEPT), result.warnings
+    assert "user_probe-note_0" not in _shipped(rig)
+
+
+def test_a_first_refresh_moves_a_readable_note_and_cleans_its_legacy_records(rig):
+    """The control: a note the refresh reads moves to user/, as before."""
+    _legacy_install(rig)
+    result = _refresh(rig)
+    assert not [w for w in result.warnings if w.startswith("notes/")], result.warnings
+    assert _user(rig).get("user_probe-note_0") == NOTE
     assert "user_probe-note_0" not in _shipped(rig)
 
 
@@ -362,6 +654,27 @@ def test_a_build_bundles_no_examiner_record_and_leaves_user_alone(rig):
     state = json.loads((rig.data / "user_state.json").read_text())
     assert list(state["files"]) == ["AppliedIR/ref.md"]
     assert _user_unchanged(rig) == user_before
+
+
+def test_a_build_whose_shipped_cleanup_fails_says_the_examiner_store_was_updated(
+    rig, monkeypatch
+):
+    """The examiner store is committed before the shipped store's cleanup, so
+    a cleanup that fails then is named as that, never as "not updated"."""
+    _legacy_install(rig)
+    _new_process()
+
+    def fails(*args, **kwargs):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(rig.build, "cleanup_shipped", fails)
+    result = rig.build.build(skip_online=True, data_dir=rig.data)
+    assert result.status == "error", result.errors
+    said = [e for e in result.errors if e.startswith("Examiner store")]
+    assert len(said) == 1, result.errors
+    assert said[0].startswith("Examiner store updated ("), said[0]
+    assert said[0].endswith("the shipped store failed: OSError: disk gone"), said[0]
+    assert (rig.data / "user" / "metadata.json").is_file()  # it did commit
 
 
 _READ_HNSW = """

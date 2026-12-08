@@ -4,9 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sift-gateway"
-version = "0.6.6.2"
+version = "0.6.6.3"
 description = "HTTP gateway aggregating SIFT-local MCP servers behind one endpoint"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [
     {name = "AppliedIncidentResponse.com"},

@@ -1,6 +1,6 @@
 """The freshness summary status gives the installers: the state of the index
 and of the update check, the sources with updates and those not checked, the
-counts, the one line both installers print, and status's overall time limit.
+counts, the one line both installers print, and status's one short try per lookup.
 
 Every run goes through _rag_versions_probe.py in a fresh process on a scratch
 copy of the package, as in test_rag_versions.py. The lookups run through the
@@ -33,7 +33,7 @@ from .test_rag_versions import (
     sources,
 )
 
-DEADLINE = 45  # status's own overall limit, counted from its start
+QUICK = sources.QUICK_LOOKUP["timeout"]  # status's timeout for each lookup
 INSTALLER_LIMIT = 60  # the installers' timeout around a status run
 FORMS = ["lite", "setup_sift"]
 INSTALLERS = ["setup-sift.sh", "quickstart-lite.sh"]
@@ -209,12 +209,16 @@ def test_slow_open_and_hung_lookup_leave_every_source_unchecked(case):
     assert sorted(fr["unchecked"]) == ONLINE
 
 
+def test_hung_lookup_is_tried_once_with_the_short_timeout(case):
+    """status asks the hung source once, with QUICK seconds, and no retry."""
+    match = f"/repos/{sources.SOURCES['sigma'].repo}/"
+    asked = [t for url, t in case("one_hung")["net"] if match in url]
+    assert asked == [QUICK]
+
+
 @pytest.mark.parametrize("name", TIMED_CASES)
-def test_status_run_ends_within_its_deadline(case, name):
-    op = case(name)
-    assert op["seconds"] < DEADLINE
-    assert op["wall"] < DEADLINE
-    assert (op["rc"], op["error"]) == (0, None)
+def test_status_run_with_a_hung_lookup_exits_0(case, name):
+    assert (case(name)["rc"], case(name)["error"]) == (0, None)
 
 
 @pytest.mark.parametrize("name", TIMED_CASES)

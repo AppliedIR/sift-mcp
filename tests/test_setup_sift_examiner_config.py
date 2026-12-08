@@ -18,7 +18,7 @@ import yaml
 SCRIPT = (Path(__file__).parent.parent / "setup-sift.sh").read_text()
 _START = "# Write to config.yaml"
 _I = SCRIPT.index(_START)
-CONFIG_BLOCK = SCRIPT[_I : SCRIPT.index("# Write VHIR_EXAMINER to shell profile", _I)]
+CONFIG_BLOCK = SCRIPT[_I : SCRIPT.index('export VHIR_EXAMINER="$EXAMINER_NAME"', _I)]
 
 NAMES = ["123", "017", "2026-10-16", "on", "no", "alice"]
 

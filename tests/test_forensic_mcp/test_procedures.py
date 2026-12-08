@@ -81,6 +81,12 @@ def test_the_skeptic_is_served_and_says_first_it_runs_in_its_own_agent():
     assert "its own agent" in first
 
 
+def test_the_case_start_is_served_to_a_client_without_skills():
+    got = procedures.get("vhir-start-case")
+    assert got["content"] == (SKILLS / "vhir-start-case" / "SKILL.md").read_text()
+    assert got["files"] == []
+
+
 @pytest.mark.parametrize(
     "name,file",
     [

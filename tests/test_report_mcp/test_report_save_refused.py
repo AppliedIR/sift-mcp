@@ -36,6 +36,18 @@ IOC = {"id": "IOC-tester-001", "value": VALUE, "type": "domain-name",
        "approved_at": "2026-10-08T12:00:00+00:00",
        "source_findings": [FINDING["id"]]}  # fmt: skip
 CONTENT = f"# Report\n\nBeacon to {VALUE}, then {LATE}.\n"
+# An approved event whose description is CONTENT. A full report is saved only
+# when an approved record holds each value it names (LATE's record is a DRAFT
+# one): a row that saves opts in (grounds=True); its records keep their status
+GROUNDS = {"id": "T-tester-900", "status": "APPROVED", "description": CONTENT,
+           "timestamp": "2026-10-08T09:00:00+00:00"}  # fmt: skip
+# A row that empties or removes a signed file after the signing leaves a case
+# that fails verification, which counts no approved record: it saves a status
+# report citing the TODO that holds both values
+TODO = {"todo_id": "TODO-tester-001", "status": "open", "priority": "medium",
+        "description": f"Check the beacon to {VALUE}, then {LATE}",
+        "assignee": "", "related_findings": []}  # fmt: skip
+TODO_CONTENT = f"# Status\n\nTODO-tester-001: beacon to {VALUE}, then {LATE}.\n"
 
 
 @pytest.fixture
@@ -47,15 +59,16 @@ def rs(tmp_path, monkeypatch):
     return rs
 
 
-def _case(tmp_path, monkeypatch, field=()):
+def _case(tmp_path, monkeypatch, field=(), *, grounds=False):
     """One approved finding naming VALUE; one approved IOC record of VALUE
-    citing it, both signed. `field`: the finding's own iocs field."""
+    citing it, both signed. `field`: the finding's own iocs field. `grounds`:
+    the approved GROUNDS event too."""
     case = tmp_path / CASE
     case.mkdir()
     monkeypatch.setenv("VHIR_CASE_DIR", str(case))
     (case / "CASE.yaml").write_text(yaml.dump({"case_id": CASE, "name": "Refuse"}))
     (case / "findings.json").write_text(json.dumps([dict(FINDING, iocs=list(field))]))
-    (case / "timeline.json").write_text("[]")
+    (case / "timeline.json").write_text(json.dumps([GROUNDS] if grounds else []))
     (case / "iocs.json").write_text("[]")
     sign_approved(case)
     key = _KEYS[(str(case), "tester")]
@@ -70,10 +83,10 @@ def _case(tmp_path, monkeypatch, field=()):
     return case
 
 
-def _save(rs, case):
+def _save(rs, case, content=CONTENT, profile="full"):
     """(the tool's reply, the saved text or None)."""
     tool = {t.name: t for t in rs.create_server()._tool_manager.list_tools()}
-    got = tool["save_report"].fn(filename="r.md", content=CONTENT, profile="full")
+    got = tool["save_report"].fn(filename="r.md", content=content, profile=profile)
     path = case / "reports" / "r.md"
     return got, (path.read_text() if path.exists() else None)
 
@@ -193,20 +206,23 @@ def test_a_file_that_is_an_empty_list_saves(rs, tmp_path, monkeypatch, row):
     case = _case(tmp_path, monkeypatch)
     name, text = GOOD[row]
     (case / name).write_text(text)
-    got, saved = _save(rs, case)
+    (case / "todos.json").write_text(json.dumps([TODO]))
+    got, saved = _save(rs, case, TODO_CONTENT, "status")
     assert got.get("status") == "saved" and saved is not None, got
 
 
 def test_an_absent_iocs_json_saves(rs, tmp_path, monkeypatch):
-    case = _case(tmp_path, monkeypatch, field=[{"value": VALUE, "type": "domain-name"}])
+    field = [{"value": VALUE, "type": "domain-name"}]
+    case = _case(tmp_path, monkeypatch, field=field)
     (case / "iocs.json").unlink()
-    got, saved = _save(rs, case)
+    (case / "todos.json").write_text(json.dumps([TODO]))
+    got, saved = _save(rs, case, TODO_CONTENT, "status")
     assert got.get("status") == "saved" and saved is not None, got
     assert VALUE not in saved and "c2[.]example[.]net" in saved, saved
 
 
 def test_an_iocs_json_over_16_mib_saves(rs, tmp_path, monkeypatch):
-    case = _case(tmp_path, monkeypatch)  # VALUE only in the IOC record
+    case = _case(tmp_path, monkeypatch, grounds=True)  # VALUE only in the IOC record
     path = case / "iocs.json"
     path.write_text(path.read_text() + " " * (17 << 20))
     got, saved = _save(rs, case)
@@ -214,7 +230,7 @@ def test_an_iocs_json_over_16_mib_saves(rs, tmp_path, monkeypatch):
 
 
 def test_a_record_written_after_the_view_is_read_is_defanged(rs, tmp_path, monkeypatch):
-    case = _case(tmp_path, monkeypatch)
+    case = _case(tmp_path, monkeypatch, grounds=True)
     real = rs.approved_view
 
     def view_then_record(case_dir):
@@ -232,7 +248,7 @@ def test_a_record_written_after_the_view_is_read_is_defanged(rs, tmp_path, monke
 
 
 def test_each_save_reads_the_approved_view_once(rs, tmp_path, monkeypatch):
-    case = _case(tmp_path, monkeypatch)
+    case = _case(tmp_path, monkeypatch, grounds=True)
     real, calls = rs.approved_view, []
 
     def counted(case_dir):

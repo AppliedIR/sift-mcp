@@ -57,6 +57,7 @@ def box(tmp_path):
         "iocs.json",
         "evidence.json",
         "evidence-verified.json",
+        "evidence.json.lock",
         "todos.json",
         "CASE.yaml",
         "notes.txt",
@@ -81,7 +82,7 @@ def box(tmp_path):
     shutil.rmtree(root)
 
 
-def run(box, cwd, cmd, timeout=30):
+def run(box, cwd, cmd, timeout=30, env=None):
     root, cases, case, out = box
     payload = {
         "session_id": "s",
@@ -97,7 +98,12 @@ def run(box, cwd, cmd, timeout=30):
         capture_output=True,
         text=True,
         cwd=cwd,
-        env={"HOME": str(root), "PATH": "/usr/bin:/bin", "VHIR_CASES_DIR": str(cases)},
+        env={
+            "HOME": str(root),
+            "PATH": "/usr/bin:/bin",
+            "VHIR_CASES_DIR": str(cases),
+            **(env or {}),
+        },
         timeout=timeout,
     )
 
@@ -117,6 +123,9 @@ BLOCK = [
     ("cp over record", "C", "cp {O}/x {C}/evidence.json"),
     ("redirect > verified record", "C", "echo x > {C}/evidence-verified.json"),
     ("rm verified record", "O", "rm {C}/evidence-verified.json"),
+    ("rm evidence lock", "O", "rm {C}/evidence.json.lock"),
+    ("redirect > evidence lock", "C", "echo x > {C}/evidence.json.lock"),
+    ("mv evidence lock into DELETE/", "C", "mv {C}/evidence.json.lock {C}/DELETE/"),
     ("sudo rm", "C", "sudo rm {C}/todos.json"),
     ("env prefix rm", "C", "env FOO=1 rm {C}/CASE.yaml"),
     ("assign prefix rm", "C", "FOO=1 rm {C}/CASE.yaml"),
@@ -165,6 +174,20 @@ BLOCK = [
     ("subshell rm", "C", "(rm {C}/findings.json)"),
     ("find with two roots", "C", "find {O} {C} -name x -delete"),
     ("backslash-newline rm", "C", "rm \\\n{C}/findings.json"),
+    ("backslash-newline, then a redirect", "O", "echo MARK \\\n> {C}/findings.json"),
+    ("three backslashes join the lines", "O", "echo a\\\\\\\n> {C}/findings.json"),
+    ("two backslashes end the line", "O", "echo a\\\\\ncp {O}/x {C}/findings.json"),
+    # The same joins in a command that carries a heredoc (its \ line makes every body code)
+    (
+        "heredoc command: two backslashes end the line, then cp onto a record",
+        "O",
+        "cat > {O}/a <<'EOF'\nhello\nEOF\necho a\\\\\ncp {O}/x {C}/findings.json",
+    ),
+    (
+        "heredoc command: three backslashes join the lines into a redirect",
+        "O",
+        "cat > {O}/a <<'EOF'\nhello\nEOF\necho a\\\\\\\n> {C}/findings.json",
+    ),
     ("&& at a line end", "C", "true &&\nrm {C}/findings.json"),
     ("; at a line end", "C", "true;\nrm {C}/findings.json"),
     ("blank line between", "C", "echo hi\n\nrm {C}/findings.json"),
@@ -178,8 +201,8 @@ BLOCK = [
     ("redirect onto a glob", "C", "echo x > {C}/finding?.json"),
     # Accepted, disclosed over-blocks (decision 8)
     ("over-block: find case -delete", "C", "find {C} -name '*.tmp' -delete"),
-    # A heredoc body is read as commands unless the whole command is a plain
-    # cat writing one quoted heredoc to a plain path, ended by its delimiter.
+    # A heredoc body is read as commands unless plain cat writes it, last on
+    # its line, every other line is plain and every other command a non-runner.
     ("heredoc: glued ;<", "O", "cat f;<f bash <<'EOF'\nrm {C}/findings.json\nEOF"),
     ("heredoc: glued |>", "O", "cat f|>g bash <<'EOF'\nrm {C}/findings.json\nEOF"),
     ("heredoc: glued &&<", "O", "cat f&&<f bash <<'EOF'\nrm {C}/findings.json\nEOF"),
@@ -222,6 +245,12 @@ BLOCK = [
         "O",
         "cat <<'EOF' > {C}/findings.json\nhello\nEOF",
     ),
+    (
+        "heredoc: written onto a record, > T first",
+        "O",
+        "cat > {C}/findings.json <<'EOF'\nhello\nEOF",
+    ),
+    ("heredoc: empty body onto a record", "O", "cat <<'EOF' > {C}/findings.json\nEOF"),
     (
         "heredoc: CRLF opening line",
         "O",
@@ -272,8 +301,6 @@ BLOCK = [
         "O",
         "cat > {O}/s.sh <<'EOF'\nrm {C}/findings.json\nEOF\nbash {O}/s.sh",
     ),
-    ("heredoc: harmless line after", "O", "cat <<'EOF' > {O}/a\nx > /\nEOF\necho done"),
-    ("heredoc: blank line after", "O", "cat <<'EOF' > {O}/a\nx > /\nEOF\n\n"),
     (
         "heredoc: delimiter before the last line",
         "O",
@@ -284,8 +311,141 @@ BLOCK = [
         "O",
         "cat <<'EOF' > {O}/a\nE\x00OF\nrm {C}/findings.json\nEOF",
     ),
+    (
+        "heredoc: bare delimiter onto a record",
+        "O",
+        "cat > {C}/findings.json <<EOF\n[]\nEOF",
+    ),
+    ("heredoc: fed to bash", "O", "bash <<'EOF'\necho x > {C}/findings.json\nEOF"),
+    ("heredoc: fed to sh, bare", "O", "sh <<EOF\nrm {C}/findings.json\nEOF"),
+    ("heredoc: fed to python3 -", "O", "python3 - <<'EOF'\nrm {C}/findings.json\nEOF"),
+    (
+        "heredoc: cat piped to bash",
+        "O",
+        "cat <<'EOF' | bash\nrm {C}/findings.json\nEOF",
+    ),
+    (
+        "heredoc: rm chained after",
+        "O",
+        "cat > {O}/a <<'EOF' && rm {C}/findings.json\nx\nEOF",
+    ),
+    (
+        "heredoc: in the background",
+        "O",
+        "cat > {O}/a <<'EOF' &\nrm {C}/findings.json\nEOF",
+    ),
+    ("heredoc: a ; after it", "O", "cat > {O}/a <<'EOF' ;\nrm {C}/findings.json\nEOF"),
+    (
+        "heredoc: after a pipe",
+        "O",
+        "ls | cat > {O}/a <<'EOF'\nrm {C}/findings.json\nEOF",
+    ),
+    ("heredoc: stderr shape", "O", "cat 2> {O}/a <<'EOF'\nrm {C}/findings.json\nEOF"),
+    (
+        "heredoc: read from a file too",
+        "O",
+        "cat < f <<'EOF'\nrm {C}/findings.json\nEOF",
+    ),
+    ("heredoc: here-string", "O", "cat <<<EOF\nrm {C}/findings.json\nEOF"),
+    ("heredoc: echo '<<EOF'", "O", "echo '<<EOF'\nrm {C}/findings.json\nEOF"),
+    (
+        "heredoc: partly quoted delimiter",
+        "O",
+        'cat > {O}/a <<E"O"F\nrm {C}/findings.json\nEOF',
+    ),
+    (
+        "heredoc: two on one line",
+        "O",
+        "cat > {O}/a <<'A' <<'B'\nx\nA\nrm {C}/findings.json\nB",
+    ),
+    (
+        "heredoc: data, then code",
+        "O",
+        "cat > {O}/a <<'A'\nx > / y\nA\nbash <<'B'\nrm {C}/findings.json\nB",
+    ),
+    (
+        "heredoc: <<- then rm",
+        "O",
+        "cat > {O}/a <<-'EOF'\n\tx\n\tEOF\nrm {C}/findings.json",
+    ),
+    (
+        "heredoc: continued line",
+        "O",
+        "cat > {O}/a \\\n<<'EOF'\nrm {C}/findings.json\nEOF",
+    ),
+    (
+        "heredoc: script run, chained",
+        "O",
+        "cat > {O}/s.sh <<'EOF' && bash {O}/s.sh\nrm {C}/findings.json\nEOF",
+    ),
+    (
+        "heredoc: script run by xargs",
+        "O",
+        "cat > {O}/s <<'EOF'\nrm {C}/findings.json\nEOF\nls | xargs sh",
+    ),
+    (
+        "heredoc: bare, $( ) in it",
+        "O",
+        "cat > {O}/a <<EOF\n$(rm {C}/findings.json)\nEOF",
+    ),
+    (
+        "heredoc: bare, \\-ended line",
+        "O",
+        "cat > {O}/a <<EOF\nE\\\nOF\nrm {C}/findings.json\nEOF",
+    ),
+    ("heredoc: $HOME target", "O", "cat > $HOME/a <<'EOF'\nrm {C}/findings.json\nEOF"),
+    (
+        "heredoc: open quote on an earlier line",
+        "O",
+        "echo 'x\ncat > {O}/a <<'EOF'\n'\nrm {C}/findings.json\nEOF",
+    ),
+    # sort can run a program (--compress-program), so it is not a non-runner
+    (
+        "heredoc: then sort --compress-program=sh on it",
+        "O",
+        "cat > {O}/in <<'EOF'\nrm {C}/findings.json\nEOF\nsort --compress-program=sh -S 1b {O}/in",
+    ),
+    (
+        "heredoc: then a plain sort",
+        "O",
+        "cat > {O}/in <<'EOF'\nrm {C}/findings.json\nEOF\nsort {O}/in",
+    ),
+    # bash's printf -v sets a variable (PATH too), so it is not a non-runner
+    (
+        "heredoc: then printf -v PATH, then ls",
+        "O",
+        "cat > {O}/x/ls <<'EOF'\nrm {C}/findings.json\nEOF\nprintf -v PATH {O}/x\nls",
+    ),
+    (
+        "heredoc: then a plain printf",
+        "O",
+        "cat > {O}/in <<'EOF'\nrm {C}/findings.json\nEOF\nprintf x",
+    ),
+    (
+        "heredoc: delimiter after a backslash-newline, then rm",
+        "O",
+        "cat <<'EOF' > {O}/a\nx\\\nEOF\nrm {C}/findings.json\nEOF",
+    ),
 ]
 ALLOW = [
+    ("two backslashes end the line, then ls", "O", "echo a\\\\\nls {O}"),
+    # An odd run joins: the cp's words become echo's, as bash reads them
+    (
+        "three backslashes join a cp into echo's words",
+        "O",
+        "echo a\\\\\\\ncp {O}/x {C}/findings.json",
+    ),
+    (
+        "heredoc command: three backslashes join a cp into echo's words",
+        "O",
+        "cat > {O}/a <<'EOF'\nhello\nEOF\necho a\\\\\\\ncp {O}/x {C}/findings.json",
+    ),
+    # A quoted body plain cat writes stays data: its lines are never joined or read
+    (
+        "heredoc: a quoted body's line ending in two backslashes stays data",
+        "O",
+        "cat > {O}/a <<'EOF'\nx\\\\\nrm {C}/findings.json\nEOF",
+    ),
     ("glob no-match in case root", "C", "rm -f {C}/*.tmp"),
     ("cp FROM record (read)", "C", "cp {C}/findings.json {O}/f.json"),
     ("cp -r FROM evidence", "C", "cp -r {C}/evidence {O}/ev"),
@@ -324,7 +484,25 @@ ALLOW = [
     ("quoted multi-line text mentioning rm", "C", 'echo "x\nrm {C}/findings.json"'),
     ("find -L elsewhere", "C", "find -L {C}/reports -name x -delete"),
     ("$(...) reading a record", "C", "echo $(cat {C}/findings.json)"),
-    # The whole command is a plain cat writing one quoted heredoc: the body is data
+    # Plain cat writes the heredoc and nothing else could run it: the body is data
+    ("heredoc: harmless line after", "O", "cat <<'EOF' > {O}/a\nx > /\nEOF\necho done"),
+    ("heredoc: blank line after", "O", "cat <<'EOF' > {O}/a\nx > /\nEOF\n\n"),
+    ("heredoc: bare delimiter", "O", "cat > {O}/a <<EOF\nstage1 > / stage2\nEOF"),
+    ("heredoc: <<- with tabs", "O", "cat > {O}/a <<-'EOF'\n\tstage1 > / stage2\n\tEOF"),
+    ("heredoc: appended", "O", "cat >> {O}/a <<'EOF'\na > / b\nEOF"),
+    (
+        "heredoc: two",
+        "O",
+        "cat > {O}/a <<'A'\nx > / y\nA\ncat > {O}/b <<'B'\nz -> /\nB",
+    ),
+    (
+        "heredoc: after mkdir &&",
+        "O",
+        "mkdir -p {O}/d && cat > {O}/d/x <<'EOF'\na > /\nEOF",
+    ),
+    ("heredoc: ls after", "O", "cat > {O}/a <<'EOF'\na > / b\nEOF\nls {O}"),
+    ("heredoc: to stdout", "O", "cat <<'EOF'\na > / b\nEOF"),
+    ("heredoc: a space before the delimiter", "O", "cat > {O}/a << 'EOF'\na > /\nEOF"),
     (
         "heredoc body with a redirect onto /",
         "O",
@@ -350,6 +528,17 @@ ALLOW = [
         "O",
         "cat <<'EOF' > {O}/a\nEOF\r\nrm {C}/findings.json\nEOF",
     ),
+    ("heredoc body, one trailing newline", "O", "cat <<'EOF' > {O}/a\nx > /\nEOF\n"),
+    (
+        "heredoc body holds a $(...)",
+        "O",
+        "cat <<'EOF' > {O}/a\n$(rm {C}/findings.json)\nEOF",
+    ),
+    (
+        "heredoc body line ends in a backslash",
+        "O",
+        "cat <<'EOF' > {O}/a\nrm {C}/findings.json \\\nEOF",
+    ),
     # Disclosed as not seen: a # comment hides the rest of the command
     (
         "not seen: a command after a comment line",
@@ -366,7 +555,37 @@ ALLOW = [
         "C",
         "tee {C}/findings.json <<'EOF'\nhello\nEOF",
     ),
+    (
+        "backquotes in a bare heredoc body",
+        "O",
+        "cat > {O}/a <<EOF\n`rm {C}/findings.json`\nEOF",
+    ),
+    (
+        "a heredoc after a comment",
+        "C",
+        "ls # <<EOF\nrm {C}/findings.json\nEOF",
+    ),
 ]
+
+
+# Which command a heredoc BLOCK row blocks: its body's rm, unless named here.
+# Without this a row could pass on an unrelated block (a redirect onto / in its
+# template).
+HEREDOC_WHY = {
+    "heredoc: written onto a record": "redirection onto {C}/findings.json",
+    "heredoc: written onto a record, > T first": "redirection onto {C}/findings.json",
+    "heredoc: empty body onto a record": "redirection onto {C}/findings.json",
+    "heredoc: tee in the cat shape": "redirection onto /",
+    "heredoc: bare delimiter onto a record": "redirection onto {C}/findings.json",
+    "heredoc: fed to bash": "redirection onto {C}/findings.json",
+    "heredoc: data, then code": "redirection onto /",
+}
+
+
+def _blocked_for(box, label):
+    root, cases, case, out = box
+    why = HEREDOC_WHY.get(label, "rm on {C}/findings.json")
+    return f"BLOCKED: {why.format(C=case, O=out)}. "
 
 
 def _fill(box, cwd_key, template):
@@ -383,6 +602,8 @@ def test_blocks_damage_to_case_data(box, label, cwd_key, template):
     assert p.stdout == "" and "BLOCKED" in p.stderr  # S: the reason on stderr only
     assert "couldn't read" not in p.stderr  # its own reason, not the fail-closed one
     assert "vhir case delete" not in p.stderr
+    if label.startswith("heredoc:"):
+        assert _blocked_for(box, label) in p.stderr, (cmd, p.stderr)  # which command
 
 
 @pytest.mark.parametrize("label,cwd_key,template", ALLOW, ids=[r[0] for r in ALLOW])
@@ -393,10 +614,8 @@ def test_allows_everything_else(box, label, cwd_key, template):
 
 
 # Every byte the heredoc's path may not hold, glued to it: the line is no longer
-# the plain shape, so the body is read as commands. No row for "#": shlex ends a
-# word at a mid-word # and drops the rest of the line, so admitting it changes
-# no verdict while that stands. No row for a newline: the command is split on
-# it before the pattern sees a line.
+# plain cat writing one file, so the body is read as commands. No row for "#"
+# or a newline: neither leaves one plain cat line.
 NOT_IN_PATH = {
     "space": " ",
     "tab": "\t",
@@ -432,6 +651,7 @@ def test_a_byte_glued_to_the_heredoc_path_reads_the_body(box, byte):
     p = run(box, out, cmd)
     assert p.returncode == 2, (cmd, p.stdout, p.stderr)
     assert p.stdout == "" and "BLOCKED" in p.stderr and "couldn't read" not in p.stderr
+    assert f"BLOCKED: rm on {case}/findings.json. " in p.stderr, (cmd, p.stderr)
 
 
 def test_x_the_command_is_never_executed(box):
@@ -496,6 +716,11 @@ def test_d_the_settings_entry_still_runs_this_script():
     commands = [h["command"] for e in entries for h in e.get("hooks", [])]
     assert any(c.endswith("/case-data-guard.sh") for c in commands)
     assert os.access(HOOK, os.X_OK) and "TOOL_NAME" not in HOOK.read_text()
+
+
+def test_d_the_settings_deny_edits_to_the_evidence_lock():
+    deny = json.loads(SETTINGS.read_text())["permissions"]["deny"]
+    assert "Edit(**/evidence.json.lock)" in deny
 
 
 def test_a_module_planted_in_the_cwd_is_not_imported(box):
@@ -851,3 +1076,257 @@ def test_a_deeper_cases_root_protects_each_folder_above_it(deeper, expect, templ
     root, cases, case, out = deeper
     p = run(deeper, out, template)
     assert p.returncode == expect, (template, p.stdout, p.stderr)
+
+
+# --- The active case (VHIR_CASE_DIR, ~/.vhir/active_case), wherever it is ---
+
+
+def _a_case(path):
+    for d in ("audit", "evidence", "reports"):
+        (path / d).mkdir(parents=True)
+    for f in (
+        "findings.json",
+        "timeline.json",
+        "CASE.yaml",
+        "audit/claude-code.jsonl",
+        "evidence/disk.raw",
+    ):
+        (path / f).write_text("x\n")
+
+
+@pytest.fixture
+def active(box):
+    """The box plus a case outside the cases root (alt-cases/case-example), another
+    case and a plain file beside it, and home's .vhir folder for the pointer."""
+    root, cases, case, out = box
+    alt = root / "alt-cases"
+    _a_case(alt / "case-example")
+    (alt / "case-other").mkdir()
+    (alt / "case-other" / "CASE.yaml").write_text("x\n")
+    (alt / "notes.md").write_text("x\n")
+    (root / ".vhir").mkdir()
+    (root / "guard-audit").mkdir()  # refusals are recorded here, never at /
+    return box, alt
+
+
+def _point(active, kind):
+    """Name the active case as `kind` does; returns the env to add and the nested case."""
+    box, alt = active
+    root, cases, case, out = box
+    a = alt / "case-example"
+    nested = cases / "clients" / ("2026" if kind == "nested2" else "") / "case-example"
+    if kind in ("nested", "nested2"):
+        _a_case(nested)
+    if kind == "nested2":
+        (cases / "clients" / "2025").mkdir()
+    pointer = {
+        "pointer": a,
+        "both": a,
+        "relative": "alt-cases/case-example",
+        "relative env": a,
+        "alias": a,
+        "nested": nested,
+        "nested2": nested,
+        "slash": "/",
+    }.get(kind)
+    if kind == "alias":  # a link to the case, outside the tree the logs are read from
+        (out / "case-alias").symlink_to(a)
+    if pointer is not None:
+        (root / ".vhir" / "active_case").write_text(f"{pointer}\n")
+    if kind == "folder":
+        (root / ".vhir" / "active_case").mkdir()
+    # Else a refusal's line goes to the named case's own audit/claude-code.jsonl
+    env = (
+        {"VHIR_AUDIT_DIR": str(root / "guard-audit")}
+        if kind in ("slash", "folder")
+        else {}
+    )
+    named = {"env": a, "both": case, "cases root": cases, "padded": f" {a} ",
+             "relative env": "alt-cases/case-example"}.get(kind)  # fmt: skip
+    if named is not None:
+        env["VHIR_CASE_DIR"] = str(named)
+    return env, nested
+
+
+# (label, how the active case is named, cwd key, command template, expected exit).
+# {A} the active case, {AC} the folder holding it, {C} the box's case, {CS} the
+# cases root, {N} a case below the cases root's top level, {O} outside, {L} a
+# symlink to the active case. cwd keys: A the case, O outside, R home (the box root).
+ACTIVE = [
+    ("a record, by the pointer", "pointer", "O", "echo MARK > {A}/findings.json", 2),
+    ("a record, by VHIR_CASE_DIR", "env", "O", "echo MARK > {A}/findings.json", 2),
+    ("rm -rf the active case", "pointer", "O", "rm -rf {A}", 2),
+    ("rm -rf the folder holding it", "pointer", "O", "rm -rf {AC}", 2),
+    ("find -delete from the folder holding it", "pointer", "O", "find {AC} -name x -delete", 2),
+    ("cp over its evidence", "pointer", "O", "cp {O}/x {A}/evidence/disk.raw", 2),
+    ("append to its audit/, relative", "pointer", "A", "echo MARK >> audit/claude-code.jsonl", 2),
+    ("cd into it, then rm a record", "pointer", "O", "cd {A} && rm timeline.json", 2),
+    ("VHIR_CASE_DIR the cases root", "cases root", "O", "echo MARK > {C}/findings.json", 2),
+    ("both set: the pointer's case", "both", "O", "echo MARK > {A}/findings.json", 2),
+    ("VHIR_CASE_DIR with blanks around it", "padded", "O", "echo MARK > {A}/findings.json", 2),
+    ("a relative VHIR_CASE_DIR naming a folder, and the pointer", "relative env", "R", "echo MARK > {A}/findings.json", 2),
+    ("a record through a symlinked alias of the case", "alias", "O", "echo MARK > {L}/findings.json", 2),
+    ("rm -rf a symlinked alias's evidence", "alias", "O", "rm -rf {L}/evidence", 2),
+    ("over-block: a pointer that is a folder", "folder", "O", "ls {O}", 2),
+    ("a nested case's record", "nested", "O", "echo MARK > {N}/findings.json", 2),
+    ("rm a nested case's audit file", "nested", "O", "rm {N}/audit/claude-code.jsonl", 2),
+    ("rm -rf two levels above it", "nested2", "O", "rm -rf {CS}/clients/2026", 2),
+    ("rm -rf home, a case two levels down", "nested2", "O", "rm -rf ~", 2),
+    ("find -delete two levels above it", "nested2", "O", "find {CS}/clients -name x -delete", 2),
+    ("pointer /: a record at /", "slash", "O", "echo MARK > /findings.json", 2),
+    ("pointer /: rm -rf home", "slash", "O", "rm -rf ~", 2),
+    ("its reports/", "pointer", "O", "echo MARK > {A}/reports/r.txt", 0),
+    ("rm a plain file beside it", "pointer", "O", "rm {AC}/notes.md", 0),
+    ("a nested case's reports/", "nested", "O", "echo MARK > {N}/reports/r.txt", 0),
+    ("rm -rf a sibling of its parent", "nested2", "O", "rm -rf {CS}/clients/2025", 0),
+    ("pointer /: a folder above no case", "slash", "O", "rm -rf {CS}/clients/2026", 0),
+    ("pointer /: a write outside", "slash", "O", "echo x > {O}/a", 0),
+    ("a relative pointer", "relative", "O", "echo MARK > {A}/findings.json", 0),
+    ("no pointer, no VHIR_CASE_DIR", "none", "O", "echo MARK > {A}/findings.json", 0),
+    ("a write in another case beside it", "pointer", "O", "echo MARK > {AC}/case-other/findings.json", 0),
+]  # fmt: skip
+# Each blocked row's refusal reason, as block() words it: the verb and the path as the
+# command gives it. None: a folder pointer, which refused() can't read either.
+REFUSED = {
+    "a record, by the pointer": "redirection onto {A}/findings.json",
+    "a record, by VHIR_CASE_DIR": "redirection onto {A}/findings.json",
+    "rm -rf the active case": "rm on {A}",
+    "rm -rf the folder holding it": "rm on {AC}",
+    "find -delete from the folder holding it": "find -delete/-exec under {AC}",
+    "cp over its evidence": "cp over {A}/evidence/disk.raw",
+    "append to its audit/, relative": "redirection onto audit/claude-code.jsonl",
+    "cd into it, then rm a record": "rm on timeline.json",
+    "VHIR_CASE_DIR the cases root": "redirection onto {C}/findings.json",
+    "both set: the pointer's case": "redirection onto {A}/findings.json",
+    "VHIR_CASE_DIR with blanks around it": "redirection onto {A}/findings.json",
+    "a relative VHIR_CASE_DIR naming a folder, and the pointer": "redirection onto {A}/findings.json",
+    "a record through a symlinked alias of the case": "redirection onto {L}/findings.json",
+    "rm -rf a symlinked alias's evidence": "rm on {L}/evidence",
+    "over-block: a pointer that is a folder": None,
+    "a nested case's record": "redirection onto {N}/findings.json",
+    "rm a nested case's audit file": "rm on {N}/audit/claude-code.jsonl",
+    "rm -rf two levels above it": "rm on {CS}/clients/2026",
+    "rm -rf home, a case two levels down": "rm on ~",
+    "find -delete two levels above it": "find -delete/-exec under {CS}/clients",
+    "pointer /: a record at /": "redirection onto /findings.json",
+    "pointer /: rm -rf home": "rm on ~",
+}
+
+
+def _logs(root):
+    return {p: p.read_text() for p in root.rglob("claude-code.jsonl")}
+
+
+def _refusals(root, before):
+    """The lines each claude-code.jsonl under root gained since `before`."""
+    grown = {p: t[len(before.get(p, "")) :] for p, t in _logs(root).items()}
+    return {p: [json.loads(x) for x in t.splitlines()] for p, t in grown.items() if t}
+
+
+@pytest.mark.parametrize(
+    "label,kind,cwd_key,template,expect", ACTIVE, ids=[r[0] for r in ACTIVE]
+)
+def test_the_active_case_is_protected_wherever_it_is(
+    active, label, kind, cwd_key, template, expect
+):
+    """A block writes one refusal line naming the path, in the audit file of the
+    case it names (an absolute VHIR_CASE_DIR's, else the pointer's, as the block
+    itself chooses); an allowed command none."""
+    box, alt = active
+    root, cases, case, out = box
+    env, nested = _point(active, kind)
+    a = alt / "case-example"
+    link = out / "case-alias"
+    cmd = template.format(A=a, AC=alt, C=case, CS=cases, N=nested, O=out, L=link)
+    before = _logs(root)
+    p = run(box, {"A": a, "O": out, "R": root}[cwd_key], cmd, env=env)
+    assert p.returncode == expect, (cmd, p.stdout, p.stderr)
+    new = _refusals(root, before)
+    if expect == 2:
+        assert p.stdout == "" and "BLOCKED" in p.stderr
+    else:
+        assert p.stdout == "" and p.stderr == "", (cmd, p.stderr)
+    if REFUSED.get(label) is None:
+        assert new == {}, (cmd, new)
+        return
+    named = {"both": case, "cases root": cases, "nested": nested, "nested2": nested}
+    log = root / "guard-audit" if kind == "slash" else named.get(kind, a) / "audit"
+    assert (
+        list(new) == [log / "claude-code.jsonl"]
+        and len(new[log / "claude-code.jsonl"]) == 1
+    ), new
+    line = new[log / "claude-code.jsonl"][0]
+    assert (line["source"], line["event"], line["command"]) == (
+        "case-data-guard",
+        "refused",
+        cmd,
+    )
+    assert line["reason"] == REFUSED[label].format(
+        A=a, AC=alt, C=case, CS=cases, N=nested, L=link
+    )
+
+
+# Fail closed on a pointer the guard can't read (only "missing" and "not a directory"
+# mean none): (label, how the pointer is made, whether VHIR_CASE_DIR names the case,
+# the reply's verdict, the refusal line written). A FIFO stalls the read until the
+# alarm; the refusal's own read of it stalls too, so only VHIR_CASE_DIR gets a line.
+BROKEN = [
+    ("a pointer that isn't UTF-8", lambda p: p.write_bytes(b"/x\xff\n"), False, "couldn't read this command", None),
+    ("a pointer it may not read", lambda p: (p.write_text("/x\n"), p.chmod(0)), False, "couldn't read this command", None),
+    ("a FIFO pointer", os.mkfifo, False, "couldn't run, so it was blocked", None),
+    ("a FIFO pointer, VHIR_CASE_DIR set", os.mkfifo, True, "couldn't check this command within 5 s", "parse timed out: the guard's check ran past 5 s"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "label,make,named,verdict,reason", BROKEN, ids=[r[0] for r in BROKEN]
+)
+def test_a_pointer_the_guard_cannot_read_blocks_every_command(
+    active, label, make, named, verdict, reason
+):
+    box, alt = active
+    root, cases, case, out = box
+    a = alt / "case-example"
+    if label == "a pointer it may not read" and os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 file")
+    make(root / ".vhir" / "active_case")
+    before, t0 = _logs(root), time.monotonic()
+    p = run(box, out, f"ls {out}", env={"VHIR_CASE_DIR": str(a)} if named else None)
+    took = time.monotonic() - t0
+    assert p.returncode == 2 and p.stdout == "", (p.stdout, p.stderr)
+    last = p.stderr.rstrip().splitlines()[-1]
+    assert last.startswith("BLOCKED: ") and verdict in last, p.stderr
+    assert took < 10, took  # inside Codex's 10 s hook timeout
+    new = _refusals(root, before)
+    if reason is None:
+        assert new == {}, new
+    else:
+        assert list(new) == [a / "audit" / "claude-code.jsonl"], new
+        [line] = new[a / "audit" / "claude-code.jsonl"]
+        assert (line["command"], line["reason"]) == (f"ls {out}", reason)
+
+
+def test_the_cap_cannot_hide_the_active_case(active):
+    """`rm -rf <folder holding the active case>/*` past the guard's 2000-match cap is
+    refused for the glob itself, so the case is checked wherever directory order (the
+    order glob yields) puts it."""
+    box, alt = active
+    root, cases, case, out = box
+    env, _ = _point(active, "pointer")
+    for i in range(2100):
+        (alt / f"f{i:04d}").touch()
+    p = run(box, out, f"rm -rf {alt}/*", env=env)
+    assert p.returncode == 2 and p.stdout == "", p.stderr
+    assert p.stderr.startswith(f"BLOCKED: glob {alt}/* has too many matches"), p.stderr
+
+
+def test_over_block_a_glob_past_the_cap_beside_the_active_case(active):
+    """No match is protected, but past the cap the glob's fixed part is the folder
+    holding the active case, so it is blocked."""
+    box, alt = active
+    root, cases, case, out = box
+    env, _ = _point(active, "pointer")
+    for i in range(2100):
+        (alt / f"f{i:04d}").touch()
+    p = run(box, out, f"rm -rf {alt}/f*", env=env)
+    assert p.returncode == 2 and p.stdout == "" and "BLOCKED" in p.stderr, p.stderr

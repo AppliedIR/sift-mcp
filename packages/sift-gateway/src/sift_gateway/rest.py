@@ -6,19 +6,21 @@ import hmac
 import json
 import logging
 import os
-import socket
+import shlex
 import sys
 import tempfile
 import threading
 from urllib.parse import urlparse
 
+from sift_common.urls import url_host as _url_host
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from sift_gateway.address import box_address
 from sift_gateway.auth import resolve_examiner
-from sift_gateway.backends.base import CallTimeout, in_own_task
+from sift_gateway.backends.base import BackendHeld, CallTimeout, in_own_task
 from sift_gateway.backends.http_backend import HttpMCPBackend
 from sift_gateway.join import (
     _join_code_lock,
@@ -125,15 +127,6 @@ async def call_tool(request: Request) -> JSONResponse:
     if not isinstance(arguments, dict):
         return JSONResponse({"error": "arguments must be an object"}, status_code=400)
 
-    if tool_name not in gateway._tool_map:
-        return JSONResponse(
-            {
-                "error": gateway.unserved_text(tool_name)
-                or f"Tool not found: {tool_name}"
-            },
-            status_code=404,
-        )
-
     try:
         result = await gateway.call_tool(
             tool_name, arguments, examiner=identity.get("examiner")
@@ -163,9 +156,14 @@ async def call_tool(request: Request) -> JSONResponse:
     except KeyError as exc:
         logger.error("Tool call failed — tool not in map: %s — %s", tool_name, exc)
         return JSONResponse(
-            {"error": f"Tool not found: {tool_name}"},
+            {
+                "error": gateway.unserved_text(tool_name)
+                or f"Tool not found: {tool_name}"
+            },
             status_code=404,
         )
+    except BackendHeld as exc:  # the examiner stopped its backend: not served
+        return JSONResponse({"error": str(exc), "tool": tool_name}, status_code=404)
     except (Exception, asyncio.CancelledError, BaseExceptionGroup) as exc:
         logger.error(
             "Tool call failed: %s — %s: %s",
@@ -191,7 +189,7 @@ async def list_backends(request: Request) -> JSONResponse:
     backends = []
     for name, backend in gateway.backends.items():
         try:
-            health = await backend.health_check()
+            health = gateway.health_shown(name, await backend.health_check())
         except (RuntimeError, ConnectionError, OSError) as e:
             logger.warning("Health check failed for backend %s: %s", name, e)
             health = {"status": "error", "detail": str(e)}
@@ -223,7 +221,7 @@ async def list_services(request: Request) -> JSONResponse:
     services = []
     for name, backend in gateway.backends.items():
         try:
-            health = await backend.health_check()
+            health = gateway.health_shown(name, await backend.health_check())
         except (Exception, asyncio.CancelledError, BaseExceptionGroup) as e:
             logger.warning("Health check failed for service %s: %s", name, e)
             health = {"status": "error"}
@@ -258,13 +256,32 @@ def _served_name(gateway, name: str) -> str:
     return name
 
 
+def _hold(gateway, name: str, held: bool) -> JSONResponse | None:
+    """Record the examiner's stop (``held``) or start of ``name``; the error
+    answer, with nothing stopped or started, when that can't be recorded."""
+    try:
+        gateway.hold(name, held)
+    except OSError as e:
+        what, done = ("stop", "stopped") if held else ("start", "started")
+        logger.error("Couldn't record the %s of %s: %s", what, name, e)
+        why = f"{type(e).__name__}: {e}"
+        return JSONResponse(
+            {"error": f"{name} not {done}: the {what} couldn't be recorded ({why})"},
+            status_code=500,
+        )
+    return None
+
+
 async def start_service(request: Request) -> JSONResponse:
-    """POST /api/v1/services/{name}/start — start a backend and rebuild tool map."""
+    """POST /api/v1/services/{name}/start — start a backend and rebuild tool map.
+    Ends the hold a stop by the examiner put on it."""
     gateway = request.app.state.gateway
     name = _served_name(gateway, request.path_params["name"])
 
     if name not in gateway.backends:
         return JSONResponse({"error": f"Unknown backend: {name}"}, status_code=404)
+    if refused := _hold(gateway, name, False):
+        return refused
 
     backend = gateway.backends[name]
     if backend.started:
@@ -277,55 +294,96 @@ async def start_service(request: Request) -> JSONResponse:
             )
         return JSONResponse({"status": "started", "name": name})
 
-    try:
-        await asyncio.wait_for(in_own_task(backend.start()), timeout=30.0)
-    except asyncio.TimeoutError:
-        return JSONResponse({"error": f"Start timed out for {name}"}, status_code=504)
+    try:  # the one start path, as every other starter
+        now, started = await gateway.ensure_backend_started(name)
     except (Exception, asyncio.CancelledError, BaseExceptionGroup) as e:
         logger.error("Failed to start service %s: %s", name, e)
         return JSONResponse(
             {"error": f"Failed to start service {name}"}, status_code=500
         )
+    if now is None:  # the loader removed it while this start waited
+        return JSONResponse(
+            {"error": f"Unknown backend: {name} (removed while this start waited)"},
+            status_code=404,
+        )
+    status = "started" if started else "already_running"
+    return JSONResponse({"status": status, "name": name})
 
-    await gateway._build_tool_map()
-    return JSONResponse({"status": "started", "name": name})
+
+# what a stop that fails after its hold is recorded adds: the hold stands
+_STAYS_HELD = ": it stays held and won't be restarted; it may still be running"
+
+
+async def _stop_current(gateway, name: str) -> JSONResponse | bool:
+    """Stop the backend serving ``name`` now: whether this stop stopped it,
+    or the error when it won't stop."""
+    backend = gateway.backends[name]
+    lock = gateway._start_locks.setdefault(name, asyncio.Lock())
+    if not backend.started and not lock.locked():
+        return False
+    if name in gateway._hot:  # started by the loader: only its task stops it
+        await gateway.reload_backend(name, None)
+        if not gateway.backends[name].started:
+            await gateway._build_tool_map()
+            return True
+
+    # Under the start lock: a start still running ends before this stop
+    async with lock:
+        if gateway._reloading(name, backend):  # the loader won't start a held one
+            return JSONResponse(
+                {"error": f"Backend {name} is reloading{_STAYS_HELD}"}, status_code=503
+            )
+        if not backend.started:  # that start failed
+            return False
+        try:
+            await asyncio.wait_for(in_own_task(backend.stop()), timeout=10.0)
+        except asyncio.TimeoutError:
+            return JSONResponse(
+                {"error": f"Stop timed out for {name}{_STAYS_HELD}"}, status_code=504
+            )
+        except (Exception, asyncio.CancelledError, BaseExceptionGroup) as e:
+            logger.error("Failed to stop service %s: %s", name, e)
+            return JSONResponse(
+                {"error": f"Failed to stop service {name}{_STAYS_HELD}"},
+                status_code=500,
+            )
+        await gateway._build_tool_map()
+    return True
 
 
 async def stop_service(request: Request) -> JSONResponse:
-    """POST /api/v1/services/{name}/stop — stop a backend and rebuild tool map."""
+    """POST /api/v1/services/{name}/stop — stop a backend and rebuild tool map.
+    Held stopped, one already down too: nothing starts it again until the
+    examiner starts or restarts it. The one serving now stops first, then any
+    copy a reload retired that still runs: an error only when the first won't."""
     gateway = request.app.state.gateway
     name = _served_name(gateway, request.path_params["name"])
 
     if name not in gateway.backends:
         return JSONResponse({"error": f"Unknown backend: {name}"}, status_code=404)
-
-    backend = gateway.backends[name]
-    if not backend.started:
-        return JSONResponse({"status": "already_stopped", "name": name})
-    if name in gateway._hot:  # started by the loader: only its task stops it
-        await gateway.reload_backend(name, None)
-    if not gateway.backends[name].started:
-        await gateway._build_tool_map()
-        return JSONResponse({"status": "stopped", "name": name})
-
-    try:
-        await asyncio.wait_for(in_own_task(backend.stop()), timeout=10.0)
-    except asyncio.TimeoutError:
-        return JSONResponse({"error": f"Stop timed out for {name}"}, status_code=504)
-    except (Exception, asyncio.CancelledError, BaseExceptionGroup) as e:
-        logger.error("Failed to stop service %s: %s", name, e)
-        return JSONResponse(
-            {"error": f"Failed to stop service {name}"}, status_code=500
+    if refused := _hold(gateway, name, True):
+        return refused
+    stopped = await _stop_current(gateway, name)
+    if isinstance(stopped, JSONResponse):
+        return stopped
+    old_stopped, old_all = await gateway.stop_retired(name)
+    down = "stopped" if stopped or old_stopped else "already_stopped"
+    body = {"status": down, "name": name}
+    if not old_all:  # the gateway's own stop stops it
+        body["warning"] = (
+            f"an older copy of {name} left from a reload didn't stop and may "
+            "still be running."
         )
-
-    await gateway._build_tool_map()
-    return JSONResponse({"status": "stopped", "name": name})
+    return JSONResponse(body)
 
 
 async def restart_service(request: Request) -> JSONResponse:
-    """POST /api/v1/services/{name}/restart — stop + start a backend."""
+    """POST /api/v1/services/{name}/restart — stop + start a backend. Ends the
+    hold a stop by the examiner put on it."""
     gateway = request.app.state.gateway
     name = _served_name(gateway, request.path_params["name"])
+    if refused := _hold(gateway, name, False):  # a no-op for a name not held
+        return refused
 
     # A join the loader gave up on, or a backend pasted into gateway.yaml by
     # hand: load it now, through the loader
@@ -348,9 +406,14 @@ async def restart_service(request: Request) -> JSONResponse:
 
     backend = gateway.backends[name]
     if name in gateway._hot or isinstance(backend, HttpMCPBackend):
-        # reloaded as a new backend, which reads its pinned cert again
-        if name not in gateway._hot and backend.started:
-            await asyncio.wait_for(in_own_task(backend.stop()), timeout=20.0)
+        # reloaded as a new backend, which reads its pinned cert again; a
+        # start of this one ends first, so it is stopped, never left running
+        async with gateway._start_locks.setdefault(name, asyncio.Lock()):
+            # one the loader replaced while this waited isn't stopped: as stdio
+            if reloading := gateway._reloading(name, backend):
+                return JSONResponse({"error": reloading}, status_code=503)
+            if name not in gateway._hot and backend.started:
+                await asyncio.wait_for(in_own_task(backend.stop()), timeout=20.0)
         conf = gateway._hot.get(name, backend.config)
         if not await _reloaded_in_time(gateway, name, conf):
             return JSONResponse(
@@ -363,31 +426,17 @@ async def restart_service(request: Request) -> JSONResponse:
             )
         return JSONResponse({"status": "restarted", "name": name})
 
-    # Stop if running
-    if backend.started:
-        try:
-            await asyncio.wait_for(in_own_task(backend.stop()), timeout=10.0)
-        except (Exception, asyncio.CancelledError, BaseExceptionGroup) as e:
-            logger.error("Failed to stop service %s during restart: %s", name, e)
-            return JSONResponse(
-                {"error": f"Failed to stop service {name} during restart"},
-                status_code=500,
-            )
-
-    # Start
-    try:
-        await asyncio.wait_for(in_own_task(backend.start()), timeout=30.0)
+    try:  # stop if running, then start, under the backend's start lock
+        reloading = await gateway.restart_backend(name)
     except asyncio.TimeoutError:
-        await gateway._build_tool_map()
-        return JSONResponse({"error": f"Start timed out for {name}"}, status_code=504)
+        return JSONResponse({"error": f"Restart timed out for {name}"}, status_code=504)
     except (Exception, asyncio.CancelledError, BaseExceptionGroup) as e:
-        logger.error("Failed to start service %s during restart: %s", name, e)
-        await gateway._build_tool_map()
+        logger.error("Failed to restart service %s: %s", name, e)
         return JSONResponse(
-            {"error": f"Failed to start service {name} during restart"}, status_code=500
+            {"error": f"Failed to restart service {name}"}, status_code=500
         )
-
-    await gateway._build_tool_map()
+    if reloading:
+        return JSONResponse({"error": reloading}, status_code=503)
     return JSONResponse({"status": "restarted", "name": name})
 
 
@@ -458,13 +507,20 @@ async def create_join_code(request: Request) -> JSONResponse:
     gateway = request.app.state.gateway
     gw_url = _get_gateway_url(gateway)
     parsed = urlparse(gw_url)
-    host_port = f"{parsed.hostname}:{parsed.port}"
+    host_port = f"{_url_host(parsed.hostname)}:{parsed.port}"
 
     out = {
         "code": code,
         "expires_hours": expires_hours,
-        "instructions": f"vhir join --sift {host_port} --code {code}",
+        # quoted for a pasting shell: an IPv6 host's brackets read as a pattern
+        # (zsh refuses it); an IPv4 or named host's line is unchanged
+        "instructions": f"vhir join --sift {shlex.quote(host_port)} --code {code}",
     }
+    # the address that names this box to a client, bare (a client brackets an IPv6
+    # one itself); none when the box has no address of the bind's family
+    _, chosen = _gateway_host(gateway.config.get("gateway", {}))
+    if chosen:
+        out["host"] = chosen
     if bound_name is not None:
         out["name"] = bound_name
     return JSONResponse(out)
@@ -659,6 +715,10 @@ async def join_gateway(request: Request) -> JSONResponse:
 
         with _CONFIG_LOCK:
             _read_config_for_join(Path.home() / ".vhir" / "gateway.yaml")
+        # the examiner's join brings it in, as a start does: it ends the hold
+        refused = _hold(gateway, "wintools-mcp", False)
+        if refused is not None:
+            return refused
         wintools_registered = True
 
         # Schedule background loading.  The backend loader retries until
@@ -888,24 +948,27 @@ def _atomic_write_bytes(path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
+# A gateway on all addresses with none of that family a client can reach: its own loopback
+_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+
+
+def _gateway_host(gw_config: dict) -> tuple[str, str | None]:
+    """The host the gateway's URL names, and the address box_address chose for its bind
+    (None when it found none). The gateway listens on "::" for IPv6 only (asyncio's
+    listener sets IPV6_V6ONLY), so that bind names an IPv6 address."""
+    bind = gw_config.get("host", "127.0.0.1")
+    chosen = box_address(bind)
+    return chosen or _LOOPBACK.get(bind, bind), chosen
+
+
 def _get_gateway_url(gateway) -> str:
     """Build the gateway URL from config."""
     gw_config = gateway.config.get("gateway", {})
-    host = gw_config.get("host", "127.0.0.1")
     port = gw_config.get("port", 4508)
     tls = gw_config.get("tls", {})
-
-    if host == "0.0.0.0":
-        # UDP connect trick: queries routing table without sending packets
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("8.8.8.8", 80))
-                host = s.getsockname()[0]
-        except OSError:
-            host = "127.0.0.1"
-
+    host, _ = _gateway_host(gw_config)
     scheme = "https" if tls.get("certfile") else "http"
-    return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{_url_host(host)}:{port}"
 
 
 def _load_samba_config() -> dict | None:

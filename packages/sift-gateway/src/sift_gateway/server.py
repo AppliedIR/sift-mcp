@@ -2,7 +2,9 @@
 
 import asyncio
 import contextlib
+import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -49,7 +51,7 @@ from sift_gateway.audit_helpers import (
     _truncate_params,
 )
 from sift_gateway.backends import MCPBackend, create_backend
-from sift_gateway.backends.base import CallTimeout, in_own_task
+from sift_gateway.backends.base import BackendHeld, CallTimeout, in_own_task
 from sift_gateway.backends.http_backend import TOKEN_REFUSED, HttpMCPBackend
 from sift_gateway.health import health_routes
 from sift_gateway.mcp_endpoint import (
@@ -74,10 +76,38 @@ _LOAD_RETRY_SECONDS = 10
 # How often the late-start checker runs, and retries a join that isn't loaded
 _LATE_START_SECONDS = 30
 
+# How long a stop waits for another stop of a retired copy already in flight
+_OTHER_STOP_WAIT = 10.0
+
 # Backends the join API can add while the gateway runs. Their per-backend
 # endpoint exists from boot, so a first join is served there, never by the
 # aggregate endpoint.
 JOINABLE: tuple[str, ...] = ("wintools-mcp",)
+
+
+def _held_path() -> Path:
+    """The backends the examiner stopped, by name: none of them starts again
+    (at boot, on a late-start pass or on a call) until the examiner starts it.
+    Written by the gateway only; gateway.yaml is the examiner's."""
+    return Path.home() / ".vhir" / "gateway-held.json"
+
+
+def _read_held() -> set[str]:
+    """The names in the hold file: none when there is no file, and none, said
+    in the log, when it can't be read or isn't a list of names."""
+    path = _held_path()
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        why = f"{type(exc).__name__}: {exc}"
+    else:
+        if isinstance(found, list) and all(isinstance(n, str) for n in found):
+            return set(found)
+        why = "not a list of backend names"
+    logger.error("%s can't be used (%s): no backend is held stopped", path, why)
+    return set()
 
 
 async def _close_in_this_task(backend: MCPBackend) -> None:
@@ -97,6 +127,17 @@ async def _close_in_this_task(backend: MCPBackend) -> None:
     # wait_for task before Python 3.12. No scope of its own around this: the
     # stack's scopes must be the task's innermost when they exit
     await backend.close()
+
+
+async def _stopped_now(backend: MCPBackend) -> bool:
+    """Stop a backend another task started, as a service stop does; False,
+    logged, when that fails or takes over 10 s."""
+    try:
+        await asyncio.wait_for(in_own_task(backend.stop()), timeout=10.0)
+    except (Exception, BaseExceptionGroup) as exc:
+        logger.warning("Backend %s not stopped: %s", backend.name, exc)
+        return False
+    return True
 
 
 class Gateway:
@@ -120,6 +161,9 @@ class Gateway:
         # Backends a re-join replaced that were started in another task: kept
         # referenced so they're never finalised from the wrong task.
         self._retired: list[MCPBackend] = []
+        # A retired copy's stop in flight, off ``_retired``: whether it
+        # stopped, for a stop that comes meanwhile to wait on
+        self._retired_stops: dict[MCPBackend, asyncio.Future] = {}
         # Backends the loader started, by config: only its task may stop them
         self._hot: dict[str, dict] = {}
         self._reloaded: dict[str, asyncio.Event] = {}
@@ -133,8 +177,24 @@ class Gateway:
         # backend before closing the one still serving
         self._single_attempt: dict[str, dict] = {}
         self._retrying: dict[str, dict] = {}
-        # Set by stop_late_start_checker: the checker ends at its next step
+        # Set by stop_late_start_checker: the checker and the boot start end
+        # at their next step
         self._checker_stopping = False
+        # Backends the boot start hasn't finished with: they read "starting"
+        self._booting: set[str] = set()
+        # Clear while the boot start runs: until it ends, a tool not in the
+        # map may be one it is still listing
+        self._boot_done = asyncio.Event()
+        self._boot_done.set()
+        # Backends the examiner stopped: kept stopped until the examiner
+        # starts or restarts them, across gateway restarts too
+        self._held: set[str] = _read_held()
+        # A held backend's tools as last listed (tool -> backend), in memory
+        # only: a call to one says the examiner stopped it
+        self._held_tools: dict[str, str] = {}
+        # Backends whose tools a rebuild has listed: a held one never listed
+        # may serve any tool not in the map
+        self._listed: set[str] = set()
         self._audit = AuditWriter(mcp_name="sift-gateway")
 
         # Create backend instances from config
@@ -172,45 +232,56 @@ class Gateway:
         return gw_config.get("idle_timeout_seconds", 0)
 
     async def start(self) -> None:
-        """Start all enabled backends and build the tool map.
+        """Start all enabled backends through ensure_backend_started.
 
-        When ``lazy_start`` is enabled in gateway config, backends are
+        The lifespan runs this behind an open port, so a request for a
+        backend still starting waits for this start instead of making its
+        own. When ``lazy_start`` is enabled in gateway config, backends are
         not started here. They start on first request instead.
         """
-        if self.lazy_start:
-            logger.info("Lazy start enabled. Backends start on first request.")
-            return
+        self._boot_done.clear()
+        try:
+            if self.lazy_start:
+                logger.info("Lazy start enabled. Backends start on first request.")
+                return
+            await self._start_all()
+        finally:
+            self._boot_done.set()
 
-        async def _start_one(name: str, backend) -> None:
+    async def _start_all(self) -> None:
+        """The boot start: every backend at once, then one tool map."""
+
+        async def _start_one(name: str) -> None:
             try:
-                await asyncio.wait_for(backend.start(), timeout=60.0)
-                logger.info("Started backend: %s", name)
-            except asyncio.TimeoutError:
-                logger.error("Backend %s start timed out after 60s", name)
-            except (ConnectionError, OSError) as exc:
-                logger.error("Failed to start backend %s (connection): %s", name, exc)
+                if (await self.ensure_backend_started(name, "checker"))[1]:
+                    logger.info("Started backend: %s", name)
             except (Exception, asyncio.CancelledError, BaseExceptionGroup) as exc:
-                logger.error(
-                    "Failed to start backend %s: %s: %s",
-                    name,
-                    type(exc).__name__,
-                    exc,
-                )
+                if self._checker_stopping:
+                    return
+                logger.error("Failed to start backend %s: %s", name, exc)
+            finally:
+                self._booting.discard(name)
 
-        await asyncio.gather(
-            *(_start_one(name, bk) for name, bk in self.backends.items())
-        )
+        self._booting = set(self.backends)
+        await asyncio.gather(*(_start_one(name) for name in list(self.backends)))
+        # The starts' own rebuilds can end out of order: this one sees them all
         await self._build_tool_map()
 
-        # Push active case to all started HTTP backends on startup
-        for _name, backend in self.backends.items():
-            if backend.started:
-                await self._notify_backend_case(backend)
+    def health_shown(self, name: str, health: dict) -> dict:
+        """A backend's health as /health and the REST lists show it: one the
+        boot start hasn't finished with reads "starting", not "stopped"."""
+        if health.get("status") == "stopped" and name in self._booting:
+            return {**health, "status": "starting"}
+        return health
 
     async def stop(self) -> None:
-        """Stop all backends."""
-        retired = [(backend.name, backend) for backend in self._retired]
-        for name, backend in [*self.backends.items(), *retired]:
+        """Stop all backends: the current ones, then the copies a reload
+        retired. Each retired copy another stop has in hand, one it takes
+        during this wait too, is waited for, all within _OTHER_STOP_WAIT, and
+        stopped here if that stop leaves it running; one still in hand at the
+        bound is logged by name, and the stop goes on."""
+
+        async def stop_one(name: str, backend: MCPBackend) -> None:
             try:
                 await asyncio.wait_for(backend.stop(), timeout=10.0)
                 logger.info("Stopped backend: %s", name)
@@ -222,6 +293,24 @@ class Gateway:
                 logger.error(
                     "Error stopping backend %s: %s: %s", name, type(exc).__name__, exc
                 )
+
+        for name, backend in list(self.backends.items()):
+            await stop_one(name, backend)
+        # a stop of several copies takes the next as one ends: wait until no
+        # stop has a copy in hand (wait never cancels the stops it waits on)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _OTHER_STOP_WAIT
+        while self._retired_stops and (left := deadline - loop.time()) > 0:
+            await asyncio.wait(list(self._retired_stops.values()), timeout=left)
+        for old in list(self._retired_stops):  # still in hand at the bound
+            logger.error(
+                "Backend %s: another stop of an older copy still runs after "
+                "%ss; it may still be running",
+                old.name,
+                _OTHER_STOP_WAIT,
+            )
+        for old in list(self._retired):  # read after those stops end
+            await stop_one(old.name, old)
         self._tool_map.clear()
         self._tool_cache.clear()
 
@@ -242,6 +331,7 @@ class Gateway:
                 for tool in tools:
                     raw_map.setdefault(tool.name, []).append(name)
                     tool_objects[tool.name] = tool
+                self._listed.add(name)
             except asyncio.TimeoutError:
                 logger.error("Timeout listing tools for backend %s", name)
             except (Exception, asyncio.CancelledError, BaseExceptionGroup) as exc:
@@ -262,6 +352,12 @@ class Gateway:
                     prefixed = f"{bname}__{tool_name}"
                     new_map[prefixed] = bname
 
+        kept = {**self._held_tools, **self._tool_map}
+        self._held_tools = {
+            tool: bname
+            for tool, bname in kept.items()
+            if bname in self._held and tool not in new_map
+        }
         self._tool_map = new_map  # atomic reference swap
         # Cache Tool objects for get_tools_list fallback
         new_cache: dict[str, Tool] = {}
@@ -289,34 +385,46 @@ class Gateway:
 
     async def ensure_backend_started(
         self, backend_name: str, starter: Literal["call", "checker"] = "call"
-    ) -> bool:
-        """Start a backend if it's not running: the one start path after boot.
+    ) -> tuple[MCPBackend | None, bool]:
+        """Start a backend if it's not running: the one start path.
 
         Uses a per-backend asyncio.Lock with double-check to prevent
         concurrent starters from spawning duplicate subprocesses.
-        Also rebuilds the tool map after starting. A call waits for the
-        lock; the checker takes it only when no one holds or awaits it.
-        Whether this starter started the backend.
+        Also rebuilds the tool map and syncs the case after starting, under
+        the lock: a call waits for the lock, so none reaches the backend
+        before its case sync. The checker takes the lock only when no one
+        holds or awaits it. Returns the backend (for a call: as read with the
+        lock held or free; None: not loaded), and whether this starter
+        started it. A held backend, running or not, is never served.
         """
         backend = self.backends.get(backend_name)
         if backend is None:
-            return False
-        if backend.started:
+            return None, False
+        if backend_name in self._held:  # never served, whatever a stop left
+            return self._refuse_held(backend_name, backend, starter)
+        lock = self._start_locks.setdefault(backend_name, asyncio.Lock())
+        if backend.started and not lock.locked():
             if starter == "call":
                 backend.last_tool_call = time.monotonic()
-            return False
-        if backend_name in self._pending_backends:
-            # The loader is replacing it; a start from here would race it
-            raise RuntimeError(f"Backend {backend_name} is reloading; retry shortly")
-        lock = self._start_locks.setdefault(backend_name, asyncio.Lock())
+            return backend, False
         # No await between this test and the take below
         if starter == "checker" and (lock.locked() or len(lock._waiters or ())):
-            return False
+            return backend, False
         async with lock:
+            # the backend now: the loader may have replaced it during the wait
+            backend = self.backends.get(backend_name)
+            if backend is None:
+                return None, False
+            if backend_name in self._held:  # only the examiner starts it
+                return self._refuse_held(backend_name, backend, starter)
             if backend.started:
                 if starter == "call":
                     backend.last_tool_call = time.monotonic()
-                return False
+                return backend, False
+            if reloading := self._reloading(backend_name, backend):
+                raise RuntimeError(reloading)  # a start here would race the loader
+            if self._checker_stopping:  # shutdown has begun: nothing new starts
+                raise RuntimeError(f"Backend {backend_name} not started: shutting down")
             if starter == "call":
                 logger.info("Lazy-starting backend: %s", backend_name)
             try:
@@ -328,7 +436,151 @@ class Gateway:
             if starter == "call":
                 backend.last_tool_call = time.monotonic()
             await self._build_tool_map()
-            return True
+            await self.sync_case_after_start(backend)
+            return backend, True
+
+    def _refuse_held(
+        self, name: str, backend: MCPBackend, starter: str
+    ) -> tuple[MCPBackend | None, bool]:
+        """A held backend, started or not: a call is refused with the held
+        text, the checker passes it by."""
+        if starter == "call":
+            raise BackendHeld(self.held_text(name))
+        return backend, False
+
+    def held_text(self, name: str) -> str:
+        """The answer to a call for a backend the examiner stopped: no start or
+        stop command, only where its state shows."""
+        return (
+            f"{name} was stopped by the examiner; tell the examiner. "
+            "`vhir service status` shows its state."
+        )
+
+    def _known(self, name: str) -> bool:
+        return name in self.backends or name in self._unloaded
+
+    def _held_answer(self, tool: str) -> str | None:
+        """For a tool not in the map: the held text when the gateway's own
+        naming says it is a held backend's, else None. That is a held backend's
+        tool as last listed, or a name with a held backend's prefix."""
+        if (held := self._held_tools.get(tool)) in self._held:
+            return self.held_text(held)
+        head, sep, _ = tool.partition("__")
+        if sep and head in self._held and self._known(head):
+            return self.held_text(head)
+        return None
+
+    def _held_unlisted_note(self, refused: dict[str, str]) -> str:
+        """A line per held backend whose tools were never listed: an unknown
+        name may be one of its tools, which only its listing would show. One
+        whose token was also ``refused`` says so: a token fix alone lists
+        nothing while it is held."""
+        lines = []
+        for name in sorted(self._held - self._listed):
+            if not self._known(name):
+                continue
+            line = (
+                f"{name} is held by the examiner and its tools aren't listed, so "
+                "this name may belong to it."
+            )
+            if name in refused:
+                line += " Its token was also refused."
+            lines.append(line)
+        return " ".join(lines)
+
+    async def stop_retired(self, name: str) -> tuple[bool, bool]:
+        """Stop the backends a reload retired under ``name`` that still run,
+        as a service stop does: (whether one was stopped, whether all were).
+        One that won't stop stays retired, for the gateway's own stop."""
+        stopped, failed = False, False
+        olds = [b for b in self._retired if b.name == name and b.started]
+        olds += [b for b in self._retired_stops if b.name == name]
+        for old in olds:
+            done = await self._stop_retired_copy(old)
+            if done is None:
+                continue  # another stop stopped it
+            if not done:
+                failed = True
+                continue
+            stopped = True
+        return stopped, not failed
+
+    async def _stop_retired_copy(self, old: MCPBackend) -> bool | None:
+        """Stop a copy a reload retired, as its one owner: whoever takes it off
+        ``_retired`` stops it, so it is never stopped twice. A stop that comes
+        meanwhile waits for that one, up to _OTHER_STOP_WAIT: None when it
+        stopped the copy, False when it failed, was cancelled or ran past the
+        wait. One that won't stop, or whose stop is cancelled, goes back on,
+        for the gateway's own stop."""
+        stopping = self._retired_stops.get(old)
+        if stopping is not None:
+            try:
+                done = await asyncio.wait_for(
+                    asyncio.shield(stopping), timeout=_OTHER_STOP_WAIT
+                )
+            except asyncio.TimeoutError:
+                return False
+            return None if done else False
+        if old not in self._retired:
+            return None
+        self._retired.remove(old)
+        stopping = self._retired_stops[old] = asyncio.get_running_loop().create_future()
+        stopped = False
+        try:
+            stopped = await _stopped_now(old)
+        finally:
+            del self._retired_stops[old]
+            if not stopped:
+                self._retired.append(old)
+            stopping.set_result(stopped)
+        return stopped
+
+    def hold(self, name: str, held: bool) -> None:
+        """Record that the examiner stopped (``held``) or started ``name``:
+        written to the hold file first, so a gateway restart keeps it. Raises
+        OSError, with nothing changed, when the file can't be written."""
+        names = self._held | {name} if held else self._held - {name}
+        if names == self._held:
+            return
+        path = _held_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(f"{path.name}.part")
+        part.write_text(json.dumps(sorted(names)), encoding="utf-8")
+        os.replace(part, path)
+        self._held = names
+
+    def _reloading(self, name: str, seen: MCPBackend | None) -> str:
+        """Under name's start lock: the answer when the loader is replacing
+        the backend, or replaced ``seen`` (the one read before the wait);
+        "" when neither. A call or list follows the instance current under the
+        lock; a stop or restart refuses one it didn't see before it waited."""
+        if name in self._pending_backends or self.backends.get(name) is not seen:
+            return f"Backend {name} is reloading; retry shortly"
+        return ""
+
+    async def restart_backend(self, name: str) -> str:
+        """Stop a backend if it runs and start it again, under its start lock,
+        taken once (it isn't re-entrant). Raises what the stop or the start
+        raised; the tool map is rebuilt either way. Returns the reloading
+        answer, with nothing stopped or started, if the loader has it."""
+        backend = self.backends[name]
+        async with self._start_locks.setdefault(name, asyncio.Lock()):
+            if reloading := self._reloading(name, backend):
+                return reloading
+            try:
+                if backend.started:
+                    await asyncio.wait_for(in_own_task(backend.stop()), timeout=10.0)
+                await asyncio.wait_for(in_own_task(backend.start()), timeout=30.0)
+            finally:
+                await self._build_tool_map()
+            await self.sync_case_after_start(backend)
+        return ""
+
+    async def sync_case_after_start(self, backend) -> None:
+        """Push the active case to a backend just started, under its start
+        lock; not once shutdown has begun."""
+        if not self._checker_stopping:
+            await self._notify_backend_case(backend)
 
     async def _idle_reaper(self) -> None:
         """Background task that stops backends idle longer than the timeout."""
@@ -410,7 +662,7 @@ class Gateway:
                 if self._checker_stopping:
                     return
                 for name, conf in list(self._unloaded.items()):
-                    if name not in self._pending_backends:
+                    if name not in self._pending_backends and name not in self._held:
                         self._single_attempt[name] = conf
                         self._retrying[name] = conf
                         self._pending_backends[name] = conf
@@ -418,9 +670,12 @@ class Gateway:
                 for name, backend in list(self.backends.items()):
                     if name in self._pending_backends:
                         continue  # the loader is replacing it
+                    started = False  # whether this pass started it (and synced)
                     if not backend.started:
                         try:
-                            started = await self.ensure_backend_started(name, "checker")
+                            _, started = await self.ensure_backend_started(
+                                name, "checker"
+                            )
                         except (
                             Exception,
                             asyncio.CancelledError,
@@ -456,7 +711,7 @@ class Gateway:
                             return
                         logger.info("Tool map rebuilt after %s reconnected", name)
                     # Re-sync case on wintools only (/cases/activate is wintools-specific)
-                    if name == "wintools-mcp":
+                    if name == "wintools-mcp" and not started:
                         await self._notify_backend_case(backend)
                         if self._checker_stopping:
                             return
@@ -524,7 +779,10 @@ class Gateway:
                 self._reload_event.clear()
                 pending = dict(self._pending_backends)
                 for name, conf in pending.items():
-                    prev = self.backends.get(name)
+                    # a start of the one serving now ends first: it is then
+                    # closed or retired below, never left running unreferenced
+                    async with self._start_locks.setdefault(name, asyncio.Lock()):
+                        prev = self.backends.get(name)
                     # a retry leaves the backend serving now until the new one is up
                     retry = conf is not None and self._retrying.pop(name, None) is conf
                     if prev is not None and dynamic.get(name) is prev and not retry:
@@ -544,13 +802,26 @@ class Gateway:
                             bk = create_backend(name, conf)
                             if not retry:
                                 self.backends[name] = bk
-                            await bk.start()
+                            # a held one is loaded, not started: only the
+                            # examiner starts it, a stop during its start too
+                            ran = name not in self._held
+                            if ran:
+                                await bk.start()
+                                if name in self._held:
+                                    await _close_in_this_task(bk)
+                                    ran = False
                             if retry and prev is not None and dynamic.get(name) is prev:
                                 del dynamic[name]
                                 await _close_in_this_task(prev)
                             self.backends[name] = bk
+                            self._listed.discard(name)  # until bk's are listed
                             await self._build_tool_map()
-                            dynamic[name] = bk
+                            if ran and name in self._held:  # stopped since
+                                await _close_in_this_task(bk)
+                                ran = False
+                                await self._build_tool_map()
+                            if ran:  # what it started, only its task closes
+                                dynamic[name] = bk
                             # only the newest join is written: a newer one
                             # waiting is loaded next, and saved if it loads
                             newest = self._pending_backends.get(name) is conf
@@ -582,12 +853,29 @@ class Gateway:
                                 exc,
                             )
                     if loaded and prev is not None and prev.started:
-                        self._retired.append(prev)
+                        self._retired.append(prev)  # the gateway's stop stops it
+                        # one the examiner stopped during the reload stops now
+                        if name in self._held:
+                            await self._stop_retired_copy(prev)
+                    if (
+                        not loaded
+                        and prev is not None
+                        and prev.started
+                        and name in self._held
+                    ):
+                        # put back above, as it was, but the examiner stopped
+                        # it during the reload: it stops now and stays held
+                        if dynamic.get(name) is prev:
+                            del dynamic[name]
+                            await _close_in_this_task(prev)
+                        else:  # if this fails, the gateway's stop stops it
+                            await _stopped_now(prev)
                     if (
                         not loaded
                         and not retry
                         and prev is not None
                         and not prev.started
+                        and name not in self._held
                     ):
                         # The previous backend was closed for the re-join:
                         # bring it back from this task, as it was
@@ -691,21 +979,27 @@ class Gateway:
 
     def unserved_text(self, tool: str) -> str | None:
         """For a tool that isn't in the map while a backend's token is
-        refused: both facts, as the name may be a typo. Else None (the
-        plain "not found")."""
+        refused, or a held backend's tools were never listed: the facts, as
+        the name may be a typo. Else None (the plain "not found")."""
         whys = [
             (name, getattr(b, "last_error", None))
             for name, b in self.backends.items()
             if not b.started
         ]
         whys += [(name, self._load_errors.get(name)) for name in self._unloaded]
+        refused: dict[str, str] = {}
         for name, why in whys:
             if why and TOKEN_REFUSED in why:
-                return (
+                refused.setdefault(name, why)
+        note = self._held_unlisted_note(refused)
+        for name, why in refused.items():
+            if name not in self._held:  # a held one's line is in the note
+                text = (
                     f"Tool {tool} was not found. {why}. Until that's fixed, "
                     f"{name}'s tools can't be listed."
                 )
-        return None
+                return f"{text} {note}" if note else text
+        return f"Tool {tool} was not found. {note}" if note else None
 
     def not_loaded_text(self, name: str) -> str:
         """Why ``name`` isn't served: joined but not loaded, or never joined."""
@@ -727,6 +1021,11 @@ class Gateway:
         self._reload_event.set()
         await done.wait()
 
+    async def after_boot(self) -> None:
+        """Wait for the boot start to end, as long as one start may take."""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._boot_done.wait(), 60.0)
+
     async def list_tools(self) -> dict[str, str]:
         """Return the current tool map (tool_name -> backend_name)."""
         return dict(self._tool_map)
@@ -737,6 +1036,7 @@ class Gateway:
         Collision-prefixed names are used where applicable.  Shared by
         both the REST and MCP surfaces.
         """
+        await self.after_boot()  # not a list the boot start is still building
         # Collect raw Tool objects from each backend
         by_name: dict[str, Tool] = {}
         for backend in self.backends.values():
@@ -795,22 +1095,38 @@ class Gateway:
 
         Raises:
             KeyError: If the tool name is not in the tool map.
+            BackendHeld: If the examiner stopped its backend.
             RuntimeError: If the backend is not started.
         """
+        head, sep, _ = name.partition("__")
+        if not self._boot_done.is_set() and not (sep and head in self.backends):
+            # A bare name waits for the whole boot start: a backend still
+            # starting may serve it too, and then only <backend>__name is routed
+            await self.after_boot()
+            if not self._boot_done.is_set():
+                raise RuntimeError(
+                    f"The gateway is still starting its backends; {name} isn't "
+                    "routed until they are up. Retry shortly."
+                )
         if name not in self._tool_map:
+            await self.after_boot()  # the boot start may be listing it still
+        if name not in self._tool_map:
+            if held := self._held_answer(name):
+                raise BackendHeld(held)
             raise KeyError(f"Unknown tool: {name}")
 
         backend_name = self._tool_map[name]
-        backend = self.backends[backend_name]
         try:  # before any backend sees it, whatever its transport
             check_sendable(backend_name, name, arguments)
         except UnsendableArguments as exc:
             await self.audit_refusal(backend_name, name, arguments, exc, examiner)
             raise
 
-        # Lazy recovery — restart backend if it crashed
-        if not backend.started:
-            await self.ensure_backend_started(backend_name)
+        # Lazy recovery (restart a crashed backend), or wait for a start
+        # still syncing the case
+        backend, _ = await self.ensure_backend_started(backend_name)
+        if backend is None:  # dropped by the loader during the wait
+            raise KeyError(backend_name)
 
         # If the tool was prefixed due to collision, strip the prefix for the actual call
         actual_name = name
@@ -922,8 +1238,8 @@ class Gateway:
 
         @contextlib.asynccontextmanager
         async def lifespan(app):
-            """Start backends → all MCP session managers → yield → stop."""
-            await gateway.start()
+            """All MCP session managers, backends starting → yield → stop."""
+            boot_task = asyncio.create_task(gateway.start())
             reaper_task = None
             if gateway.idle_timeout > 0:
                 reaper_task = asyncio.create_task(gateway._idle_reaper())
@@ -947,6 +1263,8 @@ class Gateway:
                     loader_tg.start_soon(gateway._backend_loader)
                     yield
                     await gateway.stop_late_start_checker(late_start_task)
+                    boot_task.cancel()
+                    await asyncio.wait({boot_task})
                     loader_tg.cancel_scope.cancel()
             if reaper_task is not None:
                 reaper_task.cancel()

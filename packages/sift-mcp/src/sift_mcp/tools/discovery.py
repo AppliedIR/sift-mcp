@@ -241,6 +241,7 @@ def suggest_tools(artifact_type: str, question: str = "") -> dict:
     all_advisories: list[str] = []
     all_corroboration: dict[str, list[str]] = {}
     all_cross_mcp: list[dict] = []
+    all_patterns: list[dict] = []
 
     # Layer 7b: add SIFT limitation advisories when wintools unavailable
     if not _wintools_available():
@@ -298,6 +299,14 @@ def suggest_tools(artifact_type: str, question: str = "") -> dict:
             if check not in all_cross_mcp:
                 all_cross_mcp.append(check)
 
+        # What to look for, without the query strings: a field's form depends on how
+        # the case was ingested, which idx_case_summary with include_fields shows
+        for key in ("investigation_patterns", "cross_artifact_correlation"):
+            for pattern in artifact.get(key, []):
+                entry = {k: v for k, v in pattern.items() if k != "query"}
+                if entry not in all_patterns:
+                    all_patterns.append(entry)
+
     if not suggestions:
         try:
             available = loader.list_artifact_keys()
@@ -316,6 +325,7 @@ def suggest_tools(artifact_type: str, question: str = "") -> dict:
         "advisories": all_advisories,
         "corroboration": all_corroboration,
         "cross_mcp_checks": all_cross_mcp,
+        "investigation_patterns": all_patterns,
         "discipline_reminder": DISCIPLINE_REMINDERS[
             call_num % len(DISCIPLINE_REMINDERS)
         ],

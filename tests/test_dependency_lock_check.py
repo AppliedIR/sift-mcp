@@ -119,7 +119,10 @@ def _check(tmp_path, mode):
     lock, site, bin_dir = tmp_path / "vhir.lock", tmp_path / "site", tmp_path / "bin"
     log = tmp_path / "uv.log"
     log.unlink(missing_ok=True)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    # HOME the test's: --installed reads ~/.vhir (the lock, the manifest)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
+           "HOME": str(tmp_path / "home")}  # fmt: skip
+    env.pop("VHIR_INSTALL_LOCK_PID", None)
     run = subprocess.run(
         [sys.executable, str(CHECK), mode, "--lock", str(lock), "--site", str(site)],
         capture_output=True,
@@ -139,6 +142,15 @@ def test_a_clean_venv_passes(tmp_path):
     assert run.returncode == 0, run.stderr
     assert "Dependencies match the lock: 4 packages" in run.stdout
     assert "uv 0.12.20" in run.stdout and run.pip_checked
+
+
+def test_only_strict_says_the_venv_matches_the_lock(tmp_path):
+    """Every installer runs --strict and then --final: the line once per run."""
+    strict = _run(tmp_path, "--strict", CLEAN)
+    final = _check(tmp_path, "--final")
+    assert final.returncode == 0, final.stderr
+    assert "Dependencies match the lock: 4 packages" in strict.stdout
+    assert "Dependencies match the lock" not in final.stdout + final.stderr
 
 
 def test_drift_is_a_loud_failure_naming_the_package_and_the_repair(tmp_path):

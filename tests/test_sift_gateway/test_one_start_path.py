@@ -1219,3 +1219,181 @@ async def test_leaving_the_lifespan_stops_the_checker_first(rig, monkeypatch):
         order,
     )
     row.done()
+
+
+# --- bind first: the port is open while the backends start ---------------------
+
+
+async def _forever():
+    await asyncio.get_running_loop().create_future()
+
+
+def up_with(rig: Rig, gw: Gateway, monkeypatch, order: list[str]):
+    """Drive ``gw``'s lifespan in a task: "up" once it yields, then waits for
+    ``leave``; "down" once it has left."""
+    count = itertools.count()
+    monkeypatch.setattr(
+        server_mod,
+        "create_session_manager",
+        lambda server: FakeSessionManager(next(count), order),
+    )
+    gw._backend_loader = _forever
+    app = gw.create_app()
+    leave = asyncio.Event()
+
+    async def drive():
+        async with app.router.lifespan_context(app):
+            order.append("up")
+            await leave.wait()
+        order.append("down")
+
+    task = rig.spawn("boot", drive)
+    return task, leave
+
+
+async def test_the_gateway_is_up_while_a_backend_starts(rig, monkeypatch):
+    row = _Row()
+    order: list[str] = []
+    slow, fast = Gated("slow", ["block"]), Gated("fast")
+    gw = rig.gateway(slow, fast)
+    _, leave = up_with(rig, gw, monkeypatch, order)
+    up = await settles(lambda: "up" in order)
+    row.check("up within 1 s while slow starts", up, order)
+    row.check("slow: its start entered", await settles(slow.entered.is_set), 0)
+    row.check("slow: not started yet", not slow.started, slow.started)
+    row.check("fast: started", await settles(lambda: fast.started), fast.starts)
+    slow.release()
+    row.check("slow: started once released", await settles(lambda: slow.started), 0)
+    row.check("one start each", (slow.starts, fast.starts) == (1, 1), slow.starts)
+    leave.set()
+    row.check("down", await settles(lambda: "down" in order), order)
+    row.done()
+
+
+@pytest.mark.parametrize("route", CALLS)
+async def test_a_request_during_the_boot_start_waits_for_it(rig, route):
+    row = _Row()
+    slow = Gated("slow", ["block"])
+    gw = rig.gateway(slow)
+    rig.spawn("boot", gw.start)
+    await until(slow.entered.is_set, "the boot start entered")
+    call = rig.spawn("call", reach, gw, route, "slow")
+    row.check("the request waits", not await settles(call.done, 0.2), outcome(call))
+    slow.release()
+    row.check("the request ok", await settles(call.done), outcome(call))
+    row.check("its answer", outcome(call) == "ok", outcome(call))
+    row.check("one start", slow.starts == 1 and slow.most == 1, slow.who)
+    row.check("by boot", slow.who == ["boot"], slow.who)
+    row.done()
+
+
+async def test_the_boot_start_syncs_the_case_on_an_http_backend(rig):
+    row = _Row()
+    link = Link()
+    gw = rig.gateway(link)
+    await asyncio.wait_for(gw.start(), SOON)
+    row.check("connected once", link.connects == 1 and link.started, link.connects)
+    row.check("case synced once", gw._notify_backend_case.entries == 1, 0)
+    row.done()
+
+
+async def test_leaving_during_a_boot_start_ends_it(rig, monkeypatch):
+    row = _Row()
+    order: list[str] = []
+    slow = Gated("slow", ["block"])
+    gw = rig.gateway(slow)
+    stopped = []
+    real_stop = gw.stop
+
+    async def stop():
+        stopped.append(slow.inside)
+        await real_stop()
+
+    gw.stop = stop
+    _, leave = up_with(rig, gw, monkeypatch, order)
+    row.check("up", await settles(lambda: "up" in order), order)
+    await until(slow.entered.is_set, "the boot start entered")
+    leave.set()
+    row.check("down within 1 s", await settles(lambda: "down" in order), order)
+    row.check("the start was cancelled", slow.saw_cancel, slow.saw_cancel)
+    row.check("ended before stop()", stopped == [0], stopped)
+    row.check("not started", not slow.started, slow.started)
+    row.done()
+
+
+async def test_a_failed_boot_start_is_logged_and_the_checker_retries(rig):
+    row = _Row()
+    b = Gated("b", ["raise"])
+    gw = rig.gateway(b)
+    mark = rig.mark()
+    await asyncio.wait_for(gw.start(), SOON)
+    lines = rig.lines(mark)
+    row.check("logged", f"Failed to start backend b: {REFUSED}" in lines, lines)
+    row.check("not started", not b.started, b.starts)
+    rig.checker(gw)
+    row.check("a pass ends", await rig.one_pass(), rig.passes.waits)
+    row.check("the checker started it", b.started and b.starts == 2, b.who)
+    row.done()
+
+
+async def test_wintools_a_call_start_syncs_the_case_before_the_call(rig):
+    """The start a call makes syncs the case itself; the next pass syncs it
+    again, as every pass does for wintools-mcp."""
+    row = _Row()
+    link = Link()
+    gw = rig.gateway(link)
+    sync = gw._notify_backend_case
+    call = rig.spawn("call", reach, gw, "call", "wintools-mcp")
+    row.check("the call ok", await settles(call.done), outcome(call))
+    row.check("connected once", link.connects == 1 and link.started, link.connects)
+    row.check("case synced at the start", sync.entries == 1, sync.entries)
+    rig.checker(gw)
+    row.check("a pass ends", await rig.one_pass(), rig.passes.waits)
+    row.check("synced again on the pass", sync.entries == 2, sync.entries)
+    row.done()
+
+
+async def test_a_boot_start_cancelled_at_shutdown_is_not_a_failed_start(
+    rig, monkeypatch
+):
+    row = _Row()
+    order: list[str] = []
+    slow = Gated("slow", ["block"])
+    gw = rig.gateway(slow)
+    mark = rig.mark()
+    _, leave = up_with(rig, gw, monkeypatch, order)
+    await until(slow.entered.is_set, "the boot start entered")
+    leave.set()
+    row.check("down", await settles(lambda: "down" in order), order)
+    row.check("the start was cancelled", slow.saw_cancel, slow.saw_cancel)
+    lines = [x for x in rig.lines(mark) if x.startswith("Failed to start backend")]
+    row.check("no failed-start line", lines == [], lines)
+    row.done()
+
+
+async def test_a_boot_start_that_ends_after_shutdown_begins_syncs_no_case(rig):
+    row = _Row()
+    link = Link(["block"])
+    gw = rig.gateway(link)
+    boot = rig.spawn("boot", gw.start)
+    await until(link.entered.is_set, "the boot start entered")
+    await gw.stop_late_start_checker(rig.checker(gw))
+    link.release()
+    row.check("the boot start ends", await settles(boot.done), outcome(boot))
+    row.check("connected", link.started, link.connects)
+    row.check("no case sync", gw._notify_backend_case.entries == 0, 1)
+    row.done()
+
+
+async def test_a_boot_start_is_not_a_tool_call(rig):
+    """The idle reaper stops only a backend with a tool call on record."""
+    row = _Row()
+    b = Gated("b")
+    gw = rig.gateway(b)
+    mark = rig.mark()
+    await asyncio.wait_for(gw.start(), SOON)
+    lines = rig.lines(mark)
+    row.check("started", b.started and "Started backend: b" in lines, lines)
+    row.check("no tool call on record", b.last_tool_call == 0, b.last_tool_call)
+    row.check("no lazy-start line", "Lazy-starting backend: b" not in lines, lines)
+    row.done()

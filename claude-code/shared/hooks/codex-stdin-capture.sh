@@ -16,9 +16,10 @@
 #
 CAPTURE=$(
     cat <<'PY'
-import datetime, hashlib, json, os, sys
+import datetime, hashlib, json, os, sys, time
 
 MAX = 2000
+B32 = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford, as forensic-audit.sh
 
 try:
     payload = json.load(sys.stdin)
@@ -38,7 +39,7 @@ try:
     path = os.path.join(audit, "claude-code.jsonl")
     cursors = os.path.expanduser("~/.vhir/codex-stdin")
     cursor = os.path.join(cursors, hashlib.sha256(session.encode()).hexdigest()[:32])
-    stored, hooks = 0, 0
+    stored = 0
     try:
         with open(cursor) as f:
             stored = int(f.read().strip() or 0)  # recorded already, in whichever case
@@ -48,7 +49,6 @@ try:
     if os.path.exists(path):
         with open(path) as f:
             for ln in f:
-                hooks += '"hook-' in ln
                 try:
                     e = json.loads(ln)
                 except ValueError:
@@ -79,7 +79,8 @@ try:
                     continue
             except (ValueError, AttributeError):
                 continue
-            hooks += 1
+            u = (time.time_ns() // 1000000) << 80 | int.from_bytes(os.urandom(10), "big")
+            ulid = "".join(B32[(u >> s) & 31] for s in range(125, -1, -5))
             day = datetime.datetime.now(datetime.timezone.utc)
             entry = {
                 "ts": day.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -87,7 +88,7 @@ try:
                 "client": "codex",
                 "event": "write_stdin",
                 "tool_use_id": str(p.get("call_id", "")),
-                "audit_id": f"hook-{examiner}-{day:%Y%m%d}-{hooks:03d}",
+                "audit_id": f"hook-{examiner}-{day:%Y%m%d}-{ulid}",
                 "command": chars[:MAX],
                 "cwd": cwd,
                 "session_id": session,

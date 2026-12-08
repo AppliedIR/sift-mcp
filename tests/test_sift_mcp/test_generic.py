@@ -102,7 +102,8 @@ class TestGenericRunCommand:
         """Verify the error message for denied binaries."""
         with pytest.raises(DeniedBinaryError) as exc_info:
             run_command(["mkfs.ext4", "/dev/sda"])
-        assert "cannot be overridden" in str(exc_info.value)
+        # The refusal names the accident guard, not an unoverridable policy
+        assert "accident guard on the program name" in str(exc_info.value)
 
     def test_rm_blocks_root(self):
         """rm -rf / is blocked."""

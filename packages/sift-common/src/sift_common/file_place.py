@@ -16,6 +16,7 @@ The records follow the field contract the audit's readers share:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -228,6 +229,51 @@ def output_records(case_dir, paths, requested_by: str = "") -> list[dict]:
 def output_record(case_dir, path, requested_by: str = "") -> dict:
     """One file a call wrote (see ``output_records``)."""
     return output_records(case_dir, [path], requested_by)[0]
+
+
+def keep_program(path, folder, check) -> dict | None:
+    """``{copy, sha256}``: the script a run runs, copied into its folder
+    (``.program/``) as read once, with the copy's hash; None when it's over
+    PROGRAM_BYTES, can't be read or copied, or the file opened fails `check`."""
+    try:
+        with fi.open_regular(path) as f:
+            check(os.readlink(f"/proc/self/fd/{f.fileno()}"))
+            data = f.read(fi.PROGRAM_BYTES + 1)
+        if len(data) > fi.PROGRAM_BYTES:
+            return None
+        copy = os.path.join(folder, ".program", os.path.basename(path))
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        with open(copy, "xb") as out:
+            out.write(data)
+    except (OSError, ValueError):
+        return None
+    return {"copy": copy, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def folder_files(path, cap: int | None = None) -> tuple[list[str], str]:
+    """``(files, why)``: a folder's regular files, sorted, never through a
+    symlink (a linked file or folder isn't one of its files); none, with why,
+    when it holds more than ``cap`` (FOLDER_FILES, read now); none, with no
+    why, when a folder or file in it can't be read (it's recorded as the
+    folder). An audit line has no cap: every file is recorded whole."""
+    cap = fi.FOLDER_FILES if cap is None else cap
+    out: list[str] = []
+    unread: list[OSError] = []  # folders it can't list; a link isn't entered
+    for top, dirs, names in os.walk(path, onerror=unread.append):
+        dirs.sort()
+        for n in sorted(names):
+            p = os.path.join(top, n)
+            try:
+                regular = stat.S_ISREG(os.lstat(p).st_mode)
+            except OSError:
+                return [], ""
+            if regular:
+                out.append(p)
+                if len(out) > cap:
+                    return [], f"more than {cap:,} files (the cap)"
+    if unread:
+        return [], ""
+    return sorted(out), ""
 
 
 def listed(inputs: list[dict], registered: list[dict]) -> tuple[list[str], list[str]]:

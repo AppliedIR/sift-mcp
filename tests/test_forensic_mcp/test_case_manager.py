@@ -110,13 +110,6 @@ def active_case(manager, tmp_path, monkeypatch):
 
 
 class TestCaseLifecycle:
-    def test_get_case_status(self, manager, active_case):
-        result = manager.get_case_status()
-        assert result["case_id"] == active_case["case_id"]
-        assert result["status"] == "open"
-        assert result["findings"]["total"] == 0
-        assert result["timeline_events"] == 0
-
     def test_list_cases(self, manager, tmp_path):
         case_id = "INC-2026-0101000000"
         case_dir = tmp_path / case_id
@@ -386,16 +379,6 @@ class TestTodos:
     def test_update_todo_not_found(self, manager, active_case):
         result = manager.update_todo("TODO-999")
         assert result["status"] == "not_found"
-
-    def test_case_status_includes_todos(self, manager, active_case):
-        manager.add_todo("A")
-        manager.add_todo("B")
-        manager.complete_todo("TODO-tester-001")
-
-        status = manager.get_case_status()
-        assert status["todos"]["total"] == 2
-        assert status["todos"]["open"] == 1
-        assert status["todos"]["completed"] == 1
 
 
 # --- Multi-Examiner ---
@@ -973,16 +956,3 @@ def test_a_findings_own_event_is_approved_and_signed_with_it(manager, active_cas
     signed = _approve(active_case, result["finding_id"])
     (event,) = _timeline(active_case)
     assert event["status"] == "APPROVED" and event["id"] in signed
-
-
-def test_the_remnux_guidance_asks_for_each_step_to_be_logged(
-    manager, active_case, tmp_path, monkeypatch
-):
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / ".vhir").mkdir()
-    (home / ".vhir" / "gateway.yaml").write_text("backends:\n  remnux-mcp: {}\n")
-    monkeypatch.setenv("HOME", str(home))
-    guidance = manager.get_case_status()["investigation_guidance"]
-    (line,) = [x for x in guidance.splitlines() if "REMnux" in x]
-    assert "log_external_action" in line

@@ -144,22 +144,56 @@ def _summary(case: Path) -> dict:
     return entry["result_summary"]
 
 
-def test_output_just_over_the_limit_is_marked_cut(tmp_path, home, monkeypatch):
-    # one 20,100-byte line: the preview holds all of what was read, so only
-    # the size limit says it's cut
+def _no_case(tmp_path: Path, home: Path, monkeypatch) -> Path:
+    """No case; the audit goes to VHIR_AUDIT_DIR, returned (as a 'case')."""
+    _point(home, None)
+    d = tmp_path / "nocase"
+    monkeypatch.setenv("VHIR_AUDIT_DIR", str(d / "audit"))
+    return d
+
+
+def test_output_just_over_the_limit_in_a_case_is_kept_whole_with_its_head_held(
+    tmp_path, home, monkeypatch
+):
+    # in a case the output is kept whole past the memory limit: not cut, and
+    # the head held is marked as one
     a = _case(tmp_path, "case-a")
     _point(home, a)
+    monkeypatch.setenv("SIFT_MAX_OUTPUT", "20000")
+    r = _run(tmp_path, "import sys; sys.stdout.write('x' * 20100)\n")
+    # the preview's own flag stays: it holds every line of the head
+    assert r["data"]["truncated"] is False and "truncated" not in _summary(a)
+    assert _summary(a)["held_bytes"] == 20000 and _summary(a)["stdout_bytes"] == 20100
+
+
+def test_output_just_over_the_limit_is_marked_cut_with_no_case(
+    tmp_path, home, monkeypatch
+):
+    # one 20,100-byte line: the preview holds all of what was read, so only
+    # the size limit says it's cut
+    a = _no_case(tmp_path, home, monkeypatch)
     monkeypatch.setenv("SIFT_MAX_OUTPUT", "20000")
     r = _run(tmp_path, "import sys; sys.stdout.write('x' * 20100)\n")
     assert r["data"]["truncated"] is True
     assert _summary(a)["truncated"] is True
 
 
-def test_output_cut_on_the_small_output_path_is_marked_in_the_audit(
+def test_many_lines_over_the_limit_in_a_case_are_kept_whole_with_the_head_held(
     tmp_path, home, monkeypatch
 ):
+    # in a case: kept whole, so not cut
     a = _case(tmp_path, "case-a")
     _point(home, a)
+    monkeypatch.setenv("SIFT_MAX_OUTPUT", "5000")
+    r = _run(tmp_path, "import sys; sys.stdout.write('line\\n' * 20000)\n")
+    assert r["data"]["truncated"] is False and "truncated" not in _summary(a)
+    assert _summary(a)["held_bytes"] == 5000 and _summary(a)["stdout_bytes"] == 100000
+
+
+def test_output_cut_on_the_small_output_path_is_marked_in_the_audit_with_no_case(
+    tmp_path, home, monkeypatch
+):
+    a = _no_case(tmp_path, home, monkeypatch)
     monkeypatch.setenv("SIFT_MAX_OUTPUT", "5000")
     r = _run(tmp_path, "import sys; sys.stdout.write('line\\n' * 20000)\n")
     assert r["data"]["truncated"] is True

@@ -83,7 +83,7 @@ class FetchError(Exception):
 
 
 class KeptError(FetchError):
-    """The install into data/ failed and could not be undone; work/ is kept."""
+    """The install into data/ failed; work/ is kept."""
 
 
 def run_script(script_name: str, args: list = None, description: str = None):
@@ -107,30 +107,11 @@ def run_script(script_name: str, args: list = None, description: str = None):
     return result.returncode == 0
 
 
-def _clone(url: str, dest: Path, timeout: int, log: Path) -> str:
-    """Clone url into dest within timeout seconds; returns the clone's head."""
+def _clone(url: str, dest: Path) -> str:
+    """Clone url into dest; returns the clone's head."""
     print(f"Cloning {url}", flush=True)
-    with open(log, "w") as out:
-        try:
-            proc = subprocess.Popen(
-                ["git", "clone", "--depth", "1", url, str(dest)],
-                stdout=out,
-                stderr=subprocess.STDOUT,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-            )
-        except OSError as e:
-            raise FetchError(f"{dest.name}: git could not run: {e}") from None
-        try:
-            rc = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            raise FetchError(
-                f"{dest.name}: the clone of {url} took over {timeout} s"
-            ) from None
-    if rc != 0:
-        tail = log.read_text(errors="replace").strip().splitlines()[-3:]
-        raise FetchError(f"{dest.name}: the clone of {url} failed (exit {rc})", *tail)
+    if not update_sources.shallow_clone(url, dest):
+        raise FetchError(f"{dest.name}: the clone of {url} failed (git's error above)")
     head = update_sources.clone_head(dest)
     if head is None:
         raise FetchError(f"{dest.name}: the clone of {url} has no HEAD commit")
@@ -219,8 +200,7 @@ def _plan(selected: set, heads: dict, args, work: Path) -> list:
 
 def _install(work: Path, data_dir: Path, dirs, dbs) -> None:
     """Move each clone, its licences and each built DB into data/, each old one
-    into work/. A failed move undoes every move made; a failed undo raises
-    KeptError, with the old files left in work/."""
+    into work/. A failed move raises KeptError, with the old files left in work/."""
     places = (
         (data_dir / "sources", work / "src", work / "old"),
         (
@@ -229,64 +209,44 @@ def _install(work: Path, data_dir: Path, dirs, dbs) -> None:
             work / "old-licenses",
         ),
     )
-    done = []  # (from, to) for each move made, in order; from None: a dir made
-
-    def move(src: Path, dst: Path) -> None:
-        os.replace(src, dst)
-        done.append((src, dst))
-
     try:
         for base, new, old in places:
-            if not base.is_dir():
-                base.mkdir()
-                done.append((None, base))
+            base.mkdir(exist_ok=True)
             old.mkdir()
             for d in dirs:
                 if (base / d).exists() or (base / d).is_symlink():
-                    move(base / d, old / d)
-                move(new / d, base / d)
+                    os.replace(base / d, old / d)
+                os.replace(new / d, base / d)
         for name in dbs:
             for side in (data_dir / f"{name}-wal", data_dir / f"{name}-shm"):
                 if side.exists():  # an old DB's journal must not meet the new DB
-                    move(side, work / "old" / side.name)
+                    os.replace(side, work / "old" / side.name)
             if (data_dir / name).exists():
-                move(data_dir / name, work / "old" / name)
-            move(work / "db" / name, data_dir / name)
+                os.replace(data_dir / name, work / "old" / name)
+            os.replace(work / "db" / name, data_dir / name)
     except OSError as e:
-        failed = f"installing into data/ failed: {e}"
-        try:
-            for src, dst in reversed(done):
-                if src is None:
-                    dst.rmdir()
-                else:
-                    os.replace(dst, src)
-        except OSError as undo:
-            raise KeptError(
-                failed,
-                f"undoing it failed too: {undo}",
-                f"The files it replaced are kept in {work}",
-                "data/ may be partly changed",
-            ) from e
-        raise FetchError(failed) from e
+        raise KeptError(
+            f"installing into data/ failed: {e}",
+            f"The files it replaced are kept in {work}",
+            "data/ may be partly changed",
+        ) from e
 
 
 def fetch(args, data_dir: Path) -> None:
     """Clone, import and floor-check in a temp dir under data/sources, then
-    install; raises FetchError, with data/ unchanged, when any step fails, or
-    KeptError, with work/ kept, when a failed install could not be undone."""
+    install; raises FetchError, with data/ unchanged, when any step before the
+    install fails, or KeptError, with work/ kept, when the install fails."""
     sources = update_sources.SOURCES
     skipped = set()
     for option, keys in FETCH_SKIPS.items():
         if getattr(args, option):
             skipped |= keys
     selected = {k for k in sources if k not in skipped}
-    dirs: dict[str, tuple[str, int]] = {}  # clone dir: (url, clone timeout)
+    dirs: dict[str, str] = {}  # clone dir: url
     for key in sources:
         if key in selected:
             entry = sources[key]
-            clone = update_sources.clone_dir(entry)
-            url, timeout = dirs.get(clone, (entry["url"], 0))
-            dirs[clone] = (url, max(timeout, entry["clone_timeout"]))
+            dirs.setdefault(update_sources.clone_dir(entry), entry["url"])
     imported = [k for k in selected if k in IMPORTERS or k in CONTEXT_KEYS]
     dbs = sorted({sources[k]["db"] for k in imported})
     complete = {
@@ -302,8 +262,8 @@ def fetch(args, data_dir: Path) -> None:
         for sub in ("src", "licenses", "db"):
             (work / sub).mkdir()
         heads = {}
-        for d, (url, timeout) in dirs.items():
-            heads[d] = _clone(url, work / "src" / d, timeout, work / f"{d}.log")
+        for d, url in dirs.items():
+            heads[d] = _clone(url, work / "src" / d)
             _copy_licences(work / "src" / d, work / "licenses" / d)
         _extract_zips(work / "src")
         for name in dbs:

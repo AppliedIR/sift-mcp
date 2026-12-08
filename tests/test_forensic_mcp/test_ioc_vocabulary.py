@@ -22,9 +22,11 @@ from pathlib import Path
 import pytest
 import sift_common
 from forensic_mcp.server import create_server
+from sift_common.audit import AuditWriter
 
 from .test_finding_challenge import (  # noqa: F401 (case and home are fixtures)
     FINDING,
+    WITHDRAWN,
     _record,
     case,
     home,
@@ -227,6 +229,44 @@ def _stores_as(case: Path, given: str, want: str) -> None:
 @pytest.mark.parametrize(("given", "want"), WRITTEN)
 def test_record_finding_stores_each_spelling_as_its_id_and_category(case, given, want):  # noqa: F811
     _stores_as(case, given, want)
+
+
+@pytest.mark.parametrize("held", ["one", "list"])
+@pytest.mark.parametrize(("given", "want"), SPELLINGS)
+def test_record_finding_stores_each_spelling_under_a_mapping_key_as_its_id(
+    case, given, want, held
+):  # noqa: F811
+    ioc = {"value": VALUES[want], "type": given}
+    iocs = {"seen": ioc if held == "one" else [ioc]}
+    result = _record({**FINDING, "iocs": iocs})
+    assert result["status"] == "STAGED", result
+    (record,) = _records(case)
+    assert (record["value"], record["type"], record["category"]) == (
+        VALUES[want], want, CATEGORY[want]
+    )  # fmt: skip
+
+
+def test_a_withdrawal_whose_audit_entry_failed_stores_its_typed_ioc_as_its_id(
+    case, monkeypatch
+):  # noqa: F811
+    """A withdrawal whose audit entry can't be written is recorded for the
+    examiner instead: that record stores a typed IOC as its id and category."""
+    given, want = next((a, i) for a, i in ALIASES if a != i)
+    append = AuditWriter._append
+
+    def withdrawal_unwritten(self, entry, audit_dir):
+        if entry["result_summary"].get("status") == "WITHDRAWN":
+            return OSError("the audit file can't be written")
+        return append(self, entry, audit_dir)
+
+    monkeypatch.setattr(AuditWriter, "_append", withdrawal_unwritten)
+    ioc = {"value": VALUES[want], "type": given}
+    result = _record({**FINDING, "iocs": [ioc], "challenged": WITHDRAWN})
+    assert result["status"] == "STAGED", result
+    (record,) = _records(case)
+    assert (record["value"], record["type"], record["category"]) == (
+        VALUES[want], want, CATEGORY[want]
+    )  # fmt: skip
 
 
 @pytest.mark.parametrize("ioc_id", STORED_BY_BASE)

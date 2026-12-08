@@ -35,11 +35,28 @@ def _rewrite(path: Path, items: list) -> None:
     path.chmod(mode)
 
 
-def sign_approved(case_dir: Path, examiner: str = "tester") -> Ed25519PrivateKey:
-    """Sign every APPROVED item; returns the key that signed them."""
+HELD_REASON = "test signing key, held here"
+
+
+def hold(examiner: str, public_b64: str) -> None:
+    """Record a signing key as held here (a retired record, not a restore), as
+    an approving examiner's key is: an approval signed with a key this box
+    doesn't hold, and that no pin covers, reads UNANCHORED."""
+    data = keys.load(examiner) or keys.public_only()
+    if keys.add_retired(data, public_b64, HELD_REASON):
+        keys.save(examiner, data)
+
+
+def sign_approved(
+    case_dir: Path, examiner: str = "tester", *, held: bool = True
+) -> Ed25519PrivateKey:
+    """Sign every APPROVED item; returns the key that signed them. The key is
+    held here unless `held` is False (an approval this box can't anchor)."""
     case_id = load_case_meta(case_dir).get("case_id") or case_dir.name
     key = _KEYS.setdefault((str(case_dir), examiner), Ed25519PrivateKey.generate())
     pub = keys.b64(keys.public_raw(key))
+    if held:
+        hold(examiner, pub)
     ledger.LEDGER_DIR.mkdir(parents=True, exist_ok=True)
     for name, kind in _FILES:
         path = case_dir / name

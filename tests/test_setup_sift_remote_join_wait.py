@@ -18,6 +18,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from setup_sift_script import address_helpers, fake_box, make_cert
+
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 START = "# Wait for the gateway serving now"
 END = '\n    echo ""\n    echo -e "${BOLD}SSH Access${NC}"'
@@ -31,9 +33,13 @@ PROLOGUE = (
     "prompt_yn() { return 1; }\n"  # always "no" -> skip the Windows sub-block
     'HOST_IP=192.0.2.5; GATEWAY_PORT=4508; VENV_DIR="$STUB"; AUTO_YES=false\n'
     "REMOTE_MODE=true; MANUAL_START=false\n"
+    "GW_TLS=yes; GW_HOST=0.0.0.0\n"  # gateway.yaml as a fresh --remote install writes it
     'GATEWAY_START="systemctl --user start vhir-gateway"\n'
     'HEALTH_URL="https://127.0.0.1:4508/health"\n'
     'CURL_EXTRA="-k"\n'
+    # gateway.yaml as the installer read it before the gateway started: a fresh
+    # --remote install's has TLS
+    "GW_TLS=yes\n"
 )
 
 
@@ -55,6 +61,12 @@ def _run(tmp_path, curl_body, *, reduce_bound=False, timeout=90):
     curl = curlbin / "curl"
     curl.write_text("#!/bin/bash\n" + curl_body)
     curl.chmod(0o755)
+    # the box's addresses, whatever network the test machine has
+    hostname = curlbin / "hostname"
+    hostname.write_text(
+        '#!/bin/bash\n[ "${1:-}" = -I ] && echo "192.0.2.5 " || echo sift\n'
+    )
+    hostname.chmod(0o755)
 
     block = TEXT[TEXT.index(START) : TEXT.index(END)]
     # Marker sanity: true on both the pre-fix and fixed revisions, so it never
@@ -66,15 +78,25 @@ def _run(tmp_path, curl_body, *, reduce_bound=False, timeout=90):
         # substring is absent on the pre-fix revision (no loop), so that
         # revision is left untouched and still checks /health exactly once.
         block = block.replace("GW_WAIT_BOUND=240", "GW_WAIT_BOUND=4")
+    # the box's route out and the certificate a fresh --remote install makes for it
+    python = fake_box(tmp_path / "box", routes={"4": "192.0.2.5"})
+    make_cert(tmp_path, "IP:192.0.2.5", "DNS:localhost", "IP:127.0.0.1")
     script = tmp_path / "block.sh"
     # The block ends inside if $REMOTE_MODE: close it.
-    script.write_text(PROLOGUE + block + "\nfi\n")
+    script.write_text(
+        PROLOGUE
+        + f'VENV_PYTHON="{python}"; GATEWAY_CONFIG=/nonexistent/gateway.yaml\n'
+        + address_helpers()
+        + block
+        + "\nfi\n"
+    )
 
     t0 = time.monotonic()
     p = subprocess.run(
         ["/bin/bash", str(script)],
         env={
             "PATH": f"{curlbin}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
             "STUB": str(stub),
             "CURLN": str(tmp_path / "n"),
         },

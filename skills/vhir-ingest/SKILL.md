@@ -1,6 +1,6 @@
 ---
 name: vhir-ingest
-description: 'How to start an investigation once the evidence is surveyed: which tools to run first, ingesting evidence into OpenSearch (triage packages, memory, delimited files) and querying it. Use after the evidence survey, before analysis, or when ingesting or querying indexed evidence.'
+description: 'Ingesting evidence into OpenSearch (triage packages, memory, delimited files) and querying it. Use when ingesting or querying indexed evidence.'
 ---
 
 ## Host list
@@ -17,15 +17,9 @@ To give the case a list:
 
 ## Investigation Methodology
 
-AFTER EVIDENCE SURVEY, BEFORE INVESTIGATION:
-1. Run suggest_tools(artifact_type) for each evidence type found
-2. Run idx_ingest_memory for any memory dumps (tier 2 recommended)
-3. Upload suspicious binaries to REMnux via upload_from_host + analyze_file
-4. All text-based evidence (CSV, TSV, log) can be ingested via
-   idx_ingest_delimited regardless of encoding — UTF-16LE auto-detected
-5. Use run_command with SIFT tools (vol, fls, icat, regripper, strings)
-   for deep analysis beyond indexed data
-6. Run PECmd on SIFT (run_command); use wintools-mcp for autorunsc, sigcheck and SrumECmd
+The case start (context, evidence survey, unpacking, inventory, the examiner's go-ahead and the ingest depth) is the vhir-start-case procedure. Follow it first; this procedure covers what comes after.
+
+Run PECmd on SIFT (run_command); use wintools-mcp for autorunsc, sigcheck and SrumECmd.
 
 After ingesting evidence, do NOT default to OpenSearch queries only.
 Use this sequence:
@@ -48,6 +42,11 @@ When you find a suspicious file, binary, or process:
 When you encounter an artifact type you haven't analyzed before:
 - suggest_tools(artifact_type="...") on sift-mcp
 - get_tool_guidance(tool_name="...") on forensic-mcp
+
+### Reference
+- Suspicious binaries: upload_from_host + analyze_file on REMnux.
+- All text-based evidence (CSV, TSV, log) can be ingested via idx_ingest_delimited regardless of encoding — UTF-16LE auto-detected.
+- wintools-mcp runs offline evidence analysis on the forensic workstation (autorunsc, sigcheck and SrumECmd); PECmd runs on SIFT (run_command).
 
 ### opensearch-mcp (Evidence Indexing + Querying)
 Parse, index, and query forensic evidence at scale via OpenSearch. **Use these MCP tools for ingestion — do NOT use `vhir ingest` via Bash.**

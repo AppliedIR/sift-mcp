@@ -102,6 +102,8 @@ def test_a_config_with_the_earlier_name_is_left_byte_for_byte(tmp_path):
         )
     }
     existing["backends"].update(full)
+    # as installed since --deferred-tools: the merge adds it to an entry without it
+    existing["backends"]["forensic-mcp"]["args"].append("--deferred-tools")
     config = tmp_path / "gateway.yaml"
     config.write_text(yaml.safe_dump(existing))
     before = config.read_bytes()

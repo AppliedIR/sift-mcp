@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 from case_dashboard import signing
-from vhir_cli import case_io, credentials, keys, ledger
+from vhir_cli import approval_auth, case_io, credentials, keys, ledger
+from vhir_cli.commands import approve
 from vhir_cli.ledger_verify import verify_case
 
 from .conftest import PASSWORD, enrol, entry, event, finding, reviewed
@@ -318,6 +319,163 @@ def test_a_reject_is_signed(case):
     f = case.item("F-steve-001")
     assert f["status"] == "REJECTED" and f["rejection_reason"] == "benign"
     assert case.chain()[0]["decision"] == "reject"
+
+
+def test_a_portal_rejection_signs_its_reason(case):
+    r = case.sign_all(
+        [reviewed(case, "F-steve-001", "reject", rejection_reason="benign")]
+    )
+    assert r.status_code == 200, r.text
+    line = case.chain()[0]
+    assert line["decision"] == "reject"
+    assert line.get("rejection_reason") == "benign", sorted(line)
+    assert verify_case(case.dir).exit_code == 0
+
+
+def _hand_set_reason(case, item_id: str, reason: str) -> None:
+    """Change an item's rejection_reason in findings.json, outside any signing."""
+    findings = case.read("findings.json")
+    for f in findings:
+        if f["id"] == item_id:
+            f["rejection_reason"] = reason
+    case.write("findings.json", findings)
+
+
+def _differs_from_the_signed_line(case, item_id: str) -> None:
+    result = verify_case(case.dir)
+    v = result.verdict(item_id)
+    assert result.exit_code == 2, (result.exit_code, v)
+    assert v.status == "UNSIGNED_STATUS", v
+    assert v.label == "rejection_reason differs from the signed line", v
+
+
+def test_a_hand_changed_reason_after_a_portal_rejection_fails_verify(case):
+    r = case.sign_all(
+        [reviewed(case, "F-steve-001", "reject", rejection_reason="benign")]
+    )
+    assert r.status_code == 200, r.text
+    _hand_set_reason(case, "F-steve-001", "confirmed benign by IT")
+    _differs_from_the_signed_line(case, "F-steve-001")
+
+
+def test_control_a_hand_changed_reason_after_a_cli_rejection_fails_verify(
+    case, monkeypatch
+):
+    """The terminal's reject, with steve's enrolled key, as before."""
+    monkeypatch.setattr(credentials, "preflight", lambda *a, **k: False)
+    monkeypatch.setattr(approval_auth, "getpass_prompt", lambda *a, **k: PASSWORD)
+    identity = {"examiner": "steve", "os_user": "steve", "analyst": "steve"}
+    approve._approve_specific(
+        case.dir,
+        ["F-steve-002"],
+        identity,
+        Path("x"),
+        decision="reject",
+        reason="benign",
+    )
+    (line,) = case.chain()
+    assert (line["decision"], line.get("rejection_reason")) == ("reject", "benign")
+    assert verify_case(case.dir).exit_code == 0
+    _hand_set_reason(case, "F-steve-002", "confirmed benign by IT")
+    _differs_from_the_signed_line(case, "F-steve-002")
+
+
+def test_control_a_reject_line_that_signed_no_reason_is_not_compared(case):
+    """A portal reject with no reason signs none, as every portal reject line
+    did before: a reason set on the item later changes nothing verify says."""
+    r = case.sign_all([reviewed(case, "F-steve-001", "reject")])
+    assert r.status_code == 200, r.text
+    (line,) = case.chain()
+    assert line["decision"] == "reject" and "rejection_reason" not in line, line
+    _hand_set_reason(case, "F-steve-001", "confirmed benign by IT")
+    result = verify_case(case.dir)
+    assert result.exit_code == 0, result.verdict("F-steve-001")
+
+
+def _hand_edit_reason(case, name: str, item_id: str, reason: str | None) -> None:
+    """Set an item's rejection_reason in `name` (None: delete it), outside
+    any signing."""
+    items = case.read(name)
+    for x in items:
+        if x["id"] == item_id:
+            if reason is None:
+                x.pop("rejection_reason", None)
+            else:
+                x["rejection_reason"] = reason
+    case.write(name, items)
+
+
+def _rejected_with_a_signed_reason(case, item_id: str) -> None:
+    r = case.sign_all([reviewed(case, item_id, "reject", rejection_reason="benign")])
+    assert r.status_code == 200, r.text
+    (line,) = case.chain()
+    assert (line["item_id"], line.get("rejection_reason")) == (item_id, "benign")
+    assert case.item(item_id)["rejection_reason"] == "benign"
+    assert verify_case(case.dir).exit_code == 0
+
+
+def test_a_signed_reason_deleted_from_the_item_fails_verify(case):
+    _rejected_with_a_signed_reason(case, "F-steve-001")
+    _hand_edit_reason(case, "findings.json", "F-steve-001", None)
+    assert "rejection_reason" not in case.item("F-steve-001")
+    _differs_from_the_signed_line(case, "F-steve-001")
+
+
+def test_a_signed_reason_emptied_on_the_item_fails_verify(case):
+    """Not the no-reason control above: there the line signed no reason, so
+    none is compared; here the line signed "benign", and an emptied reason
+    differs from it."""
+    _rejected_with_a_signed_reason(case, "F-steve-001")
+    _hand_edit_reason(case, "findings.json", "F-steve-001", "")
+    _differs_from_the_signed_line(case, "F-steve-001")
+
+
+def test_a_timeline_event_s_signed_reason_changed_by_hand_fails_verify(case):
+    case.write("timeline.json", [event("T-steve-001", "F-steve-001")])
+    _rejected_with_a_signed_reason(case, "T-steve-001")
+    _hand_edit_reason(case, "timeline.json", "T-steve-001", "confirmed benign by IT")
+    _differs_from_the_signed_line(case, "T-steve-001")
+
+
+def test_an_ioc_s_signed_reason_changed_by_hand_fails_verify(case):
+    case.write("iocs.json", [{"id": "IOC-steve-001", "value": "198.51.100.7",
+                              "type": "ipv4-addr", "status": "DRAFT"}])  # fmt: skip
+    _rejected_with_a_signed_reason(case, "IOC-steve-001")
+    _hand_edit_reason(case, "iocs.json", "IOC-steve-001", "confirmed benign by IT")
+    _differs_from_the_signed_line(case, "IOC-steve-001")
+
+
+@pytest.mark.parametrize(
+    ("name", "record", "edit"),
+    [
+        ("timeline.json", event("T-steve-001", "F-steve-001"),
+         {"description": {"original": "ev T-steve-001", "modified": "ev, as seen"}}),
+        ("iocs.json", {"id": "IOC-steve-001", "value": "198.51.100.7",
+                       "type": "ipv4-addr", "status": "DRAFT", "tags": []},
+         {"tags": {"original": [], "modified": ["c2"]}}),
+    ],
+)  # fmt: skip
+def test_a_signed_edit_after_a_second_reason_compares_the_latest(
+    case, name, record, edit
+):
+    """A second reject signs a new reason, then an edit leaves the item
+    REJECTED: verify compares the item's reason with the latest reject line's,
+    not the first one's, and still finds a reason changed by hand after it."""
+    item_id = record["id"]
+    case.write(name, [record])
+    _rejected_with_a_signed_reason(case, item_id)
+    again = reviewed(case, item_id, "reject", rejection_reason="duplicate")
+    assert case.sign_all([again]).status_code == 200
+    r = case.sign_all([reviewed(case, item_id, "edit", modifications=edit)])
+    assert r.status_code == 200, r.text
+    lines = [(x["decision"], x.get("rejection_reason")) for x in case.chain()]
+    assert lines == [("reject", "benign"), ("reject", "duplicate"), ("edit", None)]
+    item = case.item(item_id)
+    assert (item["status"], item["rejection_reason"]) == ("REJECTED", "duplicate")
+    result = verify_case(case.dir)
+    assert result.exit_code == 0, result.verdict(item_id)
+    _hand_edit_reason(case, name, item_id, "benign")
+    _differs_from_the_signed_line(case, item_id)
 
 
 def test_an_edit_and_approve_signs_the_edited_text(case):
