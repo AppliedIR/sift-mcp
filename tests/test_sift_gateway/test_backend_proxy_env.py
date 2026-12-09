@@ -404,8 +404,9 @@ ROWS = [
             )
         ],
     ),
-    (  # two spellings in neither case; a host in both is kept once
-        {**CONFIG, "No_Proxy": "corp.example, b.example", "nO_pRoXy": "b.example"},
+    (  # two spellings in neither case: b.example is under nO_pRoXy alone, and
+        # corp.example, in both, is kept once
+        {**CONFIG, "No_Proxy": "corp.example", "nO_pRoXy": "corp.example, b.example"},
         [
             (
                 {"HTTPS_PROXY": PROXY},
@@ -413,8 +414,8 @@ ROWS = [
                     "CONFIG_SET": "1",
                     **CONTROL,
                     "HTTPS_PROXY": PROXY,
-                    "No_Proxy": "corp.example, b.example",
-                    "nO_pRoXy": "b.example",
+                    "No_Proxy": "corp.example",
+                    "nO_pRoXy": "corp.example, b.example",
                     "NO_PROXY": "corp.example,b.example," + LOOPBACK,
                     "no_proxy": "corp.example,b.example," + LOOPBACK,
                 },
