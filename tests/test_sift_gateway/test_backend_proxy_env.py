@@ -4,11 +4,12 @@ The MCP SDK starts a backend with only its default set of variables (HOME,
 PATH and a few more) plus the config env, so a proxy the gateway runs with
 never reaches the backend: on a proxy-only SIFT a backend that fetches (a
 memory ingest's symbol download) goes direct and is refused. The gateway
-passes HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, in either case, on
-both branches (with and without a config env); a config value wins, and a
-name the config sets in one case takes the gateway's value of that name in
-neither case; loopback always bypasses the proxy; nothing else of the
-gateway's env is passed.
+passes HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, in any case (as its
+own urllib reads them), on both branches (with and without a config env); a
+config value wins, and a name the config sets in one case takes the gateway's
+value of that name in no case; every bypass list the config sets is kept;
+loopback always bypasses the proxy; nothing else of the gateway's env is
+passed.
 
 Each row starts a real stdio child that reports its environment, and the
 routing its own urllib sees, in its instructions; nothing of the SDK is
@@ -22,15 +23,18 @@ stored-config check didn't (the VHIR_* merge wrote into it).
 
 import asyncio
 import copy
+import inspect
 import json
 import logging
 import os
 import signal
 import sys
+import urllib.request
 from urllib.parse import quote, unquote, urlsplit
 
 import pytest
 from mcp.client.stdio import get_default_environment
+from mcp.shared.exceptions import McpError
 from sift_gateway.backends import create_backend
 from sift_gateway.backends.base import in_own_task
 
@@ -53,18 +57,38 @@ CONTROL = {"VHIR_PLANT": "case identity"}
 # Never passed: the gateway's other variables stay out of every backend
 PLANTED = {"GATEWAY_ONLY_PLANT": "not for backends"}
 
-CHILD = """
+SCHEMES = ("http", "https", "all")
+HOSTS = ("corp.example", "b.example", "inherited.example")
+
+
+def _routing():
+    """Where this process's requests go: each scheme's proxy, and which hosts
+    bypass it, as its urllib reads its env."""
+    proxies = urllib.request.getproxies()
+    routing = {scheme: proxies.get(scheme) for scheme in SCHEMES}
+    for host in HOSTS:
+        routing[host] = bool(urllib.request.proxy_bypass_environment(host))
+    return routing
+
+
+# The child reports its env and its routing, by the same function
+CHILD = f"""
 import json, os, urllib.request
 from mcp.server.fastmcp import FastMCP
-routing = {"https": urllib.request.getproxies().get("https")}
-for host in ("corp.example", "inherited.example"):
-    routing[host] = bool(urllib.request.proxy_bypass_environment(host))
-report = {"env": dict(os.environ), "routing": routing, "pid": os.getpid()}
+SCHEMES, HOSTS = {SCHEMES!r}, {HOSTS!r}
+{inspect.getsource(_routing)}
+report = {{"env": dict(os.environ), "routing": _routing(), "pid": os.getpid()}}
 FastMCP("env", instructions=json.dumps(report)).run()
 """
-# The routing a row's child sees: its https proxy, and which hosts bypass it
-DIRECT = {"corp.example": True, "inherited.example": False}
-PROXIED = {"corp.example": False, "inherited.example": False}
+
+
+def _route(proxy, scheme="https", direct=()):
+    """The routing a row expects: one scheme's proxy, these hosts direct."""
+    return {**dict.fromkeys(SCHEMES), scheme: proxy, **{h: h in direct for h in HOSTS}}
+
+
+# A row's 4th item: the child's routing also equals the gateway's own
+SAME = "the gateway's own routing"
 
 ROWS = [
     (
@@ -260,7 +284,7 @@ ROWS = [
                     "NO_PROXY": LOOPBACK,
                     "no_proxy": LOOPBACK,
                 },
-                {"https": CONFIG_PROXY, **PROXIED},
+                _route(CONFIG_PROXY),
             )
         ],
     ),
@@ -276,7 +300,7 @@ ROWS = [
                     "NO_PROXY": LOOPBACK,
                     "no_proxy": LOOPBACK,
                 },
-                {"https": CONFIG_PROXY, **PROXIED},
+                _route(CONFIG_PROXY),
             )
         ],
     ),
@@ -292,7 +316,7 @@ ROWS = [
                     "NO_PROXY": "corp.example," + LOOPBACK,
                     "no_proxy": "corp.example," + LOOPBACK,
                 },
-                {"https": PROXY, **DIRECT},
+                _route(PROXY, direct=["corp.example"]),
             )
         ],
     ),
@@ -308,7 +332,7 @@ ROWS = [
                     "NO_PROXY": "corp.example," + LOOPBACK,
                     "no_proxy": "corp.example," + LOOPBACK,
                 },
-                {"https": PROXY, **DIRECT},
+                _route(PROXY, direct=["corp.example"]),
             )
         ],
     ),
@@ -325,7 +349,147 @@ ROWS = [
                     "NO_PROXY": "corp.example," + LOOPBACK,
                     "no_proxy": "corp.example," + LOOPBACK,
                 },
-                {"https": PROXY, **DIRECT},
+                _route(PROXY, direct=["corp.example"]),
+            )
+        ],
+    ),
+    (  # a plain-http proxy, config upper, gateway lower
+        {**CONFIG, "HTTP_PROXY": CONFIG_PROXY},
+        [
+            (
+                {"http_proxy": PROXY},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "HTTP_PROXY": CONFIG_PROXY,
+                    "NO_PROXY": LOOPBACK,
+                    "no_proxy": LOOPBACK,
+                },
+                _route(CONFIG_PROXY, "http"),
+            )
+        ],
+    ),
+    (  # the any-scheme proxy, config lower, gateway upper
+        {**CONFIG, "all_proxy": CONFIG_PROXY},
+        [
+            (
+                {"ALL_PROXY": PROXY},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "all_proxy": CONFIG_PROXY,
+                    "NO_PROXY": LOOPBACK,
+                    "no_proxy": LOOPBACK,
+                },
+                _route(CONFIG_PROXY, "all"),
+            )
+        ],
+    ),
+    # every bypass list the config sets, in any spelling, is merged
+    # into both names: each of its hosts goes direct
+    (
+        {**CONFIG, "NO_PROXY": "b.example", "No_Proxy": "corp.example"},
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "no_proxy": "inherited.example"},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "HTTPS_PROXY": PROXY,
+                    "No_Proxy": "corp.example",
+                    "NO_PROXY": "b.example,corp.example," + LOOPBACK,
+                    "no_proxy": "b.example,corp.example," + LOOPBACK,
+                },
+                _route(PROXY, direct=["b.example", "corp.example"]),
+            )
+        ],
+    ),
+    (  # two spellings in neither case; a host in both is kept once
+        {**CONFIG, "No_Proxy": "corp.example, b.example", "nO_pRoXy": "b.example"},
+        [
+            (
+                {"HTTPS_PROXY": PROXY},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "HTTPS_PROXY": PROXY,
+                    "No_Proxy": "corp.example, b.example",
+                    "nO_pRoXy": "b.example",
+                    "NO_PROXY": "corp.example,b.example," + LOOPBACK,
+                    "no_proxy": "corp.example,b.example," + LOOPBACK,
+                },
+                _route(PROXY, direct=["corp.example", "b.example"]),
+            )
+        ],
+    ),
+    # a gateway proxy name in any case is passed, and the backend
+    # routes as the gateway does
+    (
+        None,
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "No_Proxy": "corp.example"},
+                {
+                    "HTTPS_PROXY": PROXY,
+                    "No_Proxy": "corp.example",
+                    "NO_PROXY": "corp.example," + LOOPBACK,
+                    "no_proxy": "corp.example," + LOOPBACK,
+                },
+                _route(PROXY, direct=["corp.example"]),
+                SAME,
+            )
+        ],
+    ),
+    (
+        CONFIG,
+        [
+            (
+                {"Https_Proxy": PROXY, "no_proxy": "inherited.example"},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "Https_Proxy": PROXY,
+                    "NO_PROXY": "inherited.example," + LOOPBACK,
+                    "no_proxy": "inherited.example," + LOOPBACK,
+                },
+                _route(PROXY, direct=["inherited.example"]),
+                SAME,
+            )
+        ],
+    ),
+    (  # the gateway's urllib reads No_proxy over NO_PROXY: the backend too
+        None,
+        [
+            (
+                {
+                    "HTTPS_PROXY": PROXY,
+                    "NO_PROXY": "b.example",
+                    "No_proxy": "corp.example",
+                },
+                {
+                    "HTTPS_PROXY": PROXY,
+                    "NO_PROXY": "b.example," + LOOPBACK,
+                    "No_proxy": "corp.example",
+                    "no_proxy": "corp.example," + LOOPBACK,
+                },
+                _route(PROXY, direct=["corp.example"]),
+                SAME,
+            )
+        ],
+    ),
+    (  # a name the config sets in one case takes no gateway value in another
+        {**CONFIG, "https_proxy": CONFIG_PROXY},
+        [
+            (
+                {"Https_Proxy": PROXY},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "https_proxy": CONFIG_PROXY,
+                    "NO_PROXY": LOOPBACK,
+                    "no_proxy": LOOPBACK,
+                },
+                _route(CONFIG_PROXY),
             )
         ],
     ),
@@ -350,19 +514,34 @@ IDS = [
     "011 config NO_PROXY, gateway no_proxy",
     "011 config no_proxy, gateway NO_PROXY",
     "011 config No_Proxy, gateway no_proxy",
+    "011 config HTTP_PROXY, gateway http_proxy",
+    "011 config all_proxy, gateway ALL_PROXY",
+    "013 config NO_PROXY and No_Proxy, both kept",
+    "013 config No_Proxy and nO_pRoXy, both kept",
+    "014 gateway No_Proxy, as the gateway routes",
+    "014 gateway Https_Proxy, as the gateway routes",
+    "014 gateway NO_PROXY and No_proxy, as the gateway routes",
+    "014 config https_proxy, gateway Https_Proxy",
 ]
+
+
+def _set_gateway_env(gateway_env, monkeypatch):
+    """The gateway's env holds these proxy names alone, in any case."""
+    for name in [n for n in os.environ if n.lower() in NAMES]:
+        monkeypatch.delenv(name)
+    for name, value in gateway_env.items():
+        monkeypatch.setenv(name, value)
 
 
 async def _envs(backend, steps, monkeypatch):
     seen = []
     for gateway_env, *_ in steps:
-        for name in NAMES:
-            monkeypatch.delenv(name, raising=False)
-        for name, value in gateway_env.items():
-            monkeypatch.setenv(name, value)
+        _set_gateway_env(gateway_env, monkeypatch)
+        gateway = _routing()  # the gateway's own, in this process
         await backend.start()
         try:
-            seen.append((get_default_environment(), json.loads(backend.instructions)))
+            report = json.loads(backend.instructions)
+            seen.append((get_default_environment(), report, gateway))
         finally:
             await backend.close()  # in this task, as the session's scopes are
     return seen
@@ -386,10 +565,13 @@ def test_a_backend_gets_the_gateway_s_proxy_settings(
 
     seen = asyncio.run(_envs(create_backend("probe", config), steps, monkeypatch))
 
-    for (default, report), step in zip(seen, steps, strict=True):
+    for (default, report, gateway), step in zip(seen, steps, strict=True):
         child, expected = report["env"], step[1]
         if len(step) > 2:  # where the child's own requests go
             assert report["routing"] == step[2]
+        if len(step) > 3:  # and the gateway's own go the same way
+            assert step[3] == SAME
+            assert gateway == report["routing"]
         # Python sets LC_CTYPE in its own env when started with none (the C
         # locale is coerced): measured, the child's own doing
         if "LC_CTYPE" not in default:
@@ -415,32 +597,43 @@ def _no_secret(envs, tmp_path, caplog, capfd, *texts):
 
 
 # a backend that fails to start, or loses its connection, with a
-# proxy credential in its env (inherited and from its config) logs neither
+# proxy credential in its env (inherited and from its config) logs neither.
+# Each row: its command, the stage it fails at, and the failure it must be
 FAILURES = [
-    ["/nonexistent/vhir-backend"],
-    [sys.executable, "-c", "raise SystemExit(3)"],  # exits before it answers
-    None,  # the env child, killed once it has started: the connection is lost
+    (["/nonexistent/vhir-backend"], "start", FileNotFoundError, "/nonexistent/"),
+    (  # exits before it answers
+        [sys.executable, "-c", "raise SystemExit(3)"],
+        "start",
+        McpError,
+        "Connection closed",
+    ),
+    # the env child, killed once it has started: the connection is lost
+    (None, "killed", RuntimeError, "lost its connection"),
 ]
 FAILURE_IDS = ["command not found", "exits before it answers", "connection lost"]
 
 
 async def _failure(backend, killed):
+    """The stage the backend failed at, and what it raised."""
+    stage = "start"
     try:
         await in_own_task(backend.start())  # as the gateway starts one
+        stage = "started"
         if killed:
             os.kill(json.loads(backend.instructions)["pid"], signal.SIGKILL)
+            stage = "killed"
             await backend.list_tools()
     except Exception as exc:  # the failure under test
-        return exc
+        return stage, exc
     finally:
         await backend.stop()
-    return None
+    return stage, None
 
 
 @pytest.mark.parametrize("config_env", [CONFIG, None], ids=["config env", "none"])
-@pytest.mark.parametrize("command", FAILURES, ids=FAILURE_IDS)
+@pytest.mark.parametrize("command, stage, kind, text", FAILURES, ids=FAILURE_IDS)
 def test_a_failing_backend_logs_no_proxy_credential(
-    command, config_env, tmp_path, monkeypatch, caplog, capfd
+    command, stage, kind, text, config_env, tmp_path, monkeypatch, caplog, capfd
 ):
     caplog.set_level(logging.DEBUG)
     script = tmp_path / "report_env.py"
@@ -453,13 +646,13 @@ def test_a_failing_backend_logs_no_proxy_credential(
     if config_env is not None:
         config["env"] = {**config_env, "http_proxy": ENCODED_PROXY}
         envs.append(config["env"])
-    for name in NAMES:
-        monkeypatch.delenv(name, raising=False)
-    for name, value in gateway_env.items():
-        monkeypatch.setenv(name, value)
+    _set_gateway_env(gateway_env, monkeypatch)
 
-    failure = asyncio.run(_failure(create_backend("probe", config), killed))
+    failed_at, failure = asyncio.run(_failure(create_backend("probe", config), killed))
 
-    assert failure is not None
+    # the row reached its own failure, not some other error on the way
+    assert failed_at == stage, (failed_at, failure)
+    assert type(failure) is kind, repr(failure)
+    assert text in str(failure), repr(failure)
     texts = (str(failure), repr(failure), repr(failure.__cause__))
     _no_secret(envs, tmp_path, caplog, capfd, *texts)
