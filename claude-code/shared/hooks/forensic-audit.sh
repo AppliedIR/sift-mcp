@@ -4,8 +4,9 @@
 #   PostToolUse          the result, with its own audit_id
 #   PostToolUseFailure   "failed", with the error
 #   PermissionDenied     "denied", with the reason
-#   PermissionRequest    "requested": a permission prompt was shown. A call
-#                        refused there has no result line after it.
+#   PermissionRequest    "requested", with "hook_event": "PermissionRequest":
+#                        a permission prompt was shown. A call refused there
+#                        has no result line after it.
 #   PreToolUse (Codex)   "requested": nothing has run yet
 # A shell command's line has its command, a hash of the command and its
 # output, and an excerpt. Every other tool's line names what it acted on
@@ -13,7 +14,8 @@
 # byte count, never content. Every line has "tool", and "agent_id" when a
 # subagent made the call.
 # With --client codex (Codex's managed hooks): lines carry "client": "codex",
-# "event" ("shell" or "apply_patch") and "outside_case" when the session runs
+# "event" ("shell" or "apply_patch"), "exit_status": "not given by Codex" on
+# a shell command's completion line, and "outside_case" when the session runs
 # outside the active case, and each run also records Codex's write_stdin text
 # (codex-stdin-capture.sh), which no hook sees.
 # A skill load also appends its line to the lookups log,
@@ -177,14 +179,19 @@ def tool_fields(kind, tool, p, ti):
     return f
 
 
-def outcome(e, p, event):
+def outcome(e, p, event, kind):
     """What became of the call: failed with its error, or denied with the
-    reason. (The slot for an outcome a client reports in other ways, such as
-    a Codex exit status.)"""
+    reason. Codex's PostToolUse for a shell command carries no exit status, so
+    the hook can't tell a failed command from a good one: its completion line
+    says so."""
     if event == "PostToolUseFailure":
         e.update(event="failed", error=text(p.get("error", ""))[:MAX])
     elif event == "PermissionDenied":
         e.update(event="denied", denial_reason=text(p.get("reason", ""))[:MAX])
+    elif CLIENT == "codex" and event == "PostToolUse" and kind == "shell" and (
+        text(p.get("tool_name", "")) != "apply_patch"
+    ):
+        e["exit_status"] = "not given by Codex"
 
 
 def load_route():
@@ -216,7 +223,7 @@ def build_line(p, event, tool, ti, kind, case_dir):
         e["hook_error"] = f"this call's input could not be read in full ({type(exc).__name__})"
     cwd = text(p.get("cwd", ""))  # Claude Code sends it at the top level
     e.update(cwd=cwd, session_id=text(p.get("session_id", "")))
-    outcome(e, p, event)
+    outcome(e, p, event, kind)
     if CLIENT == "codex":
         e.update(client="codex", event="apply_patch" if tool == "apply_patch" else "shell")
         if case_dir:
@@ -238,6 +245,8 @@ def build_line(p, event, tool, ti, kind, case_dir):
         for k in RESULT_KEYS:
             e.pop(k, None)
         e.update(call=e.pop("event", "shell" if kind == "shell" else kind), event="requested")
+        if event == "PermissionRequest":  # every client's prompt line says so
+            e["hook_event"] = "PermissionRequest"
     e["tool"] = tool
     if p.get("agent_id"):
         e["agent_id"] = text(p["agent_id"])
