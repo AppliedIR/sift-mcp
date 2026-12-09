@@ -66,6 +66,12 @@ managed permission profile needs Codex 0.138 or later.
   completed: it ran. Requested and refused: the guard blocked it. Requested
   alone: it never completed (still running, killed, denied or rejected).
   The hook adds about 0.25 s to each call.
+- **A permission prompt gets its own "requested" line**, marked
+  `"hook_event": "PermissionRequest"`: the examiner was asked. A patch you
+  decline shows its requested lines and no completion line.
+- **A shell command's completion line records that it ran and its output.**
+  Codex doesn't report an exit status, and the line says so:
+  `"exit_status": "not given by Codex"`.
 - **The finding-skeptic reads and queries only.** Codex applies no tool list
   from an agent file, so a hook checks each call the skeptic makes: an MCP
   tool off Claude Code's skeptic list (`agents/finding-skeptic/claude.md`),
