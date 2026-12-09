@@ -36,14 +36,14 @@ PROLOGUE = "\n".join(
 )
 STUBS = {
     "sudo": '#!/bin/bash\necho "sudo $*" >> "$STATE/calls"\nexec "$@"\n',
-    # apt says APT_SAY's lines, as apt does (progress on stdout, errors on stderr),
-    # and exits APT_RC
+    # apt says STUB_SAY's lines, as apt does (progress on stdout, errors on stderr),
+    # and exits STUB_RC (names the installer doesn't use)
     "apt-get": (
         "#!/bin/bash\n"
         'echo "apt-get $*" >> "$STATE/calls"\n'
         'echo "Reading package lists..."\n'
-        '[[ -n "${APT_SAY:-}" ]] && printf "%b\\n" "$APT_SAY" >&2\n'
-        'exit "${APT_RC:-0}"\n'
+        '[[ -n "${STUB_SAY:-}" ]] && printf "%b\\n" "$STUB_SAY" >&2\n'
+        'exit "${STUB_RC:-0}"\n'
     ),
 }
 TOOLS = ["tail", "grep", "sed", "cat", "head", "tr"]
@@ -86,8 +86,8 @@ def _run(tmp_path: Path, body: str, rc: int = 0, say: str = "") -> tuple[int, li
             "PATH": str(bin_),
             "HOME": str(tmp_path),
             "STATE": str(state),
-            "APT_RC": str(rc),
-            "APT_SAY": say,
+            "STUB_RC": str(rc),
+            "STUB_SAY": say,
         },
         capture_output=True,
         text=True,
@@ -168,6 +168,11 @@ def test_failure_reason_is_apts_error_else_the_steps_else_its_last_line(
     (tmp_path / "out").write_text(out)
     rc, lines = _run(tmp_path, f'failure_reason "$(cat "{tmp_path}/out")"')
     assert (rc, lines) == (0, [reason])
+
+
+def test_a_step_that_said_nothing_gives_the_callers_reason(tmp_path):
+    rc, lines = _run(tmp_path, 'failure_reason "" "apt exited 100"')
+    assert (rc, lines) == (0, ["apt exited 100"])
 
 
 # bubblewrap and socat
