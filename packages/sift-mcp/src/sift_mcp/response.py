@@ -125,15 +125,17 @@ def _codex_controls_missing() -> bool:
     if "codex" not in clients:
         return False
     try:
-        text = CODEX_REQUIREMENTS.read_text()
+        with CODEX_REQUIREMENTS.open() as f:  # the marker's lines only
+            head = [f.readline().rstrip("\r\n") for _ in range(3)]
     except (OSError, ValueError):
         return True
-    return CODEX_MARKER not in text.splitlines()[:3]
+    return CODEX_MARKER not in head
 
 
 def controls_warning() -> str | None:
-    """CONTROLS_WARNING while Codex's controls are missing, else None. Read at
-    most every 30 seconds; it never refuses anything."""
+    """CONTROLS_WARNING while Codex's controls are missing, else None. At most
+    every 30 seconds it reads the manifest and the requirements file's first 3
+    lines; it never refuses anything."""
     global _controls_seen
     now = time.monotonic()
     if _controls_seen is None or now - _controls_seen[0] >= _CONTROLS_TTL:

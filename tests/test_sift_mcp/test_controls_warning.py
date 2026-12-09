@@ -91,8 +91,27 @@ def test_an_unreadable_file_warns(box, monkeypatch):
     box({"clients": ["codex"]})
 
     class Unreadable:
-        def read_text(self):
+        def open(self, *a, **kw):
             raise PermissionError("denied")
 
     monkeypatch.setattr(response, "CODEX_REQUIREMENTS", Unreadable())
     assert "controls_warning" in _reply()
+
+
+def test_only_run_command_and_suggest_tools_carry_it(box):
+    """The line's scope: the discovery replies other than
+    suggest_tools carry no line while the warning is on."""
+    from sift_mcp.tools.discovery import (
+        check_tools,
+        get_tool_help,
+        list_available_tools,
+    )
+
+    box({"clients": ["codex"]})  # controls missing: the warning is on
+    assert "controls_warning" in _reply()
+    for result in (
+        list_available_tools(),
+        get_tool_help("nonexistent_tool"),
+        check_tools(["nonexistent_tool"]),
+    ):
+        assert "controls_warning" not in json.dumps(result, default=str)
