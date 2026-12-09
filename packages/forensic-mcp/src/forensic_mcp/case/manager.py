@@ -1025,7 +1025,7 @@ class CaseManager:
                     return case_dir
         except (OSError, ValueError):
             pass
-        return failed_resolution()
+        return failed_resolution(_ACTIVE_CASE_FILE)
 
     def _require_active_case(self) -> Path:
         # Re-read active_case file on every call to detect case switches

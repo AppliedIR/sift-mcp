@@ -140,23 +140,27 @@ def resolve_active_case(test: Callable[[str], bool] = is_case) -> CaseResolution
     return pointer_case(test)
 
 
-def failed_resolution() -> CaseResolution | None:
+def failed_resolution(pointer: Path | None = None) -> CaseResolution | None:
     """For a server whose own case resolver found no case: the pointer's own
-    failure (case gone or write failed), final, never VHIR_CASE_DIR. A
-    pointer that names a case here is still one the server refused
-    (case_gone): the call never acts on it. None when there is no pointer
-    (or it is empty): nothing failed, and the writer falls through as it
-    does for any resolver's None."""
-    res = pointer_case()
+    failure (case gone or write failed), final, never VHIR_CASE_DIR.
+    `pointer`: the file the server read (its own path for it), so both read
+    the same one. A pointer that names a case here is still one the server
+    refused (case_gone): the call never acts on it. None when there is no
+    pointer (or it is empty): nothing failed, and the writer falls through
+    as it does for any resolver's None."""
+    res = pointer_case(pointer=pointer)
     if res.outcome == "no_case":
         return None
     return replace(res, outcome="case_gone") if res.outcome == "case" else res
 
 
-def pointer_case(test: Callable[[str], bool] = is_case) -> CaseResolution:
-    """The active case pointer alone: its case, no case (missing or empty),
-    case gone (not a case) or write failed (unreadable or undecodable)."""
-    pointer = Path.home() / ".vhir" / "active_case"
+def pointer_case(
+    test: Callable[[str], bool] = is_case, pointer: Path | None = None
+) -> CaseResolution:
+    """The active case pointer alone (`pointer`, else ~/.vhir/active_case):
+    its case, no case (missing or empty), case gone (not a case) or write
+    failed (unreadable or undecodable)."""
+    pointer = pointer or Path.home() / ".vhir" / "active_case"
     try:
         if pointer.is_fifo() or pointer.is_char_device():  # its read could block
             raise OSError(f"{pointer} is not a regular file")

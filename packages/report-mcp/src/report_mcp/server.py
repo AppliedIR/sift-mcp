@@ -286,7 +286,7 @@ def _audit_case_dir() -> Path | CaseResolution | None:
     try:
         return _resolve_case_dir()
     except (ValueError, OSError):
-        return failed_resolution()
+        return failed_resolution(_ACTIVE_CASE_FILE)
 
 
 def _atomic_write(path: Path, content: str) -> None:
