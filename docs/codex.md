@@ -24,9 +24,10 @@ sudo mv /etc/codex/requirements.toml /etc/codex/requirements.toml.off
 
 This removes every Codex control at once: the sandbox limits above, the
 case-data guard and the audit. `vhir setup test`, `vhir setup client` and
-`vhir update` then say **CODEX CONTROLS OFF**. Between those checks, nothing
-reports it. Codex sessions already running, and the Codex app-server if it
-runs, keep the old rules until they're restarted.
+`vhir update` then say **CODEX CONTROLS OFF** in a framed warning, and every
+sift-mcp tool reply carries a line saying Codex's audit controls aren't
+installed on this machine. Codex sessions already running, and the Codex
+app-server if it runs, keep the old rules until they're restarted.
 
 To turn them back on, move the file back, or run
 `vhir setup client --client=codex` again.

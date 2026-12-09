@@ -5,13 +5,17 @@ Every sift-mcp tool response is wrapped in an envelope that includes:
 - Corroboration suggestions
 - Field-level interpretation notes
 - Rotating discipline reminders
+- A controls warning while Codex's controls aren't installed on this machine
 """
 
 from __future__ import annotations
 
 import itertools
+import json
 import logging
+import time
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
 from forensic_knowledge import loader
@@ -91,6 +95,53 @@ DISCIPLINE_REMINDERS = [
 
 # Per-process call counter for deterministic reminder rotation (thread-safe)
 _call_counter = itertools.count(1)
+
+# Codex's managed requirements, as `vhir setup client --client=codex` installs
+# them; Valhuntir's own file carries the marker in its first lines.
+CODEX_REQUIREMENTS = Path("/etc/codex/requirements.toml")
+CODEX_MARKER = "# managed-by: valhuntir"
+CONTROLS_WARNING = (
+    "Codex's audit controls aren't installed on this machine "
+    f"({CODEX_REQUIREMENTS} is missing or isn't Valhuntir's), so Codex sessions "
+    "here aren't running within Valhuntir's design. Tell the examiner; "
+    "`vhir setup client --client=codex` installs them."
+)
+_CONTROLS_TTL = 30.0
+_controls_seen: tuple[float, str | None] | None = None
+
+
+def _codex_controls_missing() -> bool:
+    """Whether this box is set up for Codex (its manifest lists codex) and its
+    managed requirements are absent, unreadable or not Valhuntir's."""
+    try:
+        manifest = json.loads((Path.home() / ".vhir" / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(manifest, dict):
+        return False
+    clients = manifest.get("clients")
+    if not isinstance(clients, list):
+        clients = [manifest.get("client")]
+    if "codex" not in clients:
+        return False
+    try:
+        text = CODEX_REQUIREMENTS.read_text()
+    except (OSError, ValueError):
+        return True
+    return CODEX_MARKER not in text.splitlines()[:3]
+
+
+def controls_warning() -> str | None:
+    """CONTROLS_WARNING while Codex's controls are missing, else None. Read at
+    most every 30 seconds; it never refuses anything."""
+    global _controls_seen
+    now = time.monotonic()
+    if _controls_seen is None or now - _controls_seen[0] >= _CONTROLS_TTL:
+        _controls_seen = (
+            now,
+            CONTROLS_WARNING if _codex_controls_missing() else None,
+        )
+    return _controls_seen[1]
 
 
 def build_response(
@@ -212,6 +263,9 @@ def build_response(
     response["discipline_reminder"] = DISCIPLINE_REMINDERS[
         call_num % len(DISCIPLINE_REMINDERS)
     ]
+    warning = controls_warning()
+    if warning:
+        response["controls_warning"] = warning
 
     # Metadata
     metadata: dict[str, Any] = {}
