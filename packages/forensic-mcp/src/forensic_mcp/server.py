@@ -11,6 +11,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BeforeValidator, Field
 from sift_common import ioc_types, show_tool_replies
 from sift_common.approvals import mark_approvals
+from sift_common.audit import every_call_leaves_a_line
 from sift_common.instructions import FORENSIC_MCP as _INSTRUCTIONS
 from sift_common.oplog import log_lookup
 
@@ -756,6 +757,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
         )
 
     show_tool_replies(server)
+    every_call_leaves_a_line(server, audit)
     return server
 
 

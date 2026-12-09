@@ -6,6 +6,7 @@ Canonical implementation shared by all SIFT-platform MCPs via sift-common.
 
 from __future__ import annotations
 
+import functools
 import getpass
 import json
 import logging
@@ -14,6 +15,7 @@ import re
 import stat
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -301,17 +303,7 @@ class AuditWriter:
         res = self.resolve(case_dir)
         audit_dir = self._make_audit_dir(res)
         if isinstance(audit_dir, AuditOutcome):
-            if (
-                case_dir is None
-                and self._case_dir_resolver
-                and audit_dir.kind in ("case_gone", "write_failed")
-            ):
-                # the server's own resolution failed: the call's line goes to
-                # the no-case log with its kind, never to another case
-                from sift_common.oplog import log_lookup
-
-                log_lookup(self.mcp_name, tool, params, lambda: res)
-            return audit_dir
+            return self._not_recorded(audit_dir, tool, params)
         into = _written_into(res, audit_dir)
         into_id = _case_id_of(into) if into else ""
         if audit_id is None:
@@ -346,8 +338,23 @@ class AuditWriter:
         if (error := self._append(entry, audit_dir)) is None:
             return AuditOutcome(audit_id=audit_id)
         if not res.audit_dir and res.outcome == "case" and not is_case(res.path):
-            return AuditOutcome("case_gone", detail=res.path)
-        return AuditOutcome("write_failed", detail=str(error))
+            failed = AuditOutcome("case_gone", detail=res.path)
+        else:
+            failed = AuditOutcome("write_failed", detail=str(error))
+        return self._not_recorded(failed, tool, params)
+
+    def _not_recorded(
+        self, outcome: AuditOutcome, tool: str, params: dict[str, Any]
+    ) -> AuditOutcome:
+        """An entry not written (no case, case gone, write failed, in a case
+        too): for a server that resolves its own case, the call's line goes
+        to the no-case log with that kind, never to another case."""
+        if self._case_dir_resolver:
+            from sift_common.oplog import log_lookup
+
+            kind = CaseResolution(outcome.kind, reason=outcome.detail)
+            log_lookup(self.mcp_name, tool, params, lambda: kind)
+        return outcome
 
     def log(
         self,
@@ -407,6 +414,7 @@ class AuditWriter:
                 f.write(json.dumps(entry, default=str) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
+            line_written()
             return None
         except OSError as e:
             logger.warning(
@@ -451,6 +459,87 @@ class AuditWriter:
 
     def reset_counter(self) -> None:
         """Kept for callers' tests: ids no longer use a counter."""
+
+
+# The lines the tool call under way has written (every_call_leaves_a_line):
+# a list, so a write in a thread started with the call's context counts too
+_CALL_LINES: ContextVar[list | None] = ContextVar("_CALL_LINES", default=None)
+
+
+def line_written() -> None:
+    """Count a line (a case entry or a lookups line) for the call under way."""
+    lines = _CALL_LINES.get()
+    if lines is not None:
+        lines.append(1)
+
+
+def every_call_leaves_a_line(server, audit: AuditWriter) -> None:
+    """Make each call to a tool of the FastMCP *server* leave a line. A call
+    that wrote none (refused before it reached its case, or with no case to
+    write to) and whose server resolves no case gets one in the no-case log:
+    case null, the resolution's kind (no case, case gone, write failed) in
+    "not_recorded", and the reason it was refused. A call in a case that
+    wrote no line is left as it is. Call it once, after the last tool
+    registers; this reads FastMCP internals (mcp<2), as close_tool_arguments."""
+    for tool in server._tool_manager.list_tools():
+        tool.fn = _leaves_a_line(tool.fn, tool.name, tool.is_async, audit)
+
+
+def _refusal(reply: Any) -> str:
+    """The error a tool's reply gives, if any."""
+    if isinstance(reply, list):
+        reply = next((x for x in reply if isinstance(x, dict) and "error" in x), {})
+    return str(reply["error"]) if isinstance(reply, dict) and "error" in reply else ""
+
+
+def _leaves_a_line(fn: Callable, name: str, is_async: bool, audit: AuditWriter):
+    def after(lines: list, kwargs: dict, reply: Any = None, error: Any = None):
+        if lines:
+            return
+        try:
+            res = audit.resolve()
+            if res.outcome == "case":
+                return
+            from sift_common.oplog import log_lookup
+
+            why = f"{type(error).__name__}: {error}" if error else _refusal(reply)
+            log_lookup(audit.mcp_name, name, kwargs, lambda: res, refused=why)
+        except Exception as e:  # the call's reply is never lost to its line
+            logger.warning("no-case line not written for %s: %s", name, e)
+
+    if is_async:
+
+        @functools.wraps(fn)
+        async def run_async(*args, **kwargs):
+            lines: list = []
+            token = _CALL_LINES.set(lines)
+            try:
+                reply = await fn(*args, **kwargs)
+            except Exception as e:
+                after(lines, kwargs, error=e)
+                raise
+            finally:
+                _CALL_LINES.reset(token)
+            after(lines, kwargs, reply)
+            return reply
+
+        return run_async
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        lines: list = []
+        token = _CALL_LINES.set(lines)
+        try:
+            reply = fn(*args, **kwargs)
+        except Exception as e:
+            after(lines, kwargs, error=e)
+            raise
+        finally:
+            _CALL_LINES.reset(token)
+        after(lines, kwargs, reply)
+        return reply
+
+    return run
 
 
 _ULID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford base32, lowercase

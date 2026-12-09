@@ -18,6 +18,11 @@ without either line fails here. The servers not walked:
 A read tool's lookup line is also checked by calling it in a case of the
 test's own, with a reply that is the read's own (not an error), naming the
 case the server's own audit lines go to.
+
+A call that can't be recorded in a case (no case, a case gone, a failed
+write) leaves exactly one line in the no-case log (case null), with that kind
+and, when it was refused, the reason: every tool of forensic-mcp, case-mcp
+and report-mcp is called with no case.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ import ast
 import asyncio
 import inspect
 import json
+import shutil
 import textwrap
 from pathlib import Path
 
@@ -274,9 +280,12 @@ FAILING = [
     ("forensic-mcp", "get_investigation_framework", {}),
     ("case-mcp", "case_status", {}),
     ("case-mcp", "log_reasoning", {"text": "probe"}),
+    ("case-mcp", "log_external_action",
+     {"command": "probe", "output_summary": "probe", "purpose": "probe"}),
     ("report-mcp", "get_case_metadata", {}),
     ("report-mcp", "list_reports", {}),
-]
+]  # fmt: skip
+RECORDERS = ("get_investigation_framework", "log_reasoning", "log_external_action")
 
 
 @pytest.mark.parametrize(
@@ -299,10 +308,171 @@ def test_a_failed_case_resolution_keeps_its_kind_never_the_env_case(
     said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded")) for e in lines]
     assert said == [(server, name, None, "case_gone")], lines
     assert s._audit.resolve().outcome == "case_gone"
-    if name in ("get_investigation_framework", "log_reasoning"):  # they record
+    if name in RECORDERS:
         assert "not recorded: bad/.. is no longer a case" in str(reply), reply
     assert not (eight / "audit" / f"{server}.jsonl").exists()
     assert not (seven / "audit" / f"{server}.jsonl").exists()
+
+
+def test_a_failed_resolution_with_an_audit_folder_set_writes_there(
+    cases, monkeypatch, tmp_path
+):
+    """VHIR_AUDIT_DIR names where every entry goes: with the server's
+    resolution failed, the entry is written there, and no no-case line."""
+    seven, eight = cases
+    (Path.home() / ".vhir" / "active_case").write_text("bad/..\n")
+    monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
+    folder = tmp_path / "audit-here"
+    monkeypatch.setenv("VHIR_AUDIT_DIR", str(folder))
+    s = _servers()["case-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["log_reasoning"]
+    reply, lines = _lookups_after(lambda: tool.fn(text="probe"))
+    assert lines == []
+    entries = [
+        json.loads(x) for x in (folder / "case-mcp.jsonl").read_text().splitlines()
+    ]
+    assert [e["tool"] for e in entries] == ["log_reasoning"], reply
+    assert _audit_lines(seven, "case-mcp") == _audit_lines(eight, "case-mcp") == []
+
+
+# Tools that record, each made to fail writing its entry in a real case
+WRITE_FAILS = [
+    ("forensic-mcp", "get_investigation_framework", {}),
+    ("case-mcp", "log_reasoning", {"text": "probe"}),
+    ("case-mcp", "log_external_action",
+     {"command": "probe", "output_summary": "probe", "purpose": "probe"}),
+    ("report-mcp", "save_report", CHANGES["save_report"][0]),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["no audit folder", "no audit file"])
+@pytest.mark.parametrize(
+    ("server", "name", "args"), WRITE_FAILS, ids=[f"{s}:{t}" for s, t, _ in WRITE_FAILS]
+)
+def test_a_failed_write_in_a_real_case_says_write_failed(
+    cases, monkeypatch, server, name, args, how
+):
+    """The pointer names INC-7, a real case, and VHIR_CASE_DIR INC-8; the
+    entry can't be written: a file where the audit folder goes, or a folder
+    where its audit file goes. The call's line is in the no-case log with
+    write_failed (case null, so vhir never counts it as a lookup of INC-7),
+    the reply says it wasn't recorded, and nothing lands in INC-8."""
+    seven, eight = cases
+    monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
+    audit = seven / "audit"
+    if how == "no audit folder":
+        shutil.rmtree(audit, ignore_errors=True)
+        audit.write_text("")
+    else:
+        audit.mkdir(exist_ok=True)
+        (audit / f"{server}.jsonl").unlink(missing_ok=True)
+        (audit / f"{server}.jsonl").mkdir()
+    s = _servers()[server]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+    reply, lines = _lookups_after(lambda: tool.fn(**args))
+    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded")) for e in lines]
+    assert said == [(server, name, None, "write_failed")], lines
+    assert "not recorded" in str(reply), reply
+    assert not (eight / "audit" / f"{server}.jsonl").exists()
+
+
+@pytest.fixture
+def no_case(tmp_path, monkeypatch):
+    """No case at all: no pointer, no VHIR_CASE_DIR, an empty cases folder."""
+    root = tmp_path / "cases"
+    root.mkdir()
+    (Path.home() / ".vhir" / "active_case").unlink(missing_ok=True)
+    monkeypatch.setenv("VHIR_CASES_DIR", str(root))
+    monkeypatch.setenv("VHIR_EXAMINER", "tester")
+    monkeypatch.delenv("VHIR_CASE_DIR", raising=False)
+    monkeypatch.delenv("VHIR_AUDIT_DIR", raising=False)
+    return root
+
+
+FILL = {"string": "probe", "integer": 1, "number": 1, "boolean": False,
+        "array": [], "object": {}}  # fmt: skip
+
+
+def _required_args(tool) -> dict:
+    """Each required argument, filled by its type."""
+    props = tool.parameters.get("properties", {})
+    out = {}
+    for name in tool.parameters.get("required", []):
+        p = props.get(name, {})
+        kinds = [p.get("type")] + [x.get("type") for x in p.get("anyOf", [])]
+        out[name] = next((FILL[k] for k in kinds if k in FILL), "probe")
+    return out
+
+
+def _no_case_tools():
+    return [
+        pytest.param(name, tool.name, id=f"{name}:{tool.name}")
+        for name, server in _servers().items()
+        if name != "sift-mcp"
+        for tool in server._tool_manager.list_tools()
+    ]
+
+
+@pytest.mark.parametrize(("server", "name"), _no_case_tools())
+def test_a_call_with_no_case_leaves_exactly_one_line(no_case, server, name):
+    """With no case, each tool called with its required arguments (refused
+    or not) leaves exactly one line: in the no-case log, case null; a call
+    due a case entry says no_case, and a refused one why. case_init's line is
+    in the case it made."""
+    s = _servers()[server]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+
+    def call():
+        try:
+            reply = tool.fn(**_required_args(tool))
+            return asyncio.run(reply) if inspect.iscoroutine(reply) else reply
+        except Exception as e:  # a refusal raised: FastMCP replies with it
+            return {"error": f"{type(e).__name__}: {e}"}
+
+    reply, lines = _lookups_after(call)
+    in_cases = [
+        x for f in no_case.glob("*/audit/*.jsonl") for x in f.read_text().splitlines()
+    ]
+    if name == "case_init":
+        assert lines == [] and len(in_cases) == 1, (lines, in_cases)
+        return
+    assert in_cases == []
+    assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
+        (server, name, None)
+    ], lines
+    if "not_recorded" in lines[0]:  # not a read: a case entry was due
+        assert lines[0]["not_recorded"] == "no_case"
+        if _errored(reply):
+            assert lines[0]["refused"] == reply["error"][:400], (lines, reply)
+
+
+def test_a_refused_report_with_no_case_leaves_its_no_case_line(no_case):
+    """generate_report() with no case is refused as before, and leaves one
+    line: case null, no_case, and the refusal's reason."""
+    s = _servers()["report-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
+    reply, lines = _lookups_after(tool.fn)
+    why = "No active case. Use case_init or case_activate first."
+    assert reply == {"error": why}
+    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"), e.get("refused"))
+            for e in lines]  # fmt: skip
+    assert said == [("report-mcp", "generate_report", None, "no_case", why)], lines
+
+
+def test_a_refusal_raised_with_no_case_leaves_its_line(no_case):
+    """A refusal raised before the tool reaches its case (a field too long)
+    still leaves the call's one line, with the exception as its reason."""
+    s = _servers()["forensic-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["record_timeline_event"]
+    log = Path.home() / ".vhir" / "logs" / "lookups.jsonl"
+    before = len(log.read_text().splitlines()) if log.exists() else 0
+    with pytest.raises(ValueError, match="analyst_override exceeds"):
+        tool.fn(event={}, analyst_override="x" * 100_000)
+    lines = [json.loads(x) for x in log.read_text().splitlines()[before:]]
+    assert [(e["lookup"], e["case"], e.get("not_recorded")) for e in lines] == [
+        ("record_timeline_event", None, "no_case")
+    ], lines
+    assert lines[0]["refused"].startswith("ValueError: analyst_override exceeds")
 
 
 @pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])

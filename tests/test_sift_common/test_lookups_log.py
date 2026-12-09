@@ -1,6 +1,7 @@
 """~/.vhir/logs/lookups.jsonl: one line per reference lookup that has no case
 audit entry, with exactly ts, source, lookup, case and args (scalar
-arguments only, each string cut to 120). Outside every case."""
+arguments only, each string cut to 120), and per call recorded in no case,
+which adds not_recorded (and refused, for a refusal). Outside every case."""
 
 from __future__ import annotations
 
@@ -138,11 +139,16 @@ def test_each_sift_mcp_lookup_writes_one_line(home, tool, args, logged):
     assert (line["source"], line["lookup"], line["args"]) == ("sift-mcp", tool, logged)
 
 
-def test_an_audited_lookup_stays_audited_and_writes_no_line(home):
+def test_an_audited_lookup_with_no_case_leaves_one_no_case_line(home):
+    """A tool that records, called with no case: its one line is here, saying
+    no_case (in a case it writes no line here: the next test)."""
     from forensic_mcp.server import create_server
 
     _call(create_server(reference_mode="tools"), "get_investigation_framework", {})
-    assert _lines(home) == []
+    [line] = _lines(home)
+    assert (line["lookup"], line["case"], line["not_recorded"]) == (
+        "get_investigation_framework", None, "no_case"
+    )  # fmt: skip
 
 
 def test_an_unwritable_log_leaves_the_tool_s_reply_unchanged(home):

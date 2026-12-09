@@ -20,7 +20,12 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 from sift_common import file_identity, ioc_types, show_tool_replies, visible_surrogates
-from sift_common.audit import AuditWriter, CaseResolution, failed_resolution
+from sift_common.audit import (
+    AuditWriter,
+    CaseResolution,
+    every_call_leaves_a_line,
+    failed_resolution,
+)
 from sift_common.defang import refang
 from sift_common.host_identity import HostLogError, update_case_meta
 from sift_common.instructions import REPORT_MCP as _INSTRUCTIONS
@@ -1333,6 +1338,7 @@ def create_server() -> FastMCP:
             outcome = audit.record(
                 tool="generate_report",
                 params={
+                    "case_id": case_id,
                     "profile": profile,
                     "finding_ids": finding_ids,
                     "start_date": start_date,
@@ -1343,15 +1349,7 @@ def create_server() -> FastMCP:
                     "findings": len(result.get("report_data", {}).get("findings", [])),
                 },
                 case_dir=case_dir,  # the case the report was made from
-            )
-            if outcome.kind in ("no_case", "case_gone"):
-                # not a case (no CASE.yaml): the call still leaves its line, in
-                # the no-case log (lookups.jsonl, case null), naming the folder
-                log_lookup(
-                    "report-mcp", "generate_report",
-                    {"case_id": case_id or str(case_dir), "profile": profile},
-                    lambda: CaseResolution(outcome.kind, str(case_dir)),
-                )  # fmt: skip
+            )  # no entry written (e.g. no CASE.yaml): its line is in the no-case log
             outcome.note(result)
             return result
         except (ValueError, OSError) as e:
@@ -1705,6 +1703,7 @@ def create_server() -> FastMCP:
             return {"error": "not enough memory to hash the saved reports; try again"}
 
     show_tool_replies(server)
+    every_call_leaves_a_line(server, audit)
     return server
 
 
