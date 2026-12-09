@@ -61,6 +61,14 @@ type = "command"
 command = "{hooks}/forensic-audit.sh --client codex"
 timeout = 30
 
+# A permission prompt gets a "requested" line: the examiner was asked
+[[hooks.PermissionRequest]]
+matcher = "^(Bash|apply_patch)$"
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "{hooks}/forensic-audit.sh --client codex"
+timeout = 30
+
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
