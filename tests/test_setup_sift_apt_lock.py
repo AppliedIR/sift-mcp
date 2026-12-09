@@ -257,7 +257,7 @@ VHIR_STUB = (
     'n=$(cat "$STATE/joins" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$STATE/joins"\n'
     'echo "Installing samba: waiting up to 10 min if another package manager'
     ' is running..." >&2\n'
-    'if [[ $n == 1 ]]; then made=$CLIENT; else made=$WIN; fi\n'
+    "if [[ $n == 1 ]]; then made=$CLIENT; else made=$WIN; fi\n"
     'if [[ $made == yes ]]; then echo "Join code: ABCD-EFGH (expires in 2 hours)"; exit 0; fi\n'
     'echo "$LOCK" >&2\n'
     'echo "Error: Samba share setup failed: Failed to install samba" >&2\n'

@@ -2543,6 +2543,9 @@ if $REMOTE_MODE; then
     elif $GATEWAY_READY; then
         # Generate join code for the remote LLM client machine. Network
         # Configuration already asked about the static IP: join-code doesn't ask again.
+        # join-code's output is captured, so its own wait line ("Installing <pkg>:
+        # waiting up to ...") isn't seen while it waits: the installer says it first
+        JOIN_WAIT_LINE='/^Installing .*: waiting up to [0-9]* min/d'
         info "Making a join code: its file share's install waits up to $((APT_LOCK_WAIT / 60)) min if another package manager is running..."
         JOIN_OUTPUT=$(VHIR_ASSUME_DEFAULTS=$AUTO_YES VHIR_STATIC_IP_SETTLED=1 "$VENV_DIR/bin/vhir" setup join-code 2>&1) || true
         JOIN_CODE=$(echo "$JOIN_OUTPUT" | grep "Join code:" | awk '{print $3}') || true  # no code: grep fails, and set -e would stop the install
@@ -2579,6 +2582,7 @@ if $REMOTE_MODE; then
                 echo ""
                 echo "  Windows forensic workstations join a gateway reachable at an IPv4 address."
             elif prompt_yn "Will you connect a Windows forensic workstation?" "n"; then
+                info "Making a join code: its file share's install waits up to $((APT_LOCK_WAIT / 60)) min if another package manager is running..."
                 WIN_OUTPUT=$(VHIR_STATIC_IP_SETTLED=1 "$VENV_DIR/bin/vhir" setup join-code 2>&1) || true
                 WIN_CODE=$(echo "$WIN_OUTPUT" | grep "Join code:" | awk '{print $3}') || true  # no code: grep fails, and set -e would stop the install
                 if [[ -n "$WIN_CODE" ]]; then
@@ -2588,7 +2592,8 @@ if $REMOTE_MODE; then
                     printf '%s\n' "$WIN_OUTPUT" | sed -n '/^Join code:/,$p'
                     echo ""
                 else
-                    if [[ -n "$WIN_OUTPUT" ]]; then printf '%s\n' "$WIN_OUTPUT" | sed 's/^/    /'; fi
+                    # join-code's own wait line repeats the one above: show the rest
+                    if [[ -n "$WIN_OUTPUT" ]]; then printf '%s\n' "$WIN_OUTPUT" | sed -e "$JOIN_WAIT_LINE" -e 's/^/    /'; fi
                     WIN_JOIN_FAILED=$(failure_reason "$WIN_OUTPUT" "vhir setup join-code gave no code")
                     warn "Could not generate the Windows join code. Generate one later with:"
                     echo "    vhir setup join-code"
@@ -2599,8 +2604,9 @@ if $REMOTE_MODE; then
             echo "  Join codes expire in 2 hours. Generate new codes with:"
             echo "    vhir setup join-code"
         else
-            # join-code says why it stopped and what to fix: show it
-            if [[ -n "$JOIN_OUTPUT" ]]; then printf '%s\n' "$JOIN_OUTPUT" | sed 's/^/    /'; fi
+            # join-code says why it stopped and what to fix: show it, all but its own
+            # wait line, which repeats the one above
+            if [[ -n "$JOIN_OUTPUT" ]]; then printf '%s\n' "$JOIN_OUTPUT" | sed -e "$JOIN_WAIT_LINE" -e 's/^/    /'; fi
             JOIN_FAILED=$(failure_reason "$JOIN_OUTPUT" "vhir setup join-code gave no code")
             warn "Could not generate join code. Generate one later with:"
             echo "    vhir setup join-code"
