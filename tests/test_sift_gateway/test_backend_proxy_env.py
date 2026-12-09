@@ -10,8 +10,9 @@ always bypasses the proxy; nothing else of the gateway's env is passed.
 
 Each row starts a real stdio child that reports its environment in its
 instructions; nothing of the SDK is replaced. Every row also checks that the
-stored config is unchanged and that no proxy value reaches a log, the
-gateway's output or a file. The planted-variable check, and the env of the
+stored config is unchanged and that no proxy value, nor a password in it
+(alone, as written in the URL or decoded), reaches a log, the gateway's
+output or a file. The planted-variable check, and the env of the
 rows with no proxy in the gateway's env, hold without the change too; the
 stored-config check didn't (the VHIR_* merge wrote into it).
 """
@@ -22,6 +23,7 @@ import json
 import logging
 import os
 import sys
+from urllib.parse import quote, unquote, urlsplit
 
 import pytest
 from mcp.client.stdio import get_default_environment
@@ -31,6 +33,9 @@ PROXY = "http://proxy.example:3128"
 NEW_PROXY = "http://new-proxy.example:3128"
 CONFIG_PROXY = "http://config-proxy.example:8080"
 SECRET_PROXY = "http://examiner:s3cret-pw@proxy.example:3128"
+# A password that a URL must percent-encode: its written and decoded forms differ
+PASSWORD = "p@ss:w/rd%"
+ENCODED_PROXY = f"http://examiner:{quote(PASSWORD, safe='')}@proxy.example:3128"
 LOOPBACK = "localhost,127.0.0.1,::1"
 NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 NAMES += tuple(name.lower() for name in NAMES)
@@ -144,6 +149,10 @@ ROWS = [
         None,
         [({}, {})],
     ),
+    (  # a config NO_PROXY, no proxy in the gateway: passed as is
+        {**CONFIG, "NO_PROXY": "corp.example"},
+        [({}, {"CONFIG_SET": "1", **CONTROL, "NO_PROXY": "corp.example"})],
+    ),
     (  # a restart sees the gateway's new value
         {**CONFIG},
         [
@@ -197,6 +206,34 @@ ROWS = [
             )
         ],
     ),
+    (  # a percent-encoded password, in no form
+        CONFIG,
+        [
+            (
+                {"HTTPS_PROXY": ENCODED_PROXY},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "HTTPS_PROXY": ENCODED_PROXY,
+                    "NO_PROXY": LOOPBACK,
+                    "no_proxy": LOOPBACK,
+                },
+            )
+        ],
+    ),
+    (
+        None,
+        [
+            (
+                {"http_proxy": ENCODED_PROXY},
+                {
+                    "http_proxy": ENCODED_PROXY,
+                    "NO_PROXY": LOOPBACK,
+                    "no_proxy": LOOPBACK,
+                },
+            )
+        ],
+    ),
 ]
 IDS = [
     "001 config env, every proxy name",
@@ -207,9 +244,12 @@ IDS = [
     "004 loopback appended, no config env",
     "006 no proxy, config env as before",
     "006 no proxy, no config env as before",
+    "006 no proxy, config NO_PROXY as before",
     "009 restart sees the new value",
     "010 credential in no log, config env",
     "010 credential in no log, no config env",
+    "010 encoded password in no log, config env",
+    "010 encoded password in no log, no config env",
 ]
 
 
@@ -255,9 +295,12 @@ def test_a_backend_gets_the_gateway_s_proxy_settings(
         assert child == {**default, **expected}
     assert config == stored
     urls = {v for env, _ in steps for v in env.values() if v.startswith("http")}
+    # Each URL, and its password alone: as written in the URL and decoded
+    passwords = {urlsplit(url).password for url in urls} - {None}
+    secrets = urls | passwords | {unquote(p) for p in passwords}
     written = [p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()]
     out, err = capfd.readouterr()
-    for value in urls:
+    for value in secrets:
         assert value not in caplog.text
         assert value not in out + err
         assert not any(value.encode() in data for data in written)
