@@ -7,6 +7,7 @@ import os
 import sys
 import weakref
 from contextlib import AsyncExitStack
+from urllib.request import getproxies_environment
 
 import anyio
 import sift_common
@@ -137,34 +138,40 @@ _INITIALIZE_TIMEOUT = 30
 
 # What a backend inherits from the gateway's own env, beside the SDK's
 # default set: the case identity (VHIR_*, with a config env) and the user's
-# proxy settings (always). No other variable of the gateway's reaches it.
-_PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
-_PROXY_NAMES += tuple(name.lower() for name in _PROXY_NAMES)
+# proxy settings (always), under any case of their names, as the gateway's
+# own urllib reads them. No other variable of the gateway's reaches it.
+_PROXY_NAMES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
 
 def _backend_env(config_env: dict | None) -> dict | None:
     """The env a backend starts with, built fresh: the stored config is never
     changed. A config value wins; an empty one (an unset ${VAR}) is dropped.
-    A proxy name the config sets, in either case, takes the gateway's value
-    in neither: clients differ on which case they read first.
+    A proxy name the config sets, in any case, takes the gateway's value in
+    no case: clients differ on which case they read first.
     With a proxy passed, loopback bypasses it: backends reach the gateway and
-    OpenSearch there. A bypass list the config sets under any case of the
-    name is kept in both NO_PROXY and no_proxy."""
+    OpenSearch there. NO_PROXY and no_proxy both hold every host of every
+    bypass list the config sets, in any case of the name; with none set
+    there, a name the gateway lacks holds the list its own urllib reads."""
     env = None
     if config_env:
         vhir = {k: v for k, v in os.environ.items() if k.startswith("VHIR_")}
         env = {k: v for k, v in {**vhir, **config_env}.items() if v}
-    proxies = {k: os.environ[k] for k in _PROXY_NAMES if os.environ.get(k)}
+    proxies = {k: v for k, v in os.environ.items() if k.lower() in _PROXY_NAMES and v}
     if not proxies:
         return env
-    configured = {k.upper() for k in env or {}}
-    proxies = {k: v for k, v in proxies.items() if k.upper() not in configured}
+    configured = {k.lower() for k in env or {}}
+    proxies = {k: v for k, v in proxies.items() if k.lower() not in configured}
     env = {**proxies, **(env or {})}
-    bypass = [v for k, v in env.items() if k.upper() == "NO_PROXY"]
-    either = env.get("no_proxy") or env.get("NO_PROXY") or next(iter(bypass), "")
-    for key in ("NO_PROXY", "no_proxy"):
-        value = env.get(key, either)
+    if "no_proxy" in configured:
+        lists = [v for k, v in env.items() if k.lower() == "no_proxy"]
+        hosts = (host.strip() for value in lists for host in value.split(","))
+        merged = ",".join(dict.fromkeys(filter(None, hosts)))
+        bypass = dict.fromkeys(("NO_PROXY", "no_proxy"), merged)
+    else:
+        gateway = getproxies_environment().get("no", "")
+        bypass = {key: env.get(key, gateway) for key in ("NO_PROXY", "no_proxy")}
+    for key, value in bypass.items():
         have = {host.strip() for host in value.split(",")}
         missing = [host for host in _LOOPBACK if host not in have]
         env[key] = ",".join(filter(None, [value, *missing]))
