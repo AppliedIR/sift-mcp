@@ -1,9 +1,11 @@
 """Whether a shell command has an MCP route, for the audit hooks.
 
-Reads the command on stdin. When it runs an executable in mcp-routes.tsv
-(beside this file), prints one JSON object: {"mcp_route", "tool", "command",
-"advisory"}. Otherwise prints nothing. Exits 0 either way: the hooks mark and
-advise, never block. Run as `python3 -I mcp-route.py`; standard library only.
+The audit hook loads this file and calls route(command) in its own process.
+Run as `python3 -I mcp-route.py`, it reads the command on stdin. When it runs
+an executable in mcp-routes.tsv (beside this file), the route is one object:
+{"mcp_route", "tool", "command", "advisory"} (printed as JSON when run).
+Otherwise None (nothing printed). Exits 0 either way: the hooks mark and
+advise, never block. Standard library only.
 
 Every simple command is looked at, by its executable's basename: those split
 by ; && || | & and newlines, after a loop body's do, the wrappers below

@@ -610,10 +610,21 @@ def _audit_entries(case_dir: Path) -> dict[str, dict]:
     return out
 
 
+# What a client hook's line for a non-shell call names (it has no params)
+_HOOK_TARGETS = ("path", "pattern", "glob", "url", "query", "skill", "description",
+                 "mcp_server", "args_sha256", "content_sha256", "prompt_sha256")  # fmt: skip
+
+
 def _what_ran(entry: dict) -> str:
     """What an audit entry ran: its command, whitespace-normalised, or its
-    tool and parameters. A re-run of the same thing has a new id, not a new
-    key."""
+    tool and parameters (a client hook's line: its tool and what it acted
+    on). A re-run of the same thing has a new id, not a new key."""
+    if entry.get("source") == "claude-code-hook":
+        cmd = entry.get("command")
+        if isinstance(cmd, str) and cmd.strip():
+            return " ".join(cmd.split())
+        on = {k: entry[k] for k in _HOOK_TARGETS if entry.get(k)}
+        return f"{entry.get('tool', '')} {json.dumps(on, sort_keys=True, default=str)}"
     params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
     cmd = params.get("command")
     if isinstance(cmd, list):

@@ -1,9 +1,10 @@
 """A shell command that has an MCP route is marked in its audit entry and
 the model is told the route, by advice: never blocked. A command without one
-gets neither. The route lookup runs after the entry is written, so a lookup
-that fails still leaves the entry, and the hook still exits 0 with nothing
-but JSON on stdout. Both clients. The route sidecar is a stand-in: it routes
-`vol`, and can be made to fail; values are synthetic."""
+gets neither. The hook calls the sidecar's route() in its own process; a
+lookup that fails in any way (an exception, a SystemExit) still leaves the
+entry, unmarked, and the hook still exits 0 with nothing but JSON on stdout.
+Both clients. The route sidecar is a stand-in: it routes `vol`, and can be
+made to fail; values are synthetic."""
 
 import json
 import os
@@ -14,13 +15,15 @@ from pathlib import Path
 import pytest
 
 HOOKS = Path(__file__).parent.parent.parent / "claude-code" / "shared" / "hooks"
-SIDECAR = """import json, os, sys
-if os.environ.get("ROUTE_FAILS"):
-    raise SystemExit(3)
-cmd = sys.stdin.read().split()
-if cmd and cmd[0] == "vol":
-    print(json.dumps({"mcp_route": "sift-mcp run_command", "tool": "vol3", "command": "vol",
-                      "advisory": "vol has an MCP route: sift-mcp run_command (vol3)."}))
+SIDECAR = """import os
+def route(command):
+    if os.environ.get("ROUTE_FAILS"):
+        raise SystemExit(3)
+    cmd = command.split()
+    if cmd and cmd[0] == "vol":
+        return {"mcp_route": "sift-mcp run_command", "tool": "vol3", "command": "vol",
+                "advisory": "vol has an MCP route: sift-mcp run_command (vol3)."}
+    return None
 """
 
 

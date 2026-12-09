@@ -54,9 +54,9 @@ def test_every_codex_hook_writes_only_claude_code_jsonl():
 def test_the_scan_reports_a_hook_that_writes_another_file(tmp_path):
     copy = tmp_path / "forensic-audit.sh"
     text = (HOOKS / "forensic-audit.sh").read_text()
-    old = 'AUDIT_FILE="$AUDIT_DIR/claude-code.jsonl"'
+    old = 'AUDIT_FILE = "claude-code.jsonl"'
     assert old in text
-    copy.write_text(text.replace(old, 'AUDIT_FILE="$AUDIT_DIR/codex.jsonl"'))
+    copy.write_text(text.replace(old, 'AUDIT_FILE = "codex.jsonl"'))
     assert "codex.jsonl" in _written(copy.read_text())
 
 

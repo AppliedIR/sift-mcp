@@ -114,15 +114,19 @@ def test_an_allowed_command_writes_nothing_from_the_guard(tmp_path):
     assert r.returncode == 0 and not (case / "audit" / "claude-code.jsonl").exists()
 
 
-def test_the_template_registers_the_audit_hook_for_both_events():
+def test_the_template_registers_the_audit_hook_for_every_tool_and_event():
     hooks = json.loads((ROOT / "claude-code" / "full" / "settings.json").read_text())[
         "hooks"
     ]
-    for event in ("PostToolUseFailure", "PermissionDenied"):
-        cmds = [
-            h["command"]
-            for e in hooks[event]
-            if e["matcher"] == "Bash"
-            for h in e["hooks"]
-        ]
+    for event in (
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionDenied",
+        "PermissionRequest",
+    ):
+        entries = hooks[event]
+        cmds = [h["command"] for e in entries if e["matcher"] == "*" for h in e["hooks"]]  # fmt: skip
         assert any(c.endswith("/forensic-audit.sh") for c in cmds), event
+        # one entry per event: a second matcher would run the hook twice for a call
+        audit = [h for e in entries for h in e["hooks"] if "audit" in h["command"]]
+        assert len(audit) == 1, (event, audit)
