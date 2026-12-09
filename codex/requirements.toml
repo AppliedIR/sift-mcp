@@ -55,7 +55,7 @@ command = "{hooks}/codex-skeptic-tools.sh"
 timeout = 10
 
 [[hooks.PostToolUse]]
-matcher = "^(Bash|apply_patch)$"
+matcher = "^(Bash|apply_patch|mcp__.+)$"
 [[hooks.PostToolUse.hooks]]
 type = "command"
 command = "{hooks}/forensic-audit.sh --client codex"
