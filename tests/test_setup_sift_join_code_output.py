@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from setup_sift_script import address_helpers, fake_box, make_cert
+from setup_sift_script import address_helpers, apt_helpers, fake_box, make_cert
 
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 START = "        # Generate join code for the remote LLM client machine"
@@ -15,9 +15,11 @@ END = "    fi\n    # With no answer, LLM Client Configuration says so once"
 DETECT = "    # Detect host IP for join instructions"
 PROLOGUE = (
     "set -euo pipefail\nBOLD=; NC=\n"
+    'info() { echo "[INFO] $*"; }\n'
     'warn() { echo "[WARN] $*"; }\n'
     'prompt_yn() { [[ "$WINDOWS" == y ]]; }\n'
     'HOST_IP=192.0.2.5; HOST_URL=192.0.2.5; GATEWAY_PORT=4508; VENV_DIR="$STUB"\n'
+    "JOIN_FAILED=; WIN_JOIN_FAILED=\n"  # as the installer sets them at its start
 )
 WINDOWS_LINE = (
     "  Set-ExecutionPolicy -Scope Process Bypass -Force; cd $env:TEMP; "
@@ -96,8 +98,11 @@ def _run(tmp_path, outputs, windows="n", auto_yes="false", static_ip=None):
     script.write_text(
         f"AUTO_YES={auto_yes}\n"
         + PROLOGUE
+        + apt_helpers()
         + block
         + f'echo "${{VHIR_ASSUME_DEFAULTS-unset}}" > "{tmp_path}/after"\n'
+        + 'printf "%s\\n" "${JOIN_FAILED-unset}" "${WIN_JOIN_FAILED-unset}"'
+        + f' > "{tmp_path}/failed"\n'
     )
     p = subprocess.run(
         ["/bin/bash", str(script)],
@@ -118,6 +123,62 @@ def _reason_then_warning(out, warning):
     assert "Error: Samba share setup failed: smbd restart failed" in out, out
     assert "run 'vhir setup join-code' again" in out
     assert out.index("Samba share setup failed") < out.index(warning)
+
+
+LOCK_LINE = (
+    "E: Could not get lock /var/lib/dpkg/lock-frontend. "
+    "It is held by process 4566 (unattended-upgr)"
+)
+LOCKED = (  # join-code's own lines when samba's install found the lock held
+    "Installing samba: waiting up to 10 min if another package manager is running...\n"
+    "\nError: Samba share setup failed: Failed to install samba: Command "
+    "'['sudo', 'apt-get']' returned non-zero exit status 100.\n"
+    "    Waiting for cache lock: Could not get lock ... 598s\n"
+    f"    {LOCK_LINE}\n"
+    "No join code was shown: the Windows installer can't use this SIFT box"
+    " until this step works.\n"
+    "Fix the cause above, then run 'vhir setup join-code' again.\n"
+)
+
+
+def _failed(tmp_path) -> list[str]:
+    """JOIN_FAILED and WIN_JOIN_FAILED after the block, as the summary reads them."""
+    return (tmp_path / "failed").read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    ("said", "reason"),
+    [(STOPPED, "Samba share setup failed: smbd restart failed"), (LOCKED, LOCK_LINE)],
+    ids=["the step's error", "apt's error"],
+)
+def test_no_client_code_keeps_its_reason_for_the_summary(tmp_path, said, reason):
+    rc, out = _run(tmp_path, [said])
+    assert rc == 0, out
+    assert _failed(tmp_path) == [reason, ""]
+    assert "Could not generate join code" in out
+
+
+def test_no_windows_code_keeps_its_reason_for_the_summary(tmp_path):
+    rc, out = _run(tmp_path, [OK, LOCKED], windows="y")
+    assert rc == 0, out
+    assert _failed(tmp_path) == ["", LOCK_LINE]
+
+
+@pytest.mark.parametrize("windows", ["n", "y"])
+def test_join_codes_that_are_made_leave_nothing_for_the_summary(tmp_path, windows):
+    rc, out = _run(tmp_path, [OK, OK], windows=windows)
+    assert rc == 0, out
+    assert _failed(tmp_path) == ["", ""]
+
+
+def test_the_join_code_step_says_it_may_wait_for_another_package_manager(tmp_path):
+    rc, out = _run(tmp_path, [OK])
+    assert rc == 0, out
+    lines = out.splitlines()
+    said = [ln for ln in lines if "another package manager" in ln]
+    assert len(said) == 1 and said[0].startswith("[INFO] "), out
+    assert "up to 10 min" in said[0]
+    assert lines.index(said[0]) < lines.index("  Linux (full support):")
 
 
 def test_no_client_code_shows_join_codes_reason_before_the_warning(tmp_path):
