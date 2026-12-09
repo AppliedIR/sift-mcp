@@ -276,13 +276,15 @@ def _resolve_case_dir(case_id: str = "") -> Path:
     raise ValueError("No active case. Use case_init or case_activate first.")
 
 
-def _audit_case_dir() -> Path | None:
+def _audit_case_dir() -> Path | str:
     """The case this server's tools act on (_resolve_case_dir: the pointer,
-    then VHIR_CASE_DIR), for its audit and lookup lines; None if none."""
+    then VHIR_CASE_DIR), for its audit and lookup lines. When it fails (none,
+    or a pointer it refuses), "": no case for the line, never the case
+    another resolver would find (sift-common's VHIR_CASE_DIR first)."""
     try:
         return _resolve_case_dir()
     except (ValueError, OSError):
-        return None
+        return ""
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -1340,6 +1342,15 @@ def create_server() -> FastMCP:
                 },
                 case_dir=case_dir,  # the case the report was made from
             )
+            if outcome.kind in ("no_case", "case_gone"):
+                # not a case (no CASE.yaml): the call still leaves its line, in
+                # the no-case log (lookups.jsonl, case null), naming the folder
+                log_lookup(
+                    "report-mcp", "generate_report",
+                    {"case_id": case_id or str(case_dir), "profile": profile,
+                     "not_recorded": outcome.kind},
+                    lambda: "",  # no case
+                )  # fmt: skip
             outcome.note(result)
             return result
         except (ValueError, OSError) as e:

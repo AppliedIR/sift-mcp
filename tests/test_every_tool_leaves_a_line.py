@@ -179,24 +179,62 @@ def _audit_lines(case: Path, server: str) -> list[dict]:
     return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
 
 
-@pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])
-def test_report_mcp_records_a_change_in_the_case_it_changed(cases, monkeypatch, differ):
-    """set_case_metadata changes the pointer's case (INC-7) and its audit line
-    is in INC-7, never in the case VHIR_CASE_DIR names."""
+def _client_set(case: Path) -> bool:
     import yaml
 
+    return yaml.safe_load((case / "CASE.yaml").read_text()).get("client") == "probe-7"
+
+
+def _report_saved(case: Path) -> bool:
+    return (case / "reports" / "probe-7.md").is_file()
+
+
+# report-mcp's tools that change a case: the call, the module function its
+# change is written through, and what the change leaves in the case
+CHANGES = {
+    "set_case_metadata": (
+        {"field": "client", "value": "probe-7"}, "update_case_meta", _client_set
+    ),
+    "save_report": (
+        {"filename": "probe-7.md", "content": "# Status\n\nNo findings yet.\n",
+         "profile": "status"},
+        "_atomic_write", _report_saved,
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "how", ["one case", "env differs", "switched mid-call"]
+)  # fmt: skip
+@pytest.mark.parametrize("name", list(CHANGES))
+def test_report_mcp_records_a_change_in_the_case_it_changed(
+    cases, monkeypatch, name, how
+):
+    """A change goes to the pointer's case (INC-7) and so does its audit line,
+    never to the case VHIR_CASE_DIR names, nor to the case the pointer names
+    after the change was written (a case switched while the call runs): the
+    line names the case the tool acted on, not the one active when it ends."""
+    import report_mcp.server as rs
+
     seven, eight = cases
-    if differ:
+    if how == "env differs":
         monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
+    args, writer, left = CHANGES[name]
+    if how == "switched mid-call":
+        real = getattr(rs, writer)
+
+        def then_switch(*a, **k):
+            out = real(*a, **k)
+            (Path.home() / ".vhir" / "active_case").write_text(str(eight) + "\n")
+            return out
+
+        monkeypatch.setattr(rs, writer, then_switch)
     s = _servers()["report-mcp"]
-    tool = {t.name: t for t in s._tool_manager.list_tools()}["set_case_metadata"]
-    reply = tool.fn(field="client", value="probe-7")
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+    reply = tool.fn(**args)
     assert not _errored(reply), reply
-    meta = {c.name: yaml.safe_load((c / "CASE.yaml").read_text()) for c in cases}
-    assert meta["INC-7"].get("client") == "probe-7", meta
-    assert meta["INC-8"].get("client") != "probe-7", meta
-    changed = [e["tool"] for e in _audit_lines(seven, "report-mcp")]
-    assert changed == ["set_case_metadata"]
+    assert left(seven) and not left(eight)
+    assert [e["tool"] for e in _audit_lines(seven, "report-mcp")] == [name]
     assert _audit_lines(eight, "report-mcp") == []
 
 
@@ -210,6 +248,48 @@ def test_a_report_made_from_a_named_case_is_recorded_in_that_case(cases):
     assert not _errored(reply), reply
     assert [e["tool"] for e in _audit_lines(eight, "report-mcp")] == ["generate_report"]
     assert _audit_lines(seven, "report-mcp") == []
+
+
+def test_a_report_from_a_folder_that_is_no_case_leaves_a_no_case_line(cases):
+    """generate_report(case_id=X), X a folder with no CASE.yaml: no case
+    audit line can be written (the reply says so), so its line is in the
+    no-case log (lookups.jsonl, case null), naming X; none in any case."""
+    seven, eight = cases
+    (seven.parent / "NOT-A-CASE").mkdir()
+    s = _servers()["report-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
+    reply, lines = _lookups_after(lambda: tool.fn(case_id="NOT-A-CASE"))
+    assert "not recorded" in reply.get("warning", ""), reply  # the examiner's warning
+    assert [(e["source"], e["lookup"], e["case"], e["args"]["case_id"])
+            for e in lines] == [
+        ("report-mcp", "generate_report", None, "NOT-A-CASE")
+    ], lines  # fmt: skip
+    assert _audit_lines(seven, "report-mcp") == _audit_lines(eight, "report-mcp") == []
+
+
+# report-mcp's reads: its own resolver failing
+FAILING = [("report-mcp", "get_case_metadata"), ("report-mcp", "list_reports")]
+
+
+@pytest.mark.parametrize(("server", "name"), FAILING, ids=[t for _, t in FAILING])
+def test_a_failed_case_resolution_is_no_case_never_the_env_case(
+    cases, monkeypatch, server, name
+):
+    """The pointer holds content its server refuses ("bad/.."), and
+    VHIR_CASE_DIR names INC-8: the server's resolution fails, so the call's
+    line is a no-case line (case null), and nothing names or lands in INC-8;
+    the server's audit resolves to no case, not to INC-8."""
+    seven, eight = cases
+    (Path.home() / ".vhir" / "active_case").write_text("bad/..\n")
+    monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
+    s = _servers()[server]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+    _, lines = _lookups_after(tool.fn)
+    assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
+        (server, name, None)
+    ], lines
+    assert s._audit.resolve().outcome == "no_case"
+    assert not (eight / "audit" / f"{server}.jsonl").exists()
 
 
 @pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])

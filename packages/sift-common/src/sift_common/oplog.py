@@ -132,11 +132,13 @@ def log_lookup(
 
     The case is chosen as the writer's AuditWriter chooses it: its own case
     resolver first (the one it passes here), then VHIR_CASE_DIR, then the
-    active case pointer."""
+    active case pointer. The resolver's "" is no case (the line's case is
+    null), final; its None falls through."""
     try:
         from sift_common import resolve_case_dir
 
-        case_dir = (case_dir_resolver and case_dir_resolver()) or resolve_case_dir()
+        found = case_dir_resolver() if case_dir_resolver else None
+        case_dir = resolve_case_dir() if found is None else found
         case = Path(case_dir).name or None
         kept = {
             k: v[:_ARG_CHARS] if isinstance(v, str) else v

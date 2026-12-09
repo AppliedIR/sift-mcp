@@ -192,12 +192,14 @@ class AuditWriter:
     ) -> CaseResolution:
         """This call's case, taken once (a caller may take it at the start and
         pass it back): `case_dir` ("" for none) > the server's own case
-        resolver > VHIR_CASE_DIR > the active case pointer. An explicit
-        audit_dir, else VHIR_AUDIT_DIR, is where its entries go instead."""
+        resolver > VHIR_CASE_DIR > the active case pointer. The resolver's ""
+        is no case, final; its None falls through. An explicit audit_dir,
+        else VHIR_AUDIT_DIR, is where its entries go instead."""
         if isinstance(case_dir, CaseResolution):
             return case_dir
         if case_dir is None and self._case_dir_resolver:
-            case_dir = self._case_dir_resolver() or None
+            found = self._case_dir_resolver()
+            case_dir = None if found is None else found
         if case_dir is None:
             res = resolve_active_case()
         else:
