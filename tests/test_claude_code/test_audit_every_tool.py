@@ -48,11 +48,11 @@ def _home(tmp_path, case=True):
     return c
 
 
-def _hook(tmp_path, payload):
+def _hook(tmp_path, payload, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("VHIR_")}
     env.update(HOME=str(tmp_path), VHIR_EXAMINER="tester")
     return subprocess.run(
-        ["/bin/sh", str(HOOK)], input=json.dumps(payload), capture_output=True,
+        ["/bin/sh", str(HOOK), *args], input=json.dumps(payload), capture_output=True,
         text=True, env=env, cwd=tmp_path, timeout=30,
     )  # fmt: skip
 
@@ -341,6 +341,43 @@ def test_the_model_is_told_once_per_session(tmp_path, state):
     assert reason in out["additionalContext"]
     assert _hook(tmp_path, READ).stdout == ""  # the same session: once
     assert _hook(tmp_path, READ | {"session_id": "s2"}).stdout != ""  # a new one
+
+
+def test_on_the_sift_the_notice_says_nothing_is_recorded_in_a_case(tmp_path):
+    """The SIFT's own settings run the hook with no argument: with no case
+    there, no call of the session reaches a case, and activating one is the
+    fix."""
+    _home(tmp_path, case=False)
+    text = json.loads(_hook(tmp_path, READ).stdout)["hookSpecificOutput"]
+    said = text["additionalContext"]
+    assert "this Read call was not recorded in a case audit trail" in said
+    assert "(no active case is set)" in said
+    assert "nothing this session does is recorded in a case" in said
+    assert "case_activate" in said and "vhir case activate" in said
+    assert "on the SIFT" not in said
+
+
+@pytest.mark.parametrize("payload", [BASH, READ, GATEWAY], ids=["Bash", "Read", "mcp"])
+def test_on_a_remote_client_the_notice_says_only_its_own_actions_stay_local(
+    tmp_path, payload
+):
+    """A client machine's settings run the hook with --remote: the case is on
+    the SIFT, whose servers record Valhuntir's tool calls. The notice says
+    this machine's own actions stay local, and never that the calls aren't
+    recorded or that activating a case here would help."""
+    _home(tmp_path, case=False)
+    out = json.loads(_hook(tmp_path, payload, "--remote").stdout)
+    said = out["hookSpecificOutput"]["additionalContext"]
+    assert said == (
+        "Valhuntir audit: this machine's own actions (shell, files, web) are "
+        "logged locally in ~/.vhir/logs/no-case-audit.jsonl, not in the case; "
+        "Valhuntir tool calls are recorded in the case on the SIFT. "
+        "(This notice is shown once per session.)"
+    )
+    assert "not recorded" not in said and "activate" not in said.lower()
+    (e,) = _lines(_no_case_log(tmp_path))  # the line itself is as on the SIFT
+    assert e["case"] is None and e["tool"] == payload["tool_name"]
+    assert _hook(tmp_path, payload, "--remote").stdout == ""  # once per session
 
 
 def test_a_failed_call_tells_the_model_too(tmp_path):

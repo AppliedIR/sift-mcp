@@ -20,6 +20,9 @@
 # ~/.vhir/logs/lookups.jsonl, with or without a case.
 # With no case to write to, the line goes to ~/.vhir/logs/no-case-audit.jsonl
 # with "case": null and the reason, and the model is told once per session.
+# With --remote (a client machine's settings): the case lives on the SIFT,
+# whose servers record Valhuntir's tool calls; the notice says only this
+# machine's own actions stay local.
 # One Python process per event (isolated, -I). Never exits 2 (that would block).
 PROG=$(
     cat <<'PY'
@@ -28,6 +31,7 @@ import datetime, hashlib, json, os, sys, time
 HOOK_DIR = os.path.dirname(sys.argv[1])
 ARGS = sys.argv[2:]
 CLIENT = ARGS[1] if len(ARGS) > 1 and ARGS[0] == "--client" and ARGS[1] else "claude-code"
+REMOTE = "--remote" in ARGS  # a client machine: the case lives on the SIFT
 MAX = 2000
 B32 = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford, for the ULID
 AUDIT_FILE = "claude-code.jsonl"  # in the case's audit folder: the only case file written
@@ -278,6 +282,13 @@ def first_no_case_notice(session):
 
 
 def no_case_notice(tool, reason):
+    if REMOTE:  # Valhuntir's servers record their calls in the SIFT's case
+        return (
+            "Valhuntir audit: this machine's own actions (shell, files, web) are "
+            "logged locally in ~/.vhir/logs/no-case-audit.jsonl, not in the case; "
+            "Valhuntir tool calls are recorded in the case on the SIFT. "
+            "(This notice is shown once per session.)"
+        )
     return (
         f"Valhuntir audit: this {tool or 'tool'} call was not recorded in a case "
         f"audit trail ({reason}). Its audit line went to "
