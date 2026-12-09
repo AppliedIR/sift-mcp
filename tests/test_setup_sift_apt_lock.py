@@ -16,7 +16,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from setup_sift_script import SCRIPT, apt_helpers, top_level
+from setup_sift_script import (
+    SCRIPT,
+    address_helpers,
+    apt_helpers,
+    fake_box,
+    make_cert,
+    top_level,
+)
 
 REPO = SCRIPT.parent
 TEXT = SCRIPT.read_text()
@@ -241,6 +248,79 @@ def test_a_join_code_that_wasnt_made_is_a_named_install_error(tmp_path, which):
     assert ("Windows" in errs[0]) == (which == "WIN_JOIN")
     assert "vhir setup join-code" in errs[0]
     assert lines[-1] == "errors=1"
+
+
+# each join code's step shows one wait line on screen, made or not
+WAIT_LINE = re.compile(r"wait(?:s|ing) up to \d+ min")
+VHIR_STUB = (
+    "#!/bin/bash\n"
+    'n=$(cat "$STATE/joins" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$STATE/joins"\n'
+    'echo "Installing samba: waiting up to 10 min if another package manager'
+    ' is running..." >&2\n'
+    'if [[ $n == 1 ]]; then made=$CLIENT; else made=$WIN; fi\n'
+    'if [[ $made == yes ]]; then echo "Join code: ABCD-EFGH (expires in 2 hours)"; exit 0; fi\n'
+    'echo "$LOCK" >&2\n'
+    'echo "Error: Samba share setup failed: Failed to install samba" >&2\n'
+    "exit 1\n"
+)
+
+
+@pytest.mark.parametrize(
+    "step, made",
+    [("client", "yes"), ("client", "no"), ("windows", "yes"), ("windows", "no")],
+)
+def test_each_join_code_step_shows_one_wait_line(tmp_path, step, made):
+    (tmp_path / ".vhir").mkdir()
+    (tmp_path / ".vhir" / "network.yaml").write_text("static_ip: 203.0.113.9\n")
+    make_cert(tmp_path, "IP:203.0.113.9", "DNS:localhost", "IP:127.0.0.1")
+    python = fake_box(tmp_path / "box", routes={"4": "203.0.113.9"})
+    vhir = tmp_path / "venv" / "bin" / "vhir"
+    vhir.parent.mkdir(parents=True)
+    vhir.write_text(VHIR_STUB)
+    vhir.chmod(0o755)
+    start = TEXT.index("    # Detect host IP for join instructions")
+    script = tmp_path / "join.sh"
+    script.write_text(
+        "set -euo pipefail\nBOLD=; NC=\n"
+        'info() { echo "[INFO] $*"; }; warn() { echo "[WARN] $*"; }\n'
+        'prompt_yn() { echo "[ASK] $1"; [[ $ASK_WIN == yes ]]; }\n'
+        f'VENV_PYTHON="{python}"; VENV_DIR="{tmp_path / "venv"}"; AUTO_YES=false\n'
+        "GATEWAY_CONFIG=/nonexistent/gateway.yaml; GATEWAY_PORT=4508\n"
+        "GW_TLS=yes; GW_HOST=0.0.0.0; GATEWAY_READY=true\n"
+        + address_helpers()
+        + apt_helpers()
+        + TEXT[start : TEXT.index("\nfi\n", start) + 1]
+    )
+    windows = step == "windows"
+    out = subprocess.run(
+        ["/bin/bash", str(script)],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "STATE": str(tmp_path),
+            "LOCK": LOCK_LINE,
+            "CLIENT": "yes" if windows else made,
+            "WIN": made,
+            "ASK_WIN": "yes" if windows else "no",
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    screen = (out.stdout + out.stderr).splitlines()
+    asked = [i for i, ln in enumerate(screen) if ln.startswith("[ASK] ")]
+    if windows:
+        assert asked, screen
+        shown = screen[asked[0] + 1 :]
+    else:
+        shown = screen[: asked[0]] if asked else screen
+    waits = [ln for ln in shown if WAIT_LINE.search(ln)]
+    assert len(waits) == 1, shown
+    if made == "yes":
+        assert any("ABCD-EFGH" in ln for ln in shown), shown
+    else:
+        assert any(LOCK_LINE in ln for ln in shown), shown
 
 
 def test_the_installer_starts_with_no_step_failed():
