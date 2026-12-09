@@ -165,10 +165,9 @@ def _read(items: list[tuple[str, str]]) -> dict:
 
 def _bypass(value: str) -> str:
     """A bypass list with loopback in it, where backends reach the gateway and
-    OpenSearch; "*" alone when it lists "*", every host."""
+    OpenSearch. A "*" beside other hosts stays as written: urllib bypasses
+    every host only for a list that is exactly "*"."""
     hosts = {host.strip() for host in value.split(",")}
-    if "*" in hosts:
-        return "*"
     missing = [host for host in _LOOPBACK if host not in hosts]
     return ",".join(filter(None, [value, *missing]))
 
@@ -180,7 +179,8 @@ def _backend_env(config_env: dict | None) -> dict | None:
     goes as the gateway's own urllib reads its env, unless the config sets it,
     in any case of its name: then as urllib reads the config's names. Every
     host of every bypass list the config sets is kept; with none set there,
-    the gateway's list. Each value is passed under its two usual names alone."""
+    the gateway's list. A list that is exactly "*" bypasses every host and is
+    passed alone. Each value is passed under its two usual names alone."""
     env = None
     if config_env:
         vhir = {k: v for k, v in os.environ.items() if k.startswith("VHIR_")}
@@ -195,7 +195,9 @@ def _backend_env(config_env: dict | None) -> dict | None:
     if lists:
         hosts = (host.strip() for value in lists for host in value.split(","))
         proxies["no"] = ",".join(dict.fromkeys(filter(None, hosts)))
-    proxies["no"] = _bypass(proxies.get("no", ""))
+    else:
+        lists = [proxies.get("no", "")]
+    proxies["no"] = "*" if "*" in lists else _bypass(proxies.get("no", ""))
     for scheme, value in proxies.items():
         env[f"{scheme.upper()}_PROXY"] = env[f"{scheme}_proxy"] = value
     return env
