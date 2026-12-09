@@ -4,12 +4,14 @@ The MCP SDK starts a backend with only its default set of variables (HOME,
 PATH and a few more) plus the config env, so a proxy the gateway runs with
 never reaches the backend: on a proxy-only SIFT a backend that fetches (a
 memory ingest's symbol download) goes direct and is refused. The gateway
-passes HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY, in any case (as its
-own urllib reads them), on both branches (with and without a config env); a
-config value wins, and a name the config sets in one case takes the gateway's
-value of that name in no case; every bypass list the config sets is kept;
-loopback always bypasses the proxy; nothing else of the gateway's env is
-passed.
+passes its HTTP, HTTPS, ALL and NO proxy settings, on both branches (with and
+without a config env), as its own urllib reads them (any case of the names,
+in env order, an empty one unsetting its scheme), under the two canonical
+names alone (HTTPS_PROXY and https_proxy, and so on), with one value each. A
+scheme the config sets, in any case, takes the config's value; every bypass
+list the config sets is merged; loopback always bypasses the proxy, unless
+the list is "*"; nothing else of the gateway's env is passed. With no proxy
+in the gateway's env, the backend's env is today's.
 
 Each row starts a real stdio child that reports its environment, and the
 routing its own urllib sees, in its instructions; nothing of the SDK is
@@ -59,6 +61,8 @@ PLANTED = {"GATEWAY_ONLY_PLANT": "not for backends"}
 
 SCHEMES = ("http", "https", "all")
 HOSTS = ("corp.example", "b.example", "inherited.example")
+LOOPBACK_HOSTS = tuple(LOOPBACK.split(","))
+ALL_HOSTS = HOSTS + LOOPBACK_HOSTS
 
 
 def _routing():
@@ -66,7 +70,7 @@ def _routing():
     bypass it, as its urllib reads its env."""
     proxies = urllib.request.getproxies()
     routing = {scheme: proxies.get(scheme) for scheme in SCHEMES}
-    for host in HOSTS:
+    for host in ALL_HOSTS:
         routing[host] = bool(urllib.request.proxy_bypass_environment(host))
     return routing
 
@@ -75,7 +79,7 @@ def _routing():
 CHILD = f"""
 import json, os, urllib.request
 from mcp.server.fastmcp import FastMCP
-SCHEMES, HOSTS = {SCHEMES!r}, {HOSTS!r}
+SCHEMES, ALL_HOSTS = {SCHEMES!r}, {ALL_HOSTS!r}
 {inspect.getsource(_routing)}
 report = {{"env": dict(os.environ), "routing": _routing(), "pid": os.getpid()}}
 FastMCP("env", instructions=json.dumps(report)).run()
@@ -83,11 +87,33 @@ FastMCP("env", instructions=json.dumps(report)).run()
 
 
 def _route(proxy, scheme="https", direct=()):
-    """The routing a row expects: one scheme's proxy, these hosts direct."""
-    return {**dict.fromkeys(SCHEMES), scheme: proxy, **{h: h in direct for h in HOSTS}}
+    """The routing a row expects: one scheme's proxy, these hosts direct, and
+    loopback direct."""
+    hosts = {host: host in direct for host in HOSTS}
+    return {**dict.fromkeys(SCHEMES), scheme: proxy, **hosts, **_loopback(True)}
 
 
-# A row's 4th item: the child's routing also equals the gateway's own
+def _loopback(direct):
+    return dict.fromkeys(LOOPBACK_HOSTS, direct)
+
+
+def _canon(no=LOOPBACK, **schemes):
+    """The proxy env a backend gets: each scheme's value under its two
+    canonical names, and the bypass list under NO_PROXY and no_proxy."""
+    values = {**schemes, "no": no}
+    return {
+        name: value
+        for scheme, value in values.items()
+        for name in (f"{scheme.upper()}_PROXY", f"{scheme}_proxy")
+    }
+
+
+def _beyond_loopback(routing):
+    return {k: v for k, v in routing.items() if k not in LOOPBACK_HOSTS}
+
+
+# A row's 4th item: the child's routing also equals the gateway's own,
+# loopback aside
 SAME = "the gateway's own routing"
 
 ROWS = [
@@ -99,9 +125,9 @@ ROWS = [
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    **EVERY_PROXY,
-                    "NO_PROXY": "corp.example," + LOOPBACK,
-                    "no_proxy": "corp.example," + LOOPBACK,
+                    **_canon(
+                        "corp.example," + LOOPBACK, http=PROXY, https=PROXY, all=PROXY
+                    ),
                 },
             )
         ],
@@ -111,11 +137,7 @@ ROWS = [
         [
             (
                 {**EVERY_PROXY, "no_proxy": "corp.example"},
-                {
-                    **EVERY_PROXY,
-                    "NO_PROXY": "corp.example," + LOOPBACK,
-                    "no_proxy": "corp.example," + LOOPBACK,
-                },
+                _canon("corp.example," + LOOPBACK, http=PROXY, https=PROXY, all=PROXY),
             )
         ],
     ),
@@ -124,13 +146,7 @@ ROWS = [
         [
             (
                 {"HTTPS_PROXY": PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "HTTPS_PROXY": CONFIG_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=CONFIG_PROXY)},
             )
         ],
     ),
@@ -139,17 +155,11 @@ ROWS = [
         [
             (
                 {"HTTPS_PROXY": PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "HTTPS_PROXY": PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=PROXY)},
             )
         ],
     ),
-    (  # appended to each, never replacing it
+    (  # loopback appended to the list the gateway's urllib reads
         CONFIG,
         [
             (
@@ -161,21 +171,16 @@ ROWS = [
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    "https_proxy": PROXY,
-                    "NO_PROXY": "corp.example,localhost,127.0.0.1,::1",
-                    "no_proxy": "::1, lower.example,localhost,127.0.0.1",
+                    **_canon("::1, lower.example,localhost,127.0.0.1", https=PROXY),
                 },
+                _route(PROXY),
+                SAME,
             )
         ],
     ),
     (
         None,
-        [
-            (
-                {"ALL_PROXY": PROXY, "NO_PROXY": LOOPBACK},
-                {"ALL_PROXY": PROXY, "NO_PROXY": LOOPBACK, "no_proxy": LOOPBACK},
-            )
-        ],
+        [({"ALL_PROXY": PROXY, "NO_PROXY": LOOPBACK}, _canon(all=PROXY))],
     ),
     (  # no proxy, today's env exactly
         CONFIG,
@@ -189,28 +194,40 @@ ROWS = [
         {**CONFIG, "NO_PROXY": "corp.example"},
         [({}, {"CONFIG_SET": "1", **CONTROL, "NO_PROXY": "corp.example"})],
     ),
+    (  # the config's own proxy and bypass spellings, all as written
+        {
+            **CONFIG,
+            "HTTPS_PROXY": CONFIG_PROXY,
+            "NO_PROXY": "b.example",
+            "No_Proxy": "corp.example",
+        },
+        [
+            (
+                {},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "HTTPS_PROXY": CONFIG_PROXY,
+                    "NO_PROXY": "b.example",
+                    "No_Proxy": "corp.example",
+                },
+            )
+        ],
+    ),
+    (  # proxy names in the gateway's env, every one empty
+        None,
+        [({"https_proxy": "", "NO_PROXY": ""}, {})],
+    ),
     (  # a restart sees the gateway's new value
         {**CONFIG},
         [
             (
                 {"HTTPS_PROXY": PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "HTTPS_PROXY": PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=PROXY)},
             ),
             (
                 {"HTTPS_PROXY": NEW_PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "HTTPS_PROXY": NEW_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=NEW_PROXY)},
             ),
         ],
     ),
@@ -219,56 +236,26 @@ ROWS = [
         [
             (
                 {"HTTPS_PROXY": SECRET_PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "HTTPS_PROXY": SECRET_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=SECRET_PROXY)},
             )
         ],
     ),
     (
         None,
-        [
-            (
-                {"HTTPS_PROXY": SECRET_PROXY},
-                {
-                    "HTTPS_PROXY": SECRET_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
-            )
-        ],
+        [({"HTTPS_PROXY": SECRET_PROXY}, _canon(https=SECRET_PROXY))],
     ),
     (  # a percent-encoded password, in no form
         CONFIG,
         [
             (
                 {"HTTPS_PROXY": ENCODED_PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "HTTPS_PROXY": ENCODED_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=ENCODED_PROXY)},
             )
         ],
     ),
     (
         None,
-        [
-            (
-                {"http_proxy": ENCODED_PROXY},
-                {
-                    "http_proxy": ENCODED_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
-            )
-        ],
+        [({"http_proxy": ENCODED_PROXY}, _canon(http=ENCODED_PROXY))],
     ),
     # a name the config sets, in either case, keeps the config's
     # value alone; each row also asserts the routing the child's urllib sees
@@ -277,13 +264,7 @@ ROWS = [
         [
             (
                 {"https_proxy": PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "HTTPS_PROXY": CONFIG_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=CONFIG_PROXY)},
                 _route(CONFIG_PROXY),
             )
         ],
@@ -293,13 +274,7 @@ ROWS = [
         [
             (
                 {"HTTPS_PROXY": PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "https_proxy": CONFIG_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=CONFIG_PROXY)},
                 _route(CONFIG_PROXY),
             )
         ],
@@ -312,9 +287,7 @@ ROWS = [
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    "HTTPS_PROXY": PROXY,
-                    "NO_PROXY": "corp.example," + LOOPBACK,
-                    "no_proxy": "corp.example," + LOOPBACK,
+                    **_canon("corp.example," + LOOPBACK, https=PROXY),
                 },
                 _route(PROXY, direct=["corp.example"]),
             )
@@ -328,9 +301,7 @@ ROWS = [
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    "HTTPS_PROXY": PROXY,
-                    "NO_PROXY": "corp.example," + LOOPBACK,
-                    "no_proxy": "corp.example," + LOOPBACK,
+                    **_canon("corp.example," + LOOPBACK, https=PROXY),
                 },
                 _route(PROXY, direct=["corp.example"]),
             )
@@ -344,10 +315,7 @@ ROWS = [
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    "HTTPS_PROXY": PROXY,
-                    "No_Proxy": "corp.example",
-                    "NO_PROXY": "corp.example," + LOOPBACK,
-                    "no_proxy": "corp.example," + LOOPBACK,
+                    **_canon("corp.example," + LOOPBACK, https=PROXY),
                 },
                 _route(PROXY, direct=["corp.example"]),
             )
@@ -358,13 +326,7 @@ ROWS = [
         [
             (
                 {"http_proxy": PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "HTTP_PROXY": CONFIG_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(http=CONFIG_PROXY)},
                 _route(CONFIG_PROXY, "http"),
             )
         ],
@@ -374,13 +336,7 @@ ROWS = [
         [
             (
                 {"ALL_PROXY": PROXY},
-                {
-                    "CONFIG_SET": "1",
-                    **CONTROL,
-                    "all_proxy": CONFIG_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
-                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(all=CONFIG_PROXY)},
                 _route(CONFIG_PROXY, "all"),
             )
         ],
@@ -395,10 +351,7 @@ ROWS = [
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    "HTTPS_PROXY": PROXY,
-                    "No_Proxy": "corp.example",
-                    "NO_PROXY": "b.example,corp.example," + LOOPBACK,
-                    "no_proxy": "b.example,corp.example," + LOOPBACK,
+                    **_canon("b.example,corp.example," + LOOPBACK, https=PROXY),
                 },
                 _route(PROXY, direct=["b.example", "corp.example"]),
             )
@@ -413,11 +366,7 @@ ROWS = [
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    "HTTPS_PROXY": PROXY,
-                    "No_Proxy": "corp.example",
-                    "nO_pRoXy": "corp.example, b.example",
-                    "NO_PROXY": "corp.example,b.example," + LOOPBACK,
-                    "no_proxy": "corp.example,b.example," + LOOPBACK,
+                    **_canon("corp.example,b.example," + LOOPBACK, https=PROXY),
                 },
                 _route(PROXY, direct=["corp.example", "b.example"]),
             )
@@ -430,12 +379,7 @@ ROWS = [
         [
             (
                 {"HTTPS_PROXY": PROXY, "No_Proxy": "corp.example"},
-                {
-                    "HTTPS_PROXY": PROXY,
-                    "No_Proxy": "corp.example",
-                    "NO_PROXY": "corp.example," + LOOPBACK,
-                    "no_proxy": "corp.example," + LOOPBACK,
-                },
+                _canon("corp.example," + LOOPBACK, https=PROXY),
                 _route(PROXY, direct=["corp.example"]),
                 SAME,
             )
@@ -449,9 +393,7 @@ ROWS = [
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    "Https_Proxy": PROXY,
-                    "NO_PROXY": "inherited.example," + LOOPBACK,
-                    "no_proxy": "inherited.example," + LOOPBACK,
+                    **_canon("inherited.example," + LOOPBACK, https=PROXY),
                 },
                 _route(PROXY, direct=["inherited.example"]),
                 SAME,
@@ -467,12 +409,7 @@ ROWS = [
                     "NO_PROXY": "b.example",
                     "No_proxy": "corp.example",
                 },
-                {
-                    "HTTPS_PROXY": PROXY,
-                    "NO_PROXY": "b.example," + LOOPBACK,
-                    "No_proxy": "corp.example",
-                    "no_proxy": "corp.example," + LOOPBACK,
-                },
+                _canon("corp.example," + LOOPBACK, https=PROXY),
                 _route(PROXY, direct=["corp.example"]),
                 SAME,
             )
@@ -483,14 +420,123 @@ ROWS = [
         [
             (
                 {"Https_Proxy": PROXY},
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=CONFIG_PROXY)},
+                _route(CONFIG_PROXY),
+            )
+        ],
+    ),
+    # "*" bypasses every host, passed alone
+    (
+        None,
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "NO_PROXY": "*"},
+                _canon("*", https=PROXY),
+                _route(PROXY, direct=HOSTS),
+                SAME,
+            )
+        ],
+    ),
+    (
+        {**CONFIG, "NO_PROXY": "*"},
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "no_proxy": "inherited.example"},
+                {"CONFIG_SET": "1", **CONTROL, **_canon("*", https=PROXY)},
+                _route(PROXY, direct=HOSTS),
+            )
+        ],
+    ),
+    (  # a "*" entry in one of the config's lists
+        {**CONFIG, "NO_PROXY": "b.example", "No_Proxy": "*"},
+        [
+            (
+                {"HTTPS_PROXY": PROXY},
+                {"CONFIG_SET": "1", **CONTROL, **_canon("*", https=PROXY)},
+                _route(PROXY, direct=HOSTS),
+            )
+        ],
+    ),
+    # an empty https_proxy unsets the scheme: direct, as the gateway
+    (
+        None,
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "https_proxy": ""},
+                _canon(),
+                _route(None),
+                SAME,
+            )
+        ],
+    ),
+    (
+        CONFIG,
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "https_proxy": "", "ALL_PROXY": PROXY},
+                {"CONFIG_SET": "1", **CONTROL, **_canon(all=PROXY)},
+                _route(PROXY, "all"),
+                SAME,
+            )
+        ],
+    ),
+    # names ending in "_proxy" win, the last in env order; loopback
+    # stays direct either way
+    (
+        None,
+        [
+            (
+                {
+                    "HTTPS_PROXY": PROXY,
+                    "no_proxy": "localhost",
+                    "No_proxy": "corp.example",
+                },
+                _canon("corp.example," + LOOPBACK, https=PROXY),
+                _route(PROXY, direct=["corp.example"]),
+                SAME,
+            )
+        ],
+    ),
+    (
+        None,
+        [
+            (
+                {
+                    "HTTPS_PROXY": PROXY,
+                    "No_proxy": "corp.example",
+                    "no_proxy": "localhost",
+                },
+                _canon(LOOPBACK, https=PROXY),
+                _route(PROXY),
+                SAME,
+            )
+        ],
+    ),
+    (  # config no_proxy then No_proxy, both merged
+        {**CONFIG, "no_proxy": "b.example", "No_proxy": "corp.example"},
+        [
+            (
+                {"HTTPS_PROXY": PROXY},
                 {
                     "CONFIG_SET": "1",
                     **CONTROL,
-                    "https_proxy": CONFIG_PROXY,
-                    "NO_PROXY": LOOPBACK,
-                    "no_proxy": LOOPBACK,
+                    **_canon("b.example,corp.example," + LOOPBACK, https=PROXY),
                 },
-                _route(CONFIG_PROXY),
+                _route(PROXY, direct=["b.example", "corp.example"]),
+            )
+        ],
+    ),
+    (  # and in the other order
+        {**CONFIG, "No_proxy": "corp.example", "no_proxy": "b.example"},
+        [
+            (
+                {"HTTPS_PROXY": PROXY},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    **_canon("corp.example,b.example," + LOOPBACK, https=PROXY),
+                },
+                _route(PROXY, direct=["b.example", "corp.example"]),
             )
         ],
     ),
@@ -505,6 +551,8 @@ IDS = [
     "006 no proxy, config env as before",
     "006 no proxy, no config env as before",
     "006 no proxy, config NO_PROXY as before",
+    "006 no proxy, config proxy and bypass spellings as before",
+    "006 gateway proxy names all empty, as before",
     "009 restart sees the new value",
     "010 credential in no log, config env",
     "010 credential in no log, no config env",
@@ -523,11 +571,21 @@ IDS = [
     "014 gateway Https_Proxy, as the gateway routes",
     "014 gateway NO_PROXY and No_proxy, as the gateway routes",
     "014 config https_proxy, gateway Https_Proxy",
+    "015 gateway NO_PROXY=*, every host direct",
+    "015 config NO_PROXY=*, every host direct",
+    "015 config * in one of two lists, every host direct",
+    "015 gateway empty https_proxy, direct as the gateway",
+    "015 gateway empty https_proxy, config env, all_proxy kept",
+    "015 gateway no_proxy then No_proxy",
+    "015 gateway No_proxy then no_proxy",
+    "015 config no_proxy then No_proxy, both merged",
+    "015 config No_proxy then no_proxy, both merged",
 ]
 
 
 def _set_gateway_env(gateway_env, monkeypatch):
-    """The gateway's env holds these proxy names alone, in any case."""
+    """The gateway's env holds these proxy names alone, in any case, in this
+    order."""
     for name in [n for n in os.environ if n.lower() in NAMES]:
         monkeypatch.delenv(name)
     for name, value in gateway_env.items():
@@ -548,11 +606,9 @@ async def _envs(backend, steps, monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize("config_env, steps", ROWS, ids=IDS)
-def test_a_backend_gets_the_gateway_s_proxy_settings(
-    config_env, steps, tmp_path, monkeypatch, caplog, capfd
-):
-    caplog.set_level(logging.DEBUG)
+def _start(config_env, steps, tmp_path, monkeypatch):
+    """Start a backend with this config env once per step's gateway env: what
+    each start saw, and the config as it was before and after."""
     for name in [n for n in os.environ if n.startswith("VHIR_")]:
         monkeypatch.delenv(name)
     for name, value in {**CONTROL, **PLANTED}.items():
@@ -563,8 +619,17 @@ def test_a_backend_gets_the_gateway_s_proxy_settings(
     if config_env is not None:
         config["env"] = dict(config_env)
     stored = copy.deepcopy(config)
-
     seen = asyncio.run(_envs(create_backend("probe", config), steps, monkeypatch))
+    return seen, stored, config
+
+
+@pytest.mark.parametrize("config_env, steps", ROWS, ids=IDS)
+def test_a_backend_gets_the_gateway_s_proxy_settings(
+    config_env, steps, tmp_path, monkeypatch, caplog, capfd
+):
+    caplog.set_level(logging.DEBUG)
+
+    seen, stored, config = _start(config_env, steps, tmp_path, monkeypatch)
 
     for (default, report, gateway), step in zip(seen, steps, strict=True):
         child, expected = report["env"], step[1]
@@ -572,7 +637,7 @@ def test_a_backend_gets_the_gateway_s_proxy_settings(
             assert report["routing"] == step[2]
         if len(step) > 3:  # and the gateway's own go the same way
             assert step[3] == SAME
-            assert gateway == report["routing"]
+            assert _beyond_loopback(gateway) == _beyond_loopback(report["routing"])
         # Python sets LC_CTYPE in its own env when started with none (the C
         # locale is coerced): measured, the child's own doing
         if "LC_CTYPE" not in default:
@@ -581,6 +646,102 @@ def test_a_backend_gets_the_gateway_s_proxy_settings(
         assert child == {**default, **expected}
     assert config == stored
     _no_secret([env for env, *_ in steps], tmp_path, caplog, capfd)
+
+
+# Over the spellings, both env orders: upper, lower, mixed (ending in
+# "_proxy", which urllib's second pass reads, or not), empty and "*". Each
+# case adds two entries, in one order, after the gateway's HTTPS_PROXY
+GATEWAY_ITEMS = [
+    ("https_proxy", "http://lower.example:3128"),
+    ("Https_proxy", "http://mixed.example:3128"),
+    ("Https_Proxy", "http://mixed-case.example:3128"),
+    ("https_proxy", ""),
+    ("Https_proxy", ""),
+    ("NO_PROXY", "b.example"),
+    ("no_proxy", "corp.example"),
+    ("No_proxy", "inherited.example"),
+    ("No_Proxy", "b.example"),
+    ("no_proxy", ""),
+    ("NO_PROXY", "*"),
+    ("no_proxy", "*"),
+]
+# With a config override: the config's entries, in one order; the gateway's
+# own proxy and bypass list must not show through
+CONFIG_ITEMS = [
+    ("HTTPS_PROXY", "http://config-upper.example:8080"),
+    ("https_proxy", "http://config-lower.example:8080"),
+    ("Https_proxy", "http://config-mixed.example:8080"),
+    ("Https_Proxy", "http://config-mixed-case.example:8080"),
+    ("NO_PROXY", "b.example"),
+    ("no_proxy", "corp.example"),
+    ("No_proxy", "b.example"),
+    ("No_Proxy", "corp.example"),
+    ("NO_PROXY", "*"),
+    ("No_proxy", "*"),
+]
+CONFIG_GATEWAY = {
+    "HTTPS_PROXY": PROXY,
+    "ALL_PROXY": PROXY,
+    "no_proxy": "inherited.example",
+}
+
+
+def _pairs(items):
+    pairs = [(a, b) for a in items for b in items if a[0] != b[0]]
+    ids = [
+        " then ".join(f"{n}={v.removeprefix('http://') or 'empty'}" for n, v in p)
+        for p in pairs
+    ]
+    return {"argvalues": pairs, "ids": ids}
+
+
+def _canonical_only(child):
+    """Only the two canonical names of each proxy setting, with one value."""
+    names = {name for name in child if name.lower() in NAMES}
+    assert names <= set(NAMES), names
+    for name in names:
+        assert child.get(name.upper()) == child.get(name.lower()), name
+
+
+@pytest.mark.parametrize("first, second", **_pairs(GATEWAY_ITEMS))
+def test_a_backend_routes_as_the_gateway(first, second, tmp_path, monkeypatch):
+    gateway_env = dict([("HTTPS_PROXY", PROXY), first, second])
+
+    [(_, report, gateway)] = _start(None, [(gateway_env,)], tmp_path, monkeypatch)[0]
+
+    assert _beyond_loopback(report["routing"]) == _beyond_loopback(gateway)
+    assert report["routing"] == {**report["routing"], **_loopback(True)}
+    _canonical_only(report["env"])
+
+
+def _config_routing(config, gateway_routing, monkeypatch):
+    """The routing a config override gives. A scheme the
+    config sets goes as urllib reads the config's own names; with a bypass list
+    in any config spelling, a host goes direct if any of them lists it."""
+    _set_gateway_env(config, monkeypatch)
+    own = urllib.request.getproxies_environment()
+    expected = dict(gateway_routing)
+    for scheme in SCHEMES:
+        if any(name.lower() == f"{scheme}_proxy" for name in config):
+            expected[scheme] = own.get(scheme)
+    lists = [value for name, value in config.items() if name.lower() == "no_proxy"]
+    if lists:
+        for host in HOSTS:
+            bypass = urllib.request.proxy_bypass_environment
+            expected[host] = any(bypass(host, {"no": value}) for value in lists)
+    return {**expected, **_loopback(True)}
+
+
+@pytest.mark.parametrize("first, second", **_pairs(CONFIG_ITEMS))
+def test_a_config_override_wins_in_any_order(first, second, tmp_path, monkeypatch):
+    config_env = dict([first, second])
+
+    [(_, report, gateway)] = _start(
+        {**CONFIG, **config_env}, [(CONFIG_GATEWAY,)], tmp_path, monkeypatch
+    )[0]
+
+    assert report["routing"] == _config_routing(config_env, gateway, monkeypatch)
+    _canonical_only(report["env"])
 
 
 def _no_secret(envs, tmp_path, caplog, capfd, *texts):
