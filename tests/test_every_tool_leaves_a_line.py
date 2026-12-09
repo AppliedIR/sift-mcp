@@ -1,22 +1,33 @@
-"""Every tool of forensic-mcp, case-mcp and report-mcp leaves a line: one in
-the case audit (the server's AuditWriter: audit.record or audit.log), or,
-for a read that records nothing in the case, one in
+"""Every tool of forensic-mcp, case-mcp, report-mcp and sift-mcp leaves a
+line: one in the case audit (the server's AuditWriter: audit.record or
+audit.log), or, for a read that records nothing in the case, one in
 ~/.vhir/logs/lookups.jsonl naming the case (sift-common's log_lookup,
 through the server's _lookup). vhir's audit summary matches the AI client's
 line for a call to one of those; a tool with neither would read as a call
 that never reached its server.
 
 The tools come from each server's own registry, not a list: a tool added
-without either line fails here. A read tool's lookup line is also checked by
-calling it, in a case of the test's own.
+without either line fails here. The servers not walked:
+- opencti-mcp, windows-triage-mcp and forensic-rag-mcp register their tools
+  through one call_tool dispatcher, not a function per tool; that dispatcher
+  writes the case line for every call (opencti_mcp/server.py _wrap_response,
+  windows_triage/server.py and rag_mcp/server.py audit.record).
+- sift-gateway has no tools of its own: it serves the backends' tools.
+- opensearch-mcp and wintools-mcp are in other repositories.
+
+A read tool's lookup line is also checked by calling it in a case of the
+test's own, with a reply that is the read's own (not an error), naming the
+case the server's own audit lines go to.
 """
 
 from __future__ import annotations
 
 import ast
+import asyncio
 import inspect
 import json
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -28,11 +39,13 @@ def _servers():
     from case_mcp.server import create_server as case_server
     from forensic_mcp.server import create_server as forensic_server
     from report_mcp.server import create_server as report_server
+    from sift_mcp.server import create_server as sift_server
 
     return {
         "forensic-mcp": forensic_server(reference_mode="tools"),  # every tool
         "case-mcp": case_server(),
         "report-mcp": report_server(),
+        "sift-mcp": sift_server(),
     }
 
 
@@ -78,6 +91,7 @@ def test_the_walk_sees_every_server_s_tools():
     assert {"get_findings", "add_todo", "get_rules"} <= seen["forensic-mcp"]
     assert {"case_status", "case_init", "audit_summary"} <= seen["case-mcp"]
     assert {"get_case_metadata", "save_report"} <= seen["report-mcp"]
+    assert {"run_command", "get_sift_run", "list_available_tools"} <= seen["sift-mcp"]
 
 
 # The reads that record nothing in the case, called with their defaults
@@ -97,27 +111,86 @@ READS = [
 ]
 
 
+def _new_case(cases: Path, name: str) -> Path:
+    from vhir_cli.main import _case_init_data
+
+    _case_init_data(name, "tester", cases_dir=cases, case_id=name)
+    return cases / name
+
+
 @pytest.fixture
-def case(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    c = tmp_path / "cases" / "INC-7"
-    (c / "audit").mkdir(parents=True)
-    (c / "CASE.yaml").write_text("case_id: INC-7\nname: INC-7\n")
-    (home / ".vhir").mkdir(parents=True)
-    (home / ".vhir" / "active_case").write_text(str(c) + "\n")
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("VHIR_CASE_DIR", str(c))
+def cases(tmp_path, monkeypatch):
+    """Two real cases. The active-case pointer is the suite's (the servers
+    read it under the suite's HOME, fixed when they're imported) and names
+    INC-7; VHIR_CASE_DIR is unset, or names INC-8 (`differ`)."""
+    root = tmp_path / "cases"
+    root.mkdir()
+    seven, eight = _new_case(root, "INC-7"), _new_case(root, "INC-8")
+    pointer = Path.home() / ".vhir" / "active_case"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_text(str(seven) + "\n")  # the suite's conftest removes it
+    monkeypatch.setenv("VHIR_CASES_DIR", str(root))
     monkeypatch.setenv("VHIR_EXAMINER", "tester")
-    return home, c
+    monkeypatch.delenv("VHIR_CASE_DIR", raising=False)
+    monkeypatch.delenv("VHIR_AUDIT_DIR", raising=False)
+    return seven, eight
 
 
+def _lookups_after(call):
+    """The lookups lines `call` adds (the log is the suite's HOME's)."""
+    log = Path.home() / ".vhir" / "logs" / "lookups.jsonl"
+    before = len(log.read_text().splitlines()) if log.exists() else 0
+    reply = call()
+    lines = [json.loads(x) for x in log.read_text().splitlines()[before:]]
+    return reply, lines
+
+
+def _errored(reply) -> bool:
+    if isinstance(reply, dict):
+        return "error" in reply
+    return isinstance(reply, list) and any(
+        isinstance(x, dict) and "error" in x for x in reply
+    )
+
+
+@pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])
 @pytest.mark.parametrize(("server", "name"), READS, ids=[f"{s}:{t}" for s, t in READS])
-def test_a_read_writes_its_lookup_line_naming_the_case(case, server, name):
-    home, c = case
-    tools = {t.name: t for t in _servers()[server]._tool_manager.list_tools()}
-    tools[name].fn()
-    log = home / ".vhir" / "logs" / "lookups.jsonl"
-    lines = [json.loads(x) for x in log.read_text().splitlines()]
-    mine = [e for e in lines if e["lookup"] == name]
-    assert len(mine) == 1, lines
-    assert (mine[0]["source"], mine[0]["case"]) == (server, "INC-7")
+def test_a_read_writes_its_lookup_line_naming_its_servers_case(
+    cases, monkeypatch, server, name, differ
+):
+    """With VHIR_CASE_DIR naming another case than the pointer, each server's
+    lookup line still names the case its own audit lines go to (case-mcp and
+    forensic-mcp: the pointer; report-mcp: VHIR_CASE_DIR first)."""
+    seven, eight = cases
+    if differ:
+        monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
+    s = _servers()[server]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+    reply, lines = _lookups_after(tool.fn)
+    assert not _errored(reply), reply  # the read itself, not its error path
+    expected = Path(s._audit.resolve().path).name
+    assert expected == ("INC-8" if differ and server == "report-mcp" else "INC-7")
+    assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
+        (server, name, expected)
+    ], lines
+
+
+@pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])
+def test_each_poll_of_a_sift_run_writes_its_lookup_line(cases, monkeypatch, differ):
+    """get_sift_run writes no case line (the run's line is run_command's):
+    each poll writes one lookup line, naming the case sift-mcp's lines go to."""
+    seven, eight = cases
+    if differ:
+        monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
+    from sift_common.audit import AuditWriter
+
+    s = _servers()["sift-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["get_sift_run"]
+    # sift-mcp's writer has no resolver of its own: VHIR_CASE_DIR, then the pointer
+    expected = Path(AuditWriter(mcp_name="sift-mcp").resolve().path).name
+    assert expected == ("INC-8" if differ else "INC-7")
+    for _ in range(2):
+        _, lines = _lookups_after(lambda: asyncio.run(tool.fn(run_id="none", wait=0)))
+        assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
+            ("sift-mcp", "get_sift_run", expected)
+        ], lines

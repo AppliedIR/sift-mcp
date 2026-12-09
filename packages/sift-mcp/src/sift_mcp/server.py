@@ -384,7 +384,12 @@ def create_server() -> FastMCP:
             wait: Seconds to wait for the run to end before answering.
         """
         res = audit.resolve()
-        return await runs.poll(run_id, res.path if res.outcome == "case" else "", wait)
+        case = res.path if res.outcome == "case" else ""
+        # a poll writes no case line (the run's own line is run_command's): a
+        # lookup line names the case, once per poll
+        log_lookup("sift-mcp", "get_sift_run", {"run_id": run_id, "wait": wait},
+                   lambda: case or None)  # fmt: skip
+        return await runs.poll(run_id, case, wait)
 
     def run_body(
         command: list[str],

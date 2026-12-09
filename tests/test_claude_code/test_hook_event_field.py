@@ -10,6 +10,8 @@ import pytest
 from .test_audit_every_tool import (
     BASH,
     FETCH,
+    GATEWAY,
+    READ,
     WRITE,
     _audit,
     _home,
@@ -51,6 +53,23 @@ def test_a_claude_code_completion_line_has_neither_field(tmp_path, payload):
     _hook(tmp_path, payload)
     (e,) = _audit(case)
     assert not {"hook_event", "exit_status"} & set(e), e
+
+
+@pytest.mark.parametrize("payload", [GATEWAY, READ], ids=["mcp", "Read"])
+def test_a_codex_completion_of_no_shell_command_has_no_exit_status(tmp_path, payload):
+    """Only a shell command's completion lacks its exit status: a Codex line
+    for another tool (an MCP call, a read) doesn't say it."""
+    case = _home(tmp_path)
+    _hook(tmp_path, payload, *CLIENTS["codex"])
+    (e,) = _audit(case)
+    assert e["tool"] == payload["tool_name"] and "exit_status" not in e, e
+
+
+def test_a_codex_shell_completion_says_codex_gives_no_exit_status(tmp_path):
+    case = _home(tmp_path)
+    _hook(tmp_path, BASH, *CLIENTS["codex"])
+    (e,) = _audit(case)
+    assert e.get("exit_status") == "not given by Codex", e
 
 
 def test_a_codex_prompt_line_has_no_exit_status(tmp_path):
