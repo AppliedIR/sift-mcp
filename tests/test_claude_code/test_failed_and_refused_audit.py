@@ -10,6 +10,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parent.parent.parent
 HOOKS = ROOT / "claude-code" / "shared" / "hooks"
 
@@ -114,10 +116,10 @@ def test_an_allowed_command_writes_nothing_from_the_guard(tmp_path):
     assert r.returncode == 0 and not (case / "audit" / "claude-code.jsonl").exists()
 
 
-def test_the_template_registers_the_audit_hook_for_every_tool_and_event():
-    hooks = json.loads((ROOT / "claude-code" / "full" / "settings.json").read_text())[
-        "hooks"
-    ]
+@pytest.mark.parametrize("template", ["full", "lite"])
+def test_the_template_registers_the_audit_hook_for_every_tool_and_event(template):
+    settings = ROOT / "claude-code" / template / "settings.json"
+    hooks = json.loads(settings.read_text())["hooks"]
     for event in (
         "PostToolUse",
         "PostToolUseFailure",

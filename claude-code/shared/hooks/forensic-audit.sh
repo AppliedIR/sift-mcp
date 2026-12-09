@@ -32,7 +32,8 @@ MAX = 2000
 B32 = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford, for the ULID
 AUDIT_FILE = "claude-code.jsonl"  # in the case's audit folder: the only case file written
 LOGS = os.path.expanduser("~/.vhir/logs")  # outside any case:
-LOOKUPS, NO_CASE = "lookups.jsonl", "no-case-audit.jsonl"
+LOOKUPS_LOG = "lookups.jsonl"  # each skill load
+NO_CASE_LOG = "no-case-audit.jsonl"  # each call with no case to write to
 SHELL = ("Bash", "apply_patch")  # Codex sends apply_patch with a command too
 RESULT_KEYS = ("audit_id", "output_hash", "output_excerpt", "output_bytes")
 RESULT_EVENTS = ("PostToolUse", "PostToolUseFailure")  # can carry additionalContext
@@ -259,7 +260,7 @@ def lookup_line(ti):
     line = {"ts": now(), "source": "claude-code", "lookup": "Skill", "case": case,
             "args": {"skill": str(ti.get("skill", ""))[:120]}}  # fmt: skip
     os.makedirs(LOGS, exist_ok=True)
-    append(os.path.join(LOGS, LOOKUPS), line, 0o600)
+    append(os.path.join(LOGS, LOOKUPS_LOG), line, 0o600)
 
 
 def first_no_case_notice(session):
@@ -330,7 +331,7 @@ def main():
             fallback["case_path"] = tried
         try:
             os.makedirs(LOGS, exist_ok=True)
-            append(os.path.join(LOGS, NO_CASE), fallback, 0o600)
+            append(os.path.join(LOGS, NO_CASE_LOG), fallback, 0o600)
         except OSError:
             pass
         if event in RESULT_EVENTS and first_no_case_notice(e["session_id"]):

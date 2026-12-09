@@ -152,7 +152,7 @@ LITE = json.loads((ROOT / "claude-code" / "lite" / "settings.json").read_text())
 )
 def test_lite_audits_failed_and_denied_commands(tmp_path, event, says, key):
     (block,) = LITE["hooks"][event]
-    assert block["matcher"] == "Bash"
+    assert block["matcher"] == "*"  # every tool, as full/settings.json
     assert block["hooks"] == [
         {"type": "command", "command": '"$CLAUDE_PROJECT_DIR"/hooks/forensic-audit.sh'}
     ]
