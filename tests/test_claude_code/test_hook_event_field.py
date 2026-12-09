@@ -72,6 +72,27 @@ def test_a_codex_shell_completion_says_codex_gives_no_exit_status(tmp_path):
     assert e.get("exit_status") == "not given by Codex", e
 
 
+PATCH_CALL = _without(BASH, tool_name="apply_patch",
+                      tool_input={"command": "*** Begin Patch\n*** End Patch"})  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("payload", "event"),
+    [(BASH, "shell"), (PATCH_CALL, "apply_patch"), (GATEWAY, "mcp")],
+    ids=["shell", "apply_patch", "mcp"],
+)
+def test_a_codex_line_s_event_names_the_kind_of_call(tmp_path, payload, event):
+    """Codex lines carry a category in "event" (shell, apply_patch, mcp); the
+    tool field keeps the full name. Its requested line's "call" is the same."""
+    case = _home(tmp_path)
+    _hook(tmp_path, payload, *CLIENTS["codex"])
+    _hook(tmp_path, _pre(payload), *CLIENTS["codex"])
+    done, asked = _audit(case)
+    said = (done["client"], done["event"], done["tool"])
+    assert said == ("codex", event, payload["tool_name"]), done
+    assert (asked["event"], asked["call"]) == ("requested", event), asked
+
+
 def test_a_codex_prompt_line_has_no_exit_status(tmp_path):
     case = _home(tmp_path)
     _hook(tmp_path, _prompt(BASH), *CLIENTS["codex"])

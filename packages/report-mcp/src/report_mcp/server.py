@@ -276,6 +276,15 @@ def _resolve_case_dir(case_id: str = "") -> Path:
     raise ValueError("No active case. Use case_init or case_activate first.")
 
 
+def _audit_case_dir() -> Path | None:
+    """The case this server's tools act on (_resolve_case_dir: the pointer,
+    then VHIR_CASE_DIR), for its audit and lookup lines; None if none."""
+    try:
+        return _resolve_case_dir()
+    except (ValueError, OSError):
+        return None
+
+
 def _atomic_write(path: Path, content: str) -> None:
     """Write file atomically via temp file + rename."""
     fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
@@ -1271,15 +1280,15 @@ def _validate_iso8601(value: str) -> bool:
 def create_server() -> FastMCP:
     """Create and configure the report generation MCP server."""
     server = FastMCP("report-mcp", instructions=_INSTRUCTIONS)
-    audit = AuditWriter(mcp_name="report-mcp")
+    # one resolver for a tool's case and its audit line (the tools' own)
+    audit = AuditWriter(mcp_name="report-mcp", case_dir_resolver=_audit_case_dir)
 
     server._audit = audit
 
     def _lookup(name: str, args: dict | None = None) -> None:
         """A read with no case audit entry, in ~/.vhir/logs/lookups.jsonl,
-        naming the case this server's audit would go to (as AuditWriter
-        resolves it: VHIR_CASE_DIR, then the active case)."""
-        log_lookup("report-mcp", name, args)
+        naming the case the tools act on and this server's audit goes to."""
+        log_lookup("report-mcp", name, args, _audit_case_dir)
 
     # ------------------------------------------------------------------
     # Tool 1: generate_report
@@ -1329,6 +1338,7 @@ def create_server() -> FastMCP:
                     "profile": profile,
                     "findings": len(result.get("report_data", {}).get("findings", [])),
                 },
+                case_dir=case_dir,  # the case the report was made from
             )
             outcome.note(result)
             return result
@@ -1412,6 +1422,7 @@ def create_server() -> FastMCP:
                 tool="set_case_metadata",
                 params={"field": field, "value": value},
                 result_summary={"status": "set", "field": field},
+                case_dir=case_dir,
             )
             result = {"status": "set", "field": field, "value": value}
             outcome.note(result)
@@ -1625,6 +1636,7 @@ def create_server() -> FastMCP:
                     "characters": len(content),
                 },
                 result_summary=_cli_report.save_record(case_dir, report_path),
+                case_dir=case_dir,
             )
             result = {
                 "status": "saved",

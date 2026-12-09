@@ -14,7 +14,7 @@
 # byte count, never content. Every line has "tool", and "agent_id" when a
 # subagent made the call.
 # With --client codex (Codex's managed hooks): lines carry "client": "codex",
-# "event" ("shell" or "apply_patch"), "exit_status": "not given by Codex" on
+# "event" ("shell", "apply_patch" or "mcp"), "exit_status": "not given by Codex" on
 # a shell command's completion line, and "outside_case" when the session runs
 # outside the active case, and each run also records Codex's write_stdin text
 # (codex-stdin-capture.sh), which no hook sees.
@@ -225,7 +225,9 @@ def build_line(p, event, tool, ti, kind, case_dir):
     e.update(cwd=cwd, session_id=text(p.get("session_id", "")))
     outcome(e, p, event, kind)
     if CLIENT == "codex":
-        e.update(client="codex", event="apply_patch" if tool == "apply_patch" else "shell")
+        # the kind of call (the full name stays in "tool"): an MCP call is "mcp"
+        cat = "apply_patch" if tool == "apply_patch" else "mcp" if kind == "mcp" else "shell"
+        e.update(client="codex", event=cat)
         if case_dir:
             case = os.path.realpath(case_dir)
             if cwd and not (os.path.realpath(cwd) + "/").startswith(case + "/"):

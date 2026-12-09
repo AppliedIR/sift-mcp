@@ -159,8 +159,8 @@ def test_a_read_writes_its_lookup_line_naming_its_servers_case(
     cases, monkeypatch, server, name, differ
 ):
     """With VHIR_CASE_DIR naming another case than the pointer, each server's
-    lookup line still names the case its own audit lines go to (case-mcp and
-    forensic-mcp: the pointer; report-mcp: VHIR_CASE_DIR first)."""
+    tools act on the pointer's case (INC-7), and its audit lines and lookup
+    lines name that same case: one resolver per server."""
     seven, eight = cases
     if differ:
         monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
@@ -168,17 +168,59 @@ def test_a_read_writes_its_lookup_line_naming_its_servers_case(
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
     reply, lines = _lookups_after(tool.fn)
     assert not _errored(reply), reply  # the read itself, not its error path
-    expected = Path(s._audit.resolve().path).name
-    assert expected == ("INC-8" if differ and server == "report-mcp" else "INC-7")
+    assert Path(s._audit.resolve().path).name == "INC-7"
     assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
-        (server, name, expected)
+        (server, name, "INC-7")
     ], lines
+
+
+def _audit_lines(case: Path, server: str) -> list[dict]:
+    log = case / "audit" / f"{server}.jsonl"
+    return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+
+
+@pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])
+def test_report_mcp_records_a_change_in_the_case_it_changed(cases, monkeypatch, differ):
+    """set_case_metadata changes the pointer's case (INC-7) and its audit line
+    is in INC-7, never in the case VHIR_CASE_DIR names."""
+    import yaml
+
+    seven, eight = cases
+    if differ:
+        monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
+    s = _servers()["report-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["set_case_metadata"]
+    reply = tool.fn(field="client", value="probe-7")
+    assert not _errored(reply), reply
+    meta = {c.name: yaml.safe_load((c / "CASE.yaml").read_text()) for c in cases}
+    assert meta["INC-7"].get("client") == "probe-7", meta
+    assert meta["INC-8"].get("client") != "probe-7", meta
+    changed = [e["tool"] for e in _audit_lines(seven, "report-mcp")]
+    assert changed == ["set_case_metadata"]
+    assert _audit_lines(eight, "report-mcp") == []
+
+
+def test_a_report_made_from_a_named_case_is_recorded_in_that_case(cases):
+    """generate_report(case_id=INC-8) with INC-7 active: the report is INC-8's,
+    and so is its audit line."""
+    seven, eight = cases
+    s = _servers()["report-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
+    reply = tool.fn(case_id="INC-8")
+    assert not _errored(reply), reply
+    assert [e["tool"] for e in _audit_lines(eight, "report-mcp")] == ["generate_report"]
+    assert _audit_lines(seven, "report-mcp") == []
 
 
 @pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])
 def test_each_poll_of_a_sift_run_writes_its_lookup_line(cases, monkeypatch, differ):
     """get_sift_run writes no case line (the run's line is run_command's):
-    each poll writes one lookup line, naming the case sift-mcp's lines go to."""
+    each poll writes one lookup line, naming the case sift-mcp's lines go to.
+
+    Current behaviour, pinned: sift-mcp resolves VHIR_CASE_DIR before the
+    pointer, for its runs' outputs and its audit lines alike (one resolver,
+    sift-common's resolve_active_case), so it differs from the other servers
+    only across servers, not within sift-mcp."""
     seven, eight = cases
     if differ:
         monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
