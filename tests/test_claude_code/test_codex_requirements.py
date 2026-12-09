@@ -3,7 +3,8 @@ sandbox can't be turned off (only the vhir and read-only permission profiles,
 vhir the default, with ~/.vhir read-only), web search stays off, the shell
 can't read the store, the gateway's tokens or the profile, and the five hooks
 run from the root-owned copies, the guard on shell calls and on apply_patch
-(by the paths a patch names), the skeptic's tool check on every call. Before
+(by the paths a patch names), the skeptic's tool check on every call, the
+audit after shell calls, apply_patch and every MCP tool call. Before
 each prompt Codex prints the forensic-rules reminder Claude Code's hook does."""
 
 from pathlib import Path
@@ -59,6 +60,15 @@ def test_the_hooks_run_from_the_root_owned_copies():
     ]
     # every tool the skeptic might call
     assert [x["matcher"] for x in skeptic] == [".*"]
+
+
+def test_the_audit_runs_after_shell_patch_and_every_mcp_call():
+    import re
+
+    (post,) = _toml(TEXT)["hooks"]["PostToolUse"]
+    assert post["hooks"][0]["command"] == "{hooks}/forensic-audit.sh --client codex"
+    for tool in ("Bash", "apply_patch", "mcp__probe__echo", "mcp__forensic_mcp__x"):
+        assert re.search(post["matcher"], tool), tool
 
 
 def test_each_prompt_gets_claude_s_forensic_rules_reminder():
