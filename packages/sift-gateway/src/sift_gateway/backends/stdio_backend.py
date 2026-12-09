@@ -135,6 +135,35 @@ _FINISH = 1  # after the connection is lost, a call may still be answered this l
 # noticed. 30s is generous for healthy backends, fail-fast for hung.
 _INITIALIZE_TIMEOUT = 30
 
+# What a backend inherits from the gateway's own env, beside the SDK's
+# default set: the case identity (VHIR_*, with a config env) and the user's
+# proxy settings (always). No other variable of the gateway's reaches it.
+_PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+_PROXY_NAMES += tuple(name.lower() for name in _PROXY_NAMES)
+_LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+def _backend_env(config_env: dict | None) -> dict | None:
+    """The env a backend starts with, built fresh: the stored config is never
+    changed. A config value wins; an empty one (an unset ${VAR}) is dropped.
+    With a proxy passed, loopback bypasses it: backends reach the gateway and
+    OpenSearch there."""
+    env = None
+    if config_env:
+        vhir = {k: v for k, v in os.environ.items() if k.startswith("VHIR_")}
+        env = {k: v for k, v in {**vhir, **config_env}.items() if v}
+    proxies = {k: os.environ[k] for k in _PROXY_NAMES if os.environ.get(k)}
+    if not proxies:
+        return env
+    env = {**proxies, **(env or {})}
+    either = env.get("no_proxy") or env.get("NO_PROXY", "")
+    for key in ("NO_PROXY", "no_proxy"):
+        value = env.get(key, either)
+        have = {host.strip() for host in value.split(",")}
+        missing = [host for host in _LOOPBACK if host not in have]
+        env[key] = ",".join(filter(None, [value, *missing]))
+    return env
+
 
 class StdioMCPBackend(MCPBackend):
     """Backend that manages a subprocess MCP server via stdio transport."""
@@ -213,24 +242,15 @@ class StdioMCPBackend(MCPBackend):
 
         command = self.config.get("command", "python")
         args = self.config.get("args", [])
-        env = self.config.get("env") or None
         # Python backends run isolated: the gateway's cwd is never on sys.path.
         # Not one whose env sets PYTHONPATH, which -I would ignore.
         if (
             args[:1] == ["-m"]
             and os.path.basename(command).startswith("python")
-            and "PYTHONPATH" not in (env or {})
+            and "PYTHONPATH" not in (self.config.get("env") or {})
         ):
             args = ["-I", *args]
-
-        # When config provides explicit env vars, merge VHIR_* from parent
-        # so examiner identity and case dir propagate to backend subprocesses.
-        if env is not None:
-            for key, val in os.environ.items():
-                if key.startswith("VHIR_") and key not in env:
-                    env[key] = val
-            # Remove empty values (from unset ${VAR} interpolation)
-            env = {k: v for k, v in env.items() if v}
+        env = _backend_env(self.config.get("env"))
 
         server_params = StdioServerParameters(
             command=command,
