@@ -123,7 +123,7 @@ def log_lookup(
     source: str,
     lookup: str,
     args: dict | None = None,
-    case_dir_resolver: Callable[[], Path | str | None] | None = None,
+    case_dir_resolver: Callable[[], Any] | None = None,
 ) -> None:
     """One line in ~/.vhir/logs/lookups.jsonl for a reference lookup that
     has no case audit entry: the time, the writer, the tool, the active case's
@@ -132,12 +132,19 @@ def log_lookup(
 
     The case is chosen as the writer's AuditWriter chooses it: its own case
     resolver first (the one it passes here), then VHIR_CASE_DIR, then the
-    active case pointer. The resolver's "" is no case (the line's case is
-    null), final; its None falls through."""
+    active case pointer. The resolver's answer is final when it is a path,
+    "" (no case: the line's case is null) or a CaseResolution: a failure
+    (no case, case gone, write failed) gives case null and the kind in
+    "not_recorded", never another case. Its None falls through."""
     try:
         from sift_common import resolve_case_dir
+        from sift_common.audit import CaseResolution
 
         found = case_dir_resolver() if case_dir_resolver else None
+        failed = ""
+        if isinstance(found, CaseResolution):
+            failed = "" if found.outcome == "case" else found.outcome
+            found = found.path if found.outcome == "case" else ""
         case_dir = resolve_case_dir() if found is None else found
         case = Path(case_dir).name or None
         kept = {
@@ -152,6 +159,8 @@ def log_lookup(
             "case": case,
             "args": kept,
         }
+        if failed:
+            line["not_recorded"] = failed
         path = Path.home() / ".vhir" / "logs" / "lookups.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)

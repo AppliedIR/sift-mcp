@@ -260,36 +260,49 @@ def test_a_report_from_a_folder_that_is_no_case_leaves_a_no_case_line(cases):
     tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
     reply, lines = _lookups_after(lambda: tool.fn(case_id="NOT-A-CASE"))
     assert "not recorded" in reply.get("warning", ""), reply  # the examiner's warning
-    assert [(e["source"], e["lookup"], e["case"], e["args"]["case_id"])
-            for e in lines] == [
-        ("report-mcp", "generate_report", None, "NOT-A-CASE")
+    assert [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
+             e["args"]["case_id"]) for e in lines] == [
+        ("report-mcp", "generate_report", None, "case_gone", "NOT-A-CASE")
     ], lines  # fmt: skip
     assert _audit_lines(seven, "report-mcp") == _audit_lines(eight, "report-mcp") == []
 
 
-# report-mcp's reads: its own resolver failing
-FAILING = [("report-mcp", "get_case_metadata"), ("report-mcp", "list_reports")]
+# A read per server, and a tool that records (report-mcp has none that runs
+# without its case), each with its server's own resolver failing
+FAILING = [
+    ("forensic-mcp", "get_findings", {}),
+    ("forensic-mcp", "get_investigation_framework", {}),
+    ("case-mcp", "case_status", {}),
+    ("case-mcp", "log_reasoning", {"text": "probe"}),
+    ("report-mcp", "get_case_metadata", {}),
+    ("report-mcp", "list_reports", {}),
+]
 
 
-@pytest.mark.parametrize(("server", "name"), FAILING, ids=[t for _, t in FAILING])
-def test_a_failed_case_resolution_is_no_case_never_the_env_case(
-    cases, monkeypatch, server, name
+@pytest.mark.parametrize(
+    ("server", "name", "args"), FAILING, ids=[f"{s}:{t}" for s, t, _ in FAILING]
+)
+def test_a_failed_case_resolution_keeps_its_kind_never_the_env_case(
+    cases, monkeypatch, server, name, args
 ):
     """The pointer holds content its server refuses ("bad/.."), and
-    VHIR_CASE_DIR names INC-8: the server's resolution fails, so the call's
-    line is a no-case line (case null), and nothing names or lands in INC-8;
-    the server's audit resolves to no case, not to INC-8."""
+    VHIR_CASE_DIR names INC-8: the server's resolution fails. The call's line
+    is in the no-case log (case null) with the failure's kind (case_gone), a
+    recording tool's reply says case_gone, and nothing names or lands in
+    INC-8."""
     seven, eight = cases
     (Path.home() / ".vhir" / "active_case").write_text("bad/..\n")
     monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
     s = _servers()[server]
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
-    _, lines = _lookups_after(tool.fn)
-    assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
-        (server, name, None)
-    ], lines
-    assert s._audit.resolve().outcome == "no_case"
+    reply, lines = _lookups_after(lambda: tool.fn(**args))
+    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded")) for e in lines]
+    assert said == [(server, name, None, "case_gone")], lines
+    assert s._audit.resolve().outcome == "case_gone"
+    if name in ("get_investigation_framework", "log_reasoning"):  # they record
+        assert "not recorded: bad/.. is no longer a case" in str(reply), reply
     assert not (eight / "audit" / f"{server}.jsonl").exists()
+    assert not (seven / "audit" / f"{server}.jsonl").exists()
 
 
 @pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])

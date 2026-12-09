@@ -25,6 +25,7 @@ import yaml
 from sift_common import file_identity as fi
 from sift_common import ioc_types
 from sift_common import provenance as pv
+from sift_common.audit import CaseResolution, failed_resolution
 
 from forensic_mcp.audit import resolve_examiner
 from forensic_mcp.discipline.validation import (
@@ -1006,22 +1007,25 @@ class CaseManager:
     def examiner(self) -> str:
         return resolve_examiner()
 
-    def audit_case_dir(self) -> Path | None:
+    def audit_case_dir(self) -> Path | CaseResolution | None:
         """The active case directory for audit entries, read from the pointer as
         _require_active_case reads it, but with no side effects: no cached state
-        changes and no closed-case check. None when there's no valid case."""
+        changes and no closed-case check. A pointer that names no valid case
+        gives its own kind (case gone, write failed): the line goes to the
+        no-case log, never to VHIR_CASE_DIR's case. None with no pointer."""
         try:
             content = _ACTIVE_CASE_FILE.read_text().strip()
-            if not content:
-                return None
-            if os.path.isabs(content):
-                case_dir = Path(content)
-            else:
-                _validate_case_id(content)
-                case_dir = self.cases_dir / content
-            return case_dir if (case_dir / "CASE.yaml").exists() else None
+            if content:
+                if os.path.isabs(content):
+                    case_dir = Path(content)
+                else:
+                    _validate_case_id(content)
+                    case_dir = self.cases_dir / content
+                if (case_dir / "CASE.yaml").exists():
+                    return case_dir
         except (OSError, ValueError):
-            return None
+            pass
+        return failed_resolution()
 
     def _require_active_case(self) -> Path:
         # Re-read active_case file on every call to detect case switches

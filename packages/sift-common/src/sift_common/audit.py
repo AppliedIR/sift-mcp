@@ -137,6 +137,25 @@ def resolve_active_case(test: Callable[[str], bool] = is_case) -> CaseResolution
     case_dir = os.environ.get("VHIR_CASE_DIR", "").strip()
     if case_dir and test(case_dir):
         return CaseResolution("case", case_dir)
+    return pointer_case(test)
+
+
+def failed_resolution() -> CaseResolution | None:
+    """For a server whose own case resolver found no case: the pointer's own
+    failure (case gone or write failed), final, never VHIR_CASE_DIR. A
+    pointer that names a case here is still one the server refused
+    (case_gone): the call never acts on it. None when there is no pointer
+    (or it is empty): nothing failed, and the writer falls through as it
+    does for any resolver's None."""
+    res = pointer_case()
+    if res.outcome == "no_case":
+        return None
+    return replace(res, outcome="case_gone") if res.outcome == "case" else res
+
+
+def pointer_case(test: Callable[[str], bool] = is_case) -> CaseResolution:
+    """The active case pointer alone: its case, no case (missing or empty),
+    case gone (not a case) or write failed (unreadable or undecodable)."""
     pointer = Path.home() / ".vhir" / "active_case"
     try:
         if pointer.is_fifo() or pointer.is_char_device():  # its read could block
@@ -192,13 +211,18 @@ class AuditWriter:
     ) -> CaseResolution:
         """This call's case, taken once (a caller may take it at the start and
         pass it back): `case_dir` ("" for none) > the server's own case
-        resolver > VHIR_CASE_DIR > the active case pointer. The resolver's ""
-        is no case, final; its None falls through. An explicit audit_dir,
-        else VHIR_AUDIT_DIR, is where its entries go instead."""
+        resolver > VHIR_CASE_DIR > the active case pointer. The resolver's
+        answer is final when it is a path, "" (no case) or a CaseResolution
+        (its own failure: failed_resolution()); its None falls through. An
+        explicit audit_dir, else VHIR_AUDIT_DIR, is where its entries go
+        instead."""
         if isinstance(case_dir, CaseResolution):
             return case_dir
         if case_dir is None and self._case_dir_resolver:
             found = self._case_dir_resolver()
+            if isinstance(found, CaseResolution):
+                folder = self._explicit_audit_dir or os.environ.get("VHIR_AUDIT_DIR")
+                return replace(found, audit_dir=folder) if folder else found
             case_dir = None if found is None else found
         if case_dir is None:
             res = resolve_active_case()
@@ -273,6 +297,16 @@ class AuditWriter:
         res = self.resolve(case_dir)
         audit_dir = self._make_audit_dir(res)
         if isinstance(audit_dir, AuditOutcome):
+            if (
+                case_dir is None
+                and self._case_dir_resolver
+                and audit_dir.kind in ("case_gone", "write_failed")
+            ):
+                # the server's own resolution failed: the call's line goes to
+                # the no-case log with its kind, never to another case
+                from sift_common.oplog import log_lookup
+
+                log_lookup(self.mcp_name, tool, params, lambda: res)
             return audit_dir
         into = _written_into(res, audit_dir)
         into_id = _case_id_of(into) if into else ""

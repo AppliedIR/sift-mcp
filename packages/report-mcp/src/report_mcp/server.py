@@ -20,7 +20,7 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 from sift_common import file_identity, ioc_types, show_tool_replies, visible_surrogates
-from sift_common.audit import AuditWriter
+from sift_common.audit import AuditWriter, CaseResolution, failed_resolution
 from sift_common.defang import refang
 from sift_common.host_identity import HostLogError, update_case_meta
 from sift_common.instructions import REPORT_MCP as _INSTRUCTIONS
@@ -276,15 +276,17 @@ def _resolve_case_dir(case_id: str = "") -> Path:
     raise ValueError("No active case. Use case_init or case_activate first.")
 
 
-def _audit_case_dir() -> Path | str:
+def _audit_case_dir() -> Path | CaseResolution | None:
     """The case this server's tools act on (_resolve_case_dir: the pointer,
-    then VHIR_CASE_DIR), for its audit and lookup lines. When it fails (none,
-    or a pointer it refuses), "": no case for the line, never the case
-    another resolver would find (sift-common's VHIR_CASE_DIR first)."""
+    then VHIR_CASE_DIR), for its audit and lookup lines. When it fails on
+    the pointer (one it refuses, or unreadable), the pointer's own kind
+    (case gone, write failed): the line goes to the no-case log, never to
+    the case another resolver would find (sift-common's VHIR_CASE_DIR
+    first). None when there is simply no case."""
     try:
         return _resolve_case_dir()
     except (ValueError, OSError):
-        return ""
+        return failed_resolution()
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -1347,9 +1349,8 @@ def create_server() -> FastMCP:
                 # the no-case log (lookups.jsonl, case null), naming the folder
                 log_lookup(
                     "report-mcp", "generate_report",
-                    {"case_id": case_id or str(case_dir), "profile": profile,
-                     "not_recorded": outcome.kind},
-                    lambda: "",  # no case
+                    {"case_id": case_id or str(case_dir), "profile": profile},
+                    lambda: CaseResolution(outcome.kind, str(case_dir)),
                 )  # fmt: skip
             outcome.note(result)
             return result

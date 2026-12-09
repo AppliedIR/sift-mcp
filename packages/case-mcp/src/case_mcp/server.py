@@ -17,7 +17,12 @@ from sift_common import file_identity as fi
 from sift_common import host_proposal as hp
 from sift_common import show_tool_replies
 from sift_common.approvals import mark_approvals
-from sift_common.audit import AuditWriter, resolve_examiner
+from sift_common.audit import (
+    AuditWriter,
+    CaseResolution,
+    failed_resolution,
+    resolve_examiner,
+)
 from sift_common.host_identity import HostLogError, ensure_case_uuid
 from sift_common.instructions import CASE_MCP as _INSTRUCTIONS
 from sift_common.oplog import log_lookup, setup_logging
@@ -261,12 +266,15 @@ def _resolve_case_dir(case_id: str = "") -> Path:
     raise ValueError("No active case. Use case_init or case_activate first.")
 
 
-def _audit_case_dir() -> Path | None:
-    """The case this server's tools act on, for its audit entries; None if none."""
+def _audit_case_dir() -> Path | CaseResolution | None:
+    """The case this server's tools act on, for its audit entries. When it
+    fails on the pointer, the pointer's own kind (case gone, write failed):
+    the line goes to the no-case log, never to VHIR_CASE_DIR's case. None
+    when there is simply no case."""
     try:
         return _resolve_case_dir()
     except (ValueError, OSError):
-        return None
+        return failed_resolution()
 
 
 def create_server() -> FastMCP:
@@ -827,7 +835,9 @@ def create_server() -> FastMCP:
         from sift_common import file_place
 
         case_dir = _audit_case_dir()
-        if case_dir is not None:
+        if case_dir is None or isinstance(case_dir, CaseResolution):
+            case_dir = None  # no case to place files in
+        else:
             # Absolute once, against this cwd; never through symlinks
             case_dir = case_dir.absolute()
 
