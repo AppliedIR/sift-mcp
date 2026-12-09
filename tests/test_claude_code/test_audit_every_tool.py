@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -48,9 +49,9 @@ def _home(tmp_path, case=True):
     return c
 
 
-def _hook(tmp_path, payload, *args):
+def _hook(tmp_path, payload, *args, **extra_env):
     env = {k: v for k, v in os.environ.items() if not k.startswith("VHIR_")}
-    env.update(HOME=str(tmp_path), VHIR_EXAMINER="tester")
+    env.update(HOME=str(tmp_path), VHIR_EXAMINER="tester", **extra_env)
     return subprocess.run(
         ["/bin/sh", str(HOOK), *args], input=json.dumps(payload), capture_output=True,
         text=True, env=env, cwd=tmp_path, timeout=30,
@@ -378,6 +379,51 @@ def test_on_a_remote_client_the_notice_says_only_its_own_actions_stay_local(
     (e,) = _lines(_no_case_log(tmp_path))  # the line itself is as on the SIFT
     assert e["case"] is None and e["tool"] == payload["tool_name"]
     assert _hook(tmp_path, payload, "--remote").stdout == ""  # once per session
+
+
+def test_lite_runs_the_hook_with_lite_and_the_sift_with_no_argument():
+    for template, args in (("lite", ["--lite"]), ("full", [])):
+        file = ROOT / "claude-code" / template / "settings.json"
+        settings = json.loads(file.read_text())
+        cmds = [h["command"] for es in settings["hooks"].values() for e in es
+                for h in e["hooks"] if "forensic-audit.sh" in h["command"]]  # fmt: skip
+        assert cmds and all(shlex.split(c)[1:] == args for c in cmds), (template, cmds)
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_on_lite_the_notice_names_only_lites_own_case_command(tmp_path, state):
+    """Valhuntir Lite's settings run the hook with --lite. Lite has case
+    folders with an audit folder: its /case command (case-manager.sh init and
+    open) makes them and sets ~/.vhir/active_case. Lite has no case-mcp,
+    vhir CLI or forensic-mcp, so the notice names only /case. Each cause
+    (VHIR_CASE_DIR is unset in every state here) reads as plain words."""
+    _home(tmp_path, case=False)
+    reason = _no_case_state(tmp_path, state)
+    assert re.fullmatch(r"[a-z][a-z' ]+", reason), reason  # words, not a code
+    out = json.loads(_hook(tmp_path, READ, "--lite").stdout)
+    said = out["hookSpecificOutput"]["additionalContext"]
+    assert said == (
+        "Valhuntir audit: this Read call was not recorded in a case audit trail "
+        f"({reason}). Its audit line went to "
+        "~/.vhir/logs/no-case-audit.jsonl. Until a case is active, nothing this "
+        "session does is recorded in a case. Start or open one with /case init "
+        "<name> or /case open <name>. (This notice is shown once per session.)"
+    )
+    for absent in ("case_activate", "vhir case", "finding", "SIFT"):
+        assert absent not in said, absent
+    (e,) = _lines(_no_case_log(tmp_path))
+    assert e["case"] is None and e["tool"] == "Read"
+    assert _hook(tmp_path, READ, "--lite").stdout == ""  # once per session
+
+
+def test_a_case_dir_variable_naming_no_folder_reads_as_the_pointers_cause(tmp_path):
+    """VHIR_CASE_DIR set to a folder that doesn't exist is passed over for
+    ~/.vhir/active_case; with no pointer either, the cause is in plain words."""
+    _home(tmp_path, case=False)
+    gone = str(tmp_path / "cases" / "GONE")
+    out = json.loads(_hook(tmp_path, READ, "--lite", VHIR_CASE_DIR=gone).stdout)
+    said = out["hookSpecificOutput"]["additionalContext"]
+    assert "(no active case is set)" in said and gone not in said
 
 
 def test_a_failed_call_tells_the_model_too(tmp_path):

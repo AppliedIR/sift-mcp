@@ -128,7 +128,9 @@ def test_the_template_registers_the_audit_hook_for_every_tool_and_event(template
     ):
         entries = hooks[event]
         cmds = [h["command"] for e in entries if e["matcher"] == "*" for h in e["hooks"]]  # fmt: skip
-        assert any(c.endswith("/forensic-audit.sh") for c in cmds), event
+        # the script, then Lite's --lite (its notice names Lite's /case command)
+        ours = r"/forensic-audit\.sh(\s--lite)?$"
+        assert any(re.search(ours, c) for c in cmds), event
         # one entry per event: a second matcher would run the hook twice for a call
         audit = [h for e in entries for h in e["hooks"] if "audit" in h["command"]]
         assert len(audit) == 1, (event, audit)
