@@ -10,8 +10,9 @@ in env order, an empty one unsetting its scheme), under the two canonical
 names alone (HTTPS_PROXY and https_proxy, and so on), with one value each. A
 scheme the config sets, in any case, takes the config's value; every bypass
 list the config sets is merged; loopback always bypasses the proxy, unless
-the list is "*"; nothing else of the gateway's env is passed. With no proxy
-in the gateway's env, the backend's env is today's.
+a list is exactly "*" (every host, as urllib reads it; a "*" beside other
+hosts is passed as written); nothing else of the gateway's env is passed.
+With no proxy in the gateway's env, the backend's env is today's.
 
 Each row starts a real stdio child that reports its environment, and the
 routing its own urllib sees, in its instructions; nothing of the SDK is
@@ -425,7 +426,7 @@ ROWS = [
             )
         ],
     ),
-    # "*" bypasses every host, passed alone
+    # a list that is exactly "*" bypasses every host, passed alone
     (
         None,
         [
@@ -447,13 +448,61 @@ ROWS = [
             )
         ],
     ),
-    (  # a "*" entry in one of the config's lists
+    (  # one of the config's lists is "*"
         {**CONFIG, "NO_PROXY": "b.example", "No_Proxy": "*"},
         [
             (
                 {"HTTPS_PROXY": PROXY},
                 {"CONFIG_SET": "1", **CONTROL, **_canon("*", https=PROXY)},
                 _route(PROXY, direct=HOSTS),
+            )
+        ],
+    ),
+    # only a list that is exactly "*" bypasses every host, as urllib
+    # reads it; a "*" beside a host, or with spaces, is passed as written
+    (
+        None,
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "NO_PROXY": "b.example,*"},
+                _canon("b.example,*," + LOOPBACK, https=PROXY),
+                _route(PROXY, direct=["b.example"]),
+                SAME,
+            )
+        ],
+    ),
+    (
+        None,
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "NO_PROXY": " * "},
+                _canon(" * ," + LOOPBACK, https=PROXY),
+                _route(PROXY),
+                SAME,
+            )
+        ],
+    ),
+    (
+        {**CONFIG, "NO_PROXY": "b.example,*"},
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "no_proxy": "inherited.example"},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    **_canon("b.example,*," + LOOPBACK, https=PROXY),
+                },
+                _route(PROXY, direct=["b.example"]),
+            )
+        ],
+    ),
+    (
+        {**CONFIG, "NO_PROXY": " * "},
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "no_proxy": "inherited.example"},
+                {"CONFIG_SET": "1", **CONTROL, **_canon("*," + LOOPBACK, https=PROXY)},
+                _route(PROXY),
             )
         ],
     ),
@@ -574,6 +623,10 @@ IDS = [
     "015 gateway NO_PROXY=*, every host direct",
     "015 config NO_PROXY=*, every host direct",
     "015 config * in one of two lists, every host direct",
+    "015 gateway b.example,*, as the gateway routes",
+    "015 gateway ' * ', as the gateway routes",
+    "015 config b.example,*, as urllib reads it",
+    "015 config ' * ', as urllib reads it",
     "015 gateway empty https_proxy, direct as the gateway",
     "015 gateway empty https_proxy, config env, all_proxy kept",
     "015 gateway no_proxy then No_proxy",
