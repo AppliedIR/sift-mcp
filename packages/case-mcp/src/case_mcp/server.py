@@ -20,7 +20,7 @@ from sift_common.approvals import mark_approvals
 from sift_common.audit import AuditWriter, resolve_examiner
 from sift_common.host_identity import HostLogError, ensure_case_uuid
 from sift_common.instructions import CASE_MCP as _INSTRUCTIONS
-from sift_common.oplog import setup_logging
+from sift_common.oplog import log_lookup, setup_logging
 from sift_common.urls import url_host
 from vhir_cli.case_io import (
     bundle_too_deep as _bundle_too_deep,
@@ -276,6 +276,11 @@ def create_server() -> FastMCP:
 
     server._audit = audit
 
+    def _lookup(name: str, args: dict | None = None) -> None:
+        """A read with no case audit entry, in ~/.vhir/logs/lookups.jsonl,
+        naming the case this server's audit would go to."""
+        log_lookup("case-mcp", name, args, _audit_case_dir)
+
     # ------------------------------------------------------------------
     # Tool 1: case_init (CONFIRM)
     # ------------------------------------------------------------------
@@ -442,6 +447,7 @@ def create_server() -> FastMCP:
     def case_list() -> dict:
         """List all cases in the cases directory with their status
         (open/closed) and whether each is the active case."""
+        _lookup("case_list")
         try:
             result = _case_list_data()
             return result
@@ -464,6 +470,7 @@ def create_server() -> FastMCP:
         can't be read."""
         from sift_common.host_gate import host_list_status
 
+        _lookup("case_status", {"case_id": case_id})
         try:
             case_dir = _resolve_case_dir(case_id)
             result = _case_status_data(case_dir)
@@ -534,6 +541,7 @@ def create_server() -> FastMCP:
     def evidence_list() -> dict:
         """List all registered evidence files in the active case with
         their SHA-256 hashes, registration dates, and descriptions."""
+        _lookup("evidence_list")
         try:
             case_dir = _resolve_case_dir()
             result = list_evidence_data(case_dir)
@@ -550,6 +558,7 @@ def create_server() -> FastMCP:
         current SHA-256 hashes against the registry. Reports OK, MODIFIED,
         MISSING, or ERROR for each file (a folder root's, file by file), or
         PENDING with a job_id while a large file hashes: call again later."""
+        _lookup("evidence_verify")
         try:
             case_dir = _resolve_case_dir()
             result = verify_evidence_data(case_dir, folder_hasher=_folder_hashes)
@@ -648,6 +657,7 @@ def create_server() -> FastMCP:
     def audit_summary() -> dict:
         """Get audit trail statistics for the active case including
         total entries, evidence IDs, and breakdowns by MCP and tool."""
+        _lookup("audit_summary")
         try:
             case_dir = _resolve_case_dir()
             result = audit_summary_data(case_dir)

@@ -24,7 +24,7 @@ from sift_common.audit import AuditWriter
 from sift_common.defang import refang
 from sift_common.host_identity import HostLogError, update_case_meta
 from sift_common.instructions import REPORT_MCP as _INSTRUCTIONS
-from sift_common.oplog import setup_logging
+from sift_common.oplog import log_lookup, setup_logging
 from vhir_cli import case_io as _case_io
 from vhir_cli import defang as _defang
 from vhir_cli.case_io import display_instant, load_case_meta
@@ -1275,6 +1275,12 @@ def create_server() -> FastMCP:
 
     server._audit = audit
 
+    def _lookup(name: str, args: dict | None = None) -> None:
+        """A read with no case audit entry, in ~/.vhir/logs/lookups.jsonl,
+        naming the case this server's audit would go to (as AuditWriter
+        resolves it: VHIR_CASE_DIR, then the active case)."""
+        log_lookup("report-mcp", name, args)
+
     # ------------------------------------------------------------------
     # Tool 1: generate_report
     # ------------------------------------------------------------------
@@ -1423,6 +1429,7 @@ def create_server() -> FastMCP:
         If field is empty, returns all metadata. If field is specified,
         returns that field's value (or null if not set).
         """
+        _lookup("get_case_metadata", {"field": field})
         try:
             case_dir = _resolve_case_dir()
             meta = load_case_meta(case_dir)
@@ -1441,6 +1448,7 @@ def create_server() -> FastMCP:
     def list_profiles() -> dict:
         """List available report profiles with descriptions and
         Zeltser tool mappings."""
+        _lookup("list_profiles")
         profiles = []
         for name, profile in PROFILES.items():
             profiles.append(
@@ -1644,6 +1652,7 @@ def create_server() -> FastMCP:
         or no save record. A file whose size is no recorded size is changed
         and isn't read. A link under a recorded name is never unchanged: the
         saved file was the file itself."""
+        _lookup("list_reports")
         try:
             case_dir = _resolve_case_dir()
             reports_dir = case_dir / "reports"

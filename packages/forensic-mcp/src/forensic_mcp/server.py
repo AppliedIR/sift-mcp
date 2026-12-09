@@ -529,6 +529,8 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
         or why its approval doesn't verify (e.g. ALTERED_AFTER_APPROVAL):
         then treat it as not approved; `warning` names each such finding.
         """
+        _lookup("get_findings", {"status": status, "limit": limit, "offset": offset,
+                                 "finding_id": finding_id})  # fmt: skip
         try:
             case_dir = manager._require_active_case()  # one case for both reads
             records, note = _records(manager.get_findings(None, case_dir))
@@ -606,6 +608,10 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
         Pages aren't a snapshot: an event recorded between two calls can repeat
         one on the next page, so page again from offset 0 if total changes.
         """
+        _lookup("get_timeline", {"status": status, "source": source, "examiner": examiner,
+                                 "start_date": start_date, "end_date": end_date,
+                                 "event_type": event_type, "limit": limit,
+                                 "offset": offset})  # fmt: skip
         try:
             case_dir = manager._require_active_case()  # one case for both reads
             all_events = manager.get_timeline(
@@ -643,6 +649,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
     @server.tool()
     def get_actions(limit: int = 50):
         """Return recent actions from the case actions log."""
+        _lookup("get_actions", {"limit": limit})
         try:
             return manager.get_actions(limit)
         except Exception as e:
@@ -685,6 +692,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
     @server.tool()
     def list_todos(status: str = "open", assignee: str = ""):
         """List TODO items. Status: open/completed/all."""
+        _lookup("list_todos", {"status": status, "assignee": assignee})
         try:
             return manager.list_todos(status, assignee)
         except Exception as e:
