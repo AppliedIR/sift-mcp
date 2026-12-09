@@ -18,7 +18,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from setup_sift_script import address_helpers, fake_box, make_cert
+from setup_sift_script import address_helpers, apt_helpers, fake_box, make_cert
 
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 START = "# Wait for the gateway serving now"
@@ -87,6 +87,7 @@ def _run(tmp_path, curl_body, *, reduce_bound=False, timeout=90):
         PROLOGUE
         + f'VENV_PYTHON="{python}"; GATEWAY_CONFIG=/nonexistent/gateway.yaml\n'
         + address_helpers()
+        + apt_helpers()
         + block
         + "\nfi\n"
     )

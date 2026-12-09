@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from setup_sift_script import address_helpers, fake_box, make_cert
+from setup_sift_script import address_helpers, apt_helpers, fake_box, make_cert
 
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 
@@ -129,11 +129,13 @@ def test_the_join_text_names_the_static_ip_the_certificate_holds(tmp_path):
     script = tmp_path / "join.sh"
     script.write_text(
         "set -euo pipefail\nBOLD=; NC=\n"
-        'warn() { echo "[WARN] $*"; }; prompt_yn() { return 1; }\n'
+        'info() { echo "[INFO] $*"; }; warn() { echo "[WARN] $*"; }\n'
+        "prompt_yn() { return 1; }\n"
         f'VENV_PYTHON="{python}"; VENV_DIR="{tmp_path / "venv"}"; AUTO_YES=false\n'
         "GATEWAY_CONFIG=/nonexistent/gateway.yaml; GATEWAY_PORT=4508\n"
         "GW_TLS=yes; GW_HOST=0.0.0.0; GATEWAY_READY=true\n"
         + address_helpers()
+        + apt_helpers()
         + TEXT[start : TEXT.index("\nfi\n", start) + 1]
     )
     out = subprocess.run(
