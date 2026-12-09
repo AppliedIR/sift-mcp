@@ -312,6 +312,23 @@ ROWS = [
             )
         ],
     ),
+    (  # a bypass list under a name in neither case still bypasses
+        {**CONFIG, "No_Proxy": "corp.example"},
+        [
+            (
+                {"HTTPS_PROXY": PROXY, "no_proxy": "inherited.example"},
+                {
+                    "CONFIG_SET": "1",
+                    **CONTROL,
+                    "HTTPS_PROXY": PROXY,
+                    "No_Proxy": "corp.example",
+                    "NO_PROXY": "corp.example," + LOOPBACK,
+                    "no_proxy": "corp.example," + LOOPBACK,
+                },
+                {"https": PROXY, **DIRECT},
+            )
+        ],
+    ),
 ]
 IDS = [
     "001 config env, every proxy name",
@@ -332,6 +349,7 @@ IDS = [
     "011 config https_proxy, gateway HTTPS_PROXY",
     "011 config NO_PROXY, gateway no_proxy",
     "011 config no_proxy, gateway NO_PROXY",
+    "011 config No_Proxy, gateway no_proxy",
 ]
 
 
