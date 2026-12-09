@@ -151,7 +151,7 @@ def tool_fields(kind, tool, p, ti):
     elif kind == "write":
         f = named(ti, ("file_path", "path"), ("notebook_path", "path"), ("cell_id", "cell_id"))
         new = [ti[k] for k in ("content", "new_string", "new_source") if k in ti]
-        if "edits" in ti:
+        if isinstance(ti.get("edits"), list):
             new = [e.get("new_string") for e in ti["edits"] if isinstance(e, dict)]
         if new:
             f["content_sha256"] = sha(canon(new[0] if len(new) == 1 else new))
@@ -210,7 +210,10 @@ def build_line(p, event, tool, ti, kind, case_dir):
         "tool_use_id": text(p.get("tool_use_id", "")),
         "audit_id": "" if requested else audit_id(),
     }
-    e.update(shell_fields(p, ti) if kind == "shell" else tool_fields(kind, tool, p, ti))
+    try:
+        e.update(shell_fields(p, ti) if kind == "shell" else tool_fields(kind, tool, p, ti))
+    except Exception as exc:  # a call this hook can't read in full: still a line, saying so
+        e["hook_error"] = f"this call's input could not be read in full ({type(exc).__name__})"
     cwd = text(p.get("cwd", ""))  # Claude Code sends it at the top level
     e.update(cwd=cwd, session_id=text(p.get("session_id", "")))
     outcome(e, p, event)
@@ -269,18 +272,43 @@ def lookup_line(ti):
     append(os.path.join(LOGS, LOOKUPS_LOG), line, 0o600)
 
 
+MARKER_DAYS = 30  # a session's notice marker is removed after this many days
+
+
 def first_no_case_notice(session):
-    """True the first time this session writes without a case."""
+    """True the first time this session writes without a case. A call with
+    no session id can't be told apart from another session's: it is told
+    every time, rather than once ever. The first notice of a session removes
+    the markers older than MARKER_DAYS, so the folder doesn't grow."""
+    if not session:
+        return True
     folder = os.path.join(LOGS, "no-case-notified")
-    name = sha(utf8(session or "-"))[:32]
+    name = sha(utf8(session))[:32]
     try:
         os.makedirs(folder, exist_ok=True)
         os.close(os.open(os.path.join(folder, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:
         return False
     except OSError:
-        pass  # can't remember it: tell the model again rather than never
+        return True  # can't remember it: tell the model again rather than never
+    prune_markers(folder, keep=name)
     return True
+
+
+def prune_markers(folder, keep):
+    cutoff = time.time() - MARKER_DAYS * 86400
+    try:
+        with os.scandir(folder) as found:
+            for f in found:
+                try:
+                    if f.name != keep and f.is_file(follow_symlinks=False) and (
+                        f.stat(follow_symlinks=False).st_mtime < cutoff
+                    ):
+                        os.unlink(f.path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
 
 
 def no_case_notice(tool, reason):
@@ -309,6 +337,9 @@ def no_case_notice(tool, reason):
     )
 
 
+SEEN = {}  # what main() has read and said, for the last-resort line
+
+
 def main():
     raw = sys.stdin.buffer.read()
     try:
@@ -319,6 +350,8 @@ def main():
         return
     event = text(p.get("hook_event_name", ""))
     tool = text(p.get("tool_name", ""))
+    SEEN.update(event=event, tool=tool, tool_use_id=p.get("tool_use_id"),
+                session_id=p.get("session_id"))  # fmt: skip
     ti = p.get("tool_input") if isinstance(p.get("tool_input"), dict) else {}
     kind = kind_of(tool, ti)
     if not tool and kind != "shell":
@@ -341,6 +374,7 @@ def main():
         else:
             try:
                 append(os.path.join(audit_dir, AUDIT_FILE), e)
+                SEEN["written"] = True
             except OSError:
                 reason, tried = "the case audit file can't be written", audit_dir
     notes = []
@@ -353,6 +387,7 @@ def main():
         try:
             os.makedirs(LOGS, exist_ok=True)
             append(os.path.join(LOGS, NO_CASE_LOG), fallback, 0o600)
+            SEEN["written"] = True
         except OSError:
             pass
         if event in RESULT_EVENTS and first_no_case_notice(e["session_id"]):
@@ -360,6 +395,7 @@ def main():
     if notes:
         out = {"hookEventName": event, "additionalContext": "\n\n".join(notes)}
         print(json.dumps({"hookSpecificOutput": out}), flush=True)
+        SEEN["said"] = True
     # Codex: the write_stdin text typed since the last capture (a session
     # killed before its Stop hook loses none of it)
     if CLIENT == "codex" and event != "PreToolUse" and case_dir and not reason and e.get("command"):
@@ -370,10 +406,32 @@ def main():
                        stderr=subprocess.DEVNULL, check=False)  # fmt: skip
 
 
+def hook_failed(exc):
+    """Fail loud, never block: a tool event the hook failed on before writing
+    its line still gets one in the no-case log, and the model is told."""
+    if not SEEN.get("tool") or SEEN.get("written"):
+        return  # not a tool event, or its line is already written
+    why = f"the audit hook failed on this call ({type(exc).__name__})"
+    line = {"ts": now(), "source": "claude-code-hook", "tool": SEEN["tool"],
+            "tool_use_id": text(SEEN.get("tool_use_id") or ""),
+            "session_id": text(SEEN.get("session_id") or ""),
+            "case": None, "no_case_reason": why}  # fmt: skip
+    os.makedirs(LOGS, exist_ok=True)
+    append(os.path.join(LOGS, NO_CASE_LOG), line, 0o600)
+    if SEEN.get("event") in RESULT_EVENTS and not SEEN.get("said"):
+        said = (f"Valhuntir audit: {why}, so it may not be recorded in the case; "
+                "a line went to ~/.vhir/logs/no-case-audit.jsonl.")  # fmt: skip
+        out = {"hookEventName": SEEN["event"], "additionalContext": said}
+        print(json.dumps({"hookSpecificOutput": out}), flush=True)
+
+
 try:
     main()
-except BaseException:
-    pass
+except BaseException as exc:
+    try:
+        hook_failed(exc)
+    except BaseException:
+        pass
 sys.exit(0)
 PY
 )

@@ -57,7 +57,8 @@ def test_every_codex_hook_writes_only_claude_code_jsonl_in_a_case():
     text = (HOOKS / "forensic-audit.sh").read_text()
     assert 'LOGS = os.path.expanduser("~/.vhir/logs")' in text
     for name in ("LOOKUPS_LOG", "NO_CASE_LOG"):  # written under ~/.vhir/logs only
-        assert re.findall(rf"os\.path\.join\((\w+), {name}\)", text) == ["LOGS"], name
+        dirs = set(re.findall(rf"os\.path\.join\((\w+), {name}\)", text))
+        assert dirs == {"LOGS"}, name
     joins = re.findall(r"os\.path\.join\((\w+), AUDIT_FILE\)", text)
     assert joins == ["audit_dir"], joins
 
