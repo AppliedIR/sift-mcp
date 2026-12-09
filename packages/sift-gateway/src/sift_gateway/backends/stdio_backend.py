@@ -149,7 +149,8 @@ def _backend_env(config_env: dict | None) -> dict | None:
     A proxy name the config sets, in either case, takes the gateway's value
     in neither: clients differ on which case they read first.
     With a proxy passed, loopback bypasses it: backends reach the gateway and
-    OpenSearch there."""
+    OpenSearch there. A bypass list the config sets under any case of the
+    name is kept in both NO_PROXY and no_proxy."""
     env = None
     if config_env:
         vhir = {k: v for k, v in os.environ.items() if k.startswith("VHIR_")}
@@ -160,7 +161,8 @@ def _backend_env(config_env: dict | None) -> dict | None:
     configured = {k.upper() for k in env or {}}
     proxies = {k: v for k, v in proxies.items() if k.upper() not in configured}
     env = {**proxies, **(env or {})}
-    either = env.get("no_proxy") or env.get("NO_PROXY", "")
+    bypass = [v for k, v in env.items() if k.upper() == "NO_PROXY"]
+    either = env.get("no_proxy") or env.get("NO_PROXY") or next(iter(bypass), "")
     for key in ("NO_PROXY", "no_proxy"):
         value = env.get(key, either)
         have = {host.strip() for host in value.split(",")}
