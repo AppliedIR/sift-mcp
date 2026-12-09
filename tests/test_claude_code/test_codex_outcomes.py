@@ -92,6 +92,36 @@ def test_a_declined_patch_has_its_requested_lines_and_no_completion(tmp_path):
     assert not any(e.get("audit_id") for e in lines), lines
 
 
+# The keys a shell command asking for escalation adds. Assumed names: no
+# escalated prompt has been measured; the row with the measured keys alone
+# carries the claim
+ESCALATED = {"sandbox_permissions": "require_escalated", "justification": "j"}
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, ESCALATED], ids=["measured keys", "assumed escalation keys"]
+)
+def test_an_escalated_shell_prompt_gets_one_marked_line(tmp_path, extra):
+    """REGRESSION GUARD: the prompt for a shell command that asks to run
+    outside the sandbox writes one line marked as the prompt's; the
+    command's own requested line isn't marked."""
+    case = _case(tmp_path)
+    env = _env(tmp_path)
+    pre = _sent("PreToolUse", case, "Bash", "ls /", tool_use_id="call_E")
+    pre["tool_input"] |= extra
+    _chain("PreToolUse", "Bash", pre, env)
+    asked = _sent("PermissionRequest", case, "Bash", "ls /")
+    asked["tool_input"] |= extra
+    runs = _chain("PermissionRequest", "Bash", asked, env)
+    assert runs and all(r.returncode == 0 for r in runs), runs
+    lines = _lines(case)
+    (e,) = _prompted(lines)
+    assert (e["event"], e["call"], e["client"]) == ("requested", "shell", "codex"), e
+    (req,) = _of(lines, "call_E")
+    assert "hook_event" not in req, req
+    assert [x["event"] for x in lines] == ["requested", "requested"], lines
+
+
 def test_the_hook_is_registered_for_codex_permission_prompts():
     tables = _toml(TEXT)["hooks"].get("PermissionRequest", [])
     for tool in ("Bash", "apply_patch"):
