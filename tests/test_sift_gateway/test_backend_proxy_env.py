@@ -189,7 +189,11 @@ ROWS = [
         [
             (
                 {"HTTPS_PROXY": SECRET_PROXY},
-                {"HTTPS_PROXY": SECRET_PROXY, "NO_PROXY": LOOPBACK, "no_proxy": LOOPBACK},
+                {
+                    "HTTPS_PROXY": SECRET_PROXY,
+                    "NO_PROXY": LOOPBACK,
+                    "no_proxy": LOOPBACK,
+                },
             )
         ],
     ),
@@ -242,7 +246,7 @@ def test_a_backend_gets_the_gateway_s_proxy_settings(
 
     seen = asyncio.run(_envs(create_backend("probe", config), steps, monkeypatch))
 
-    for (default, child), (_, expected) in zip(seen, steps):
+    for (default, child), (_, expected) in zip(seen, steps, strict=True):
         # Python sets LC_CTYPE in its own env when started with none (the C
         # locale is coerced): measured, the child's own doing
         if "LC_CTYPE" not in default:
