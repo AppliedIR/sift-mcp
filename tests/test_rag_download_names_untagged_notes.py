@@ -36,6 +36,7 @@ def test_a_download_names_a_note_whose_platform_isnt_text(
     stores = types.ModuleType(f"{PKG}.stores")
     stores.guard_model = lambda dest: "a-model"
     stores.sync_examiner_store = sync_examiner_store
+    stores.unread_lines = lambda sync: []  # this sync names no unread file
     monkeypatch.setitem(sys.modules, PKG, types.ModuleType(PKG))
     monkeypatch.setitem(sys.modules, f"{PKG}.stores", stores)
     spec = importlib.util.spec_from_file_location(f"{PKG}.scripts.dl", MODULE)

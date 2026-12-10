@@ -266,13 +266,13 @@ def test_an_unchanged_note_with_a_text_platform_isnt_read_again(world, monkeypat
     true, the windows note and the plain note are still not read."""
     _refresh(world)
     reads = []
-    real = stores.get_document_records
+    real = stores.read_document_records
 
     def counted(path, *args, **kwargs):
         reads.append(path.name)
         return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(stores, "get_document_records", counted)
+    monkeypatch.setattr(stores, "read_document_records", counted)
     result = _refresh(world)
     assert result.status in ("success", "no_changes"), result.errors
     assert reads == [], reads
