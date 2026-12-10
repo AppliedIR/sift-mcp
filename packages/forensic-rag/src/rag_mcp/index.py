@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -465,8 +466,33 @@ class RAGIndex:
 
         return list(set(terms))
 
+    @staticmethod
+    def _term_weights(candidates: list, terms: list[str]) -> dict[str, float]:
+        """
+        Weigh each query term by how few of the nearest records hold it.
+
+        A term most of them hold (incident, guide) says little about which
+        record answers the query; a term few hold (nist, emotet) says much.
+
+        Args:
+            candidates: The nearest records, nearest first
+            terms: The query's terms to boost
+
+        Returns:
+            Each term's weight, log(1 + records / records holding it)
+        """
+        texts = [
+            f"{(meta or {}).get('title', '')} {doc or ''}".lower()
+            for doc, meta, _distance, _origin in candidates[:MAX_TOP_K]
+        ]
+        weights = {}
+        for term in terms:
+            held = sum(1 for text in texts if term.lower() in text)
+            weights[term] = math.log(1 + len(texts) / max(held, 1))
+        return weights
+
     def _calculate_keyword_boost(
-        self, text: str, title: str, terms: list[str]
+        self, text: str, title: str, weights: dict[str, float]
     ) -> float:
         """
         Calculate keyword boost multiplier based on exact term matches.
@@ -474,12 +500,15 @@ class RAGIndex:
         Args:
             text: Document text
             title: Document title
-            terms: Terms to check for
+            weights: Each term to check for, with its weight (_term_weights)
 
         Returns:
-            Boost multiplier (1.0 = no boost, configurable full boost)
+            Boost multiplier: 1.0 with none of the terms, the configured full
+            boost with all of them, and the share of the terms' weight the
+            record holds between
         """
-        if not terms:
+        total = sum(weights.values())
+        if total <= 0:
             return 1.0
 
         # Get keyword boost from tuning config
@@ -487,19 +516,9 @@ class RAGIndex:
         if self._tuning_config:
             keyword_boost = self._tuning_config.keyword_boost
 
-        text_lower = text.lower()
-        title_lower = title.lower()
-        combined = f"{title_lower} {text_lower}"
-
-        # Count how many terms appear
-        matches = sum(1 for term in terms if term.lower() in combined)
-
-        if matches == 0:
-            return 1.0
-        elif matches == 1:
-            return 1.0 + (keyword_boost - 1.0) * 0.5  # Half boost for 1 term
-        else:
-            return keyword_boost  # Full boost for 2+ terms
+        combined = f"{title.lower()} {text.lower()}"
+        held = sum(w for term, w in weights.items() if term.lower() in combined)
+        return 1.0 + (keyword_boost - 1.0) * held / total
 
     def get_matching_sources(self, source_filter: str | None) -> list[str]:
         """
@@ -703,7 +722,9 @@ class RAGIndex:
             self.get_matching_sources(source_filter) if source_filter else []
         )
 
-        retrieve_k = top_k
+        # Every search scores the same nearest records, so a record the boosts lift
+        # into the top_k is found whatever top_k is asked for
+        retrieve_k = MAX_TOP_K
         rules = None  # the filter; _allowed decides it per store and the store's query applies it
         if source_filter or source_ids_set or technique or platform:
             retrieve_k = min(MAX_RETRIEVE, top_k * 50)
@@ -742,6 +763,7 @@ class RAGIndex:
             if unlisted:
                 notes.append(_unlisted_note(unlisted))
         merged = self._user_collection is not None
+        term_weights = self._term_weights(candidates, boost_terms)
 
         # Format and filter results
         formatted = []
@@ -760,7 +782,7 @@ class RAGIndex:
 
             # Apply keyword boost for hybrid search (semantic + keyword matching)
             title = meta.get("title", "")
-            keyword_boost = self._calculate_keyword_boost(doc, title, boost_terms)
+            keyword_boost = self._calculate_keyword_boost(doc, title, term_weights)
             score = min(1.0, score * keyword_boost)
 
             # Cap combined boost to prevent "fair" results appearing "excellent"
