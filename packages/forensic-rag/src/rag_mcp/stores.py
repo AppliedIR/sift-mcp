@@ -386,6 +386,46 @@ def sync_examiner_store(
     return result
 
 
+# --- a full build: the examiner's records an uncommitted install holds ---------
+
+
+def records_to_carry(data_dir: Path, rebuilt: set[str]) -> dict[str, list]:
+    """The examiner's knowledge-folder records the shipped store holds while
+    user/ isn't committed (an install from before the examiner store, or one
+    whose first update didn't finish), with their embeddings, but for the ids
+    in ``rebuilt`` (bundled files a build writes again). A build adds them to
+    the store it writes, and cleanup_shipped then places each, as after a
+    refresh. No store, or no shipped collection: none. A store that can't be
+    read raises, so the build leaves it as it is."""
+    import chromadb
+    from chromadb.errors import NotFoundError
+
+    keys = ("ids", "documents", "metadatas", "embeddings")
+    carried: dict[str, list] = {key: [] for key in keys}
+    path = data_dir / "chroma"
+    if is_committed(data_dir) or not (path / "chroma.sqlite3").exists():
+        return carried
+    client = chromadb.PersistentClient(path=str(path))
+    try:
+        try:
+            old = client.get_collection(SHIPPED_COLLECTION)
+        except NotFoundError:
+            return carried
+        ids = [
+            i
+            for i in old.get(include=[])["ids"]
+            if i.startswith("user_") and i not in rebuilt
+        ]
+        for start in range(0, len(ids), 500):
+            got = old.get(ids=ids[start : start + 500], include=list(keys[1:]))
+            got["embeddings"] = [[float(x) for x in e] for e in got["embeddings"]]
+            for key in keys:
+                carried[key] += list(got[key])
+    finally:
+        client.close()
+    return carried
+
+
 # --- after the commit: the shipped store keeps only shipped records ----------
 
 

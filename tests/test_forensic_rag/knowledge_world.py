@@ -9,6 +9,8 @@ Run as a script:
   knowledge_world.py build STATE DATA          one state in DATA
   knowledge_world.py refresh DATA              the update the examiner runs
   knowledge_world.py download DATA BUNDLE      a re-download from BUNDLE's release
+  knowledge_world.py rebuild DATA              a full build of DATA, offline
+  knowledge_world.py search DATA QUERY         a search's sources and texts
 The knowledge folder is RAG_KNOWLEDGE_DIR, the package data dir WORLD_PACKAGE_DIR.
 WORLD_FAULT=<point>[:raise] stops a refresh or download at that point (_fault).
 """
@@ -370,3 +372,16 @@ if __name__ == "__main__":
         sys.exit(0 if result.status in ("success", "no_changes") else 1)
     elif command == "download":
         sys.exit(download(Path(sys.argv[2]), Path(sys.argv[3])))
+    elif command == "rebuild":  # a full build, offline
+        _modules()
+        from rag_mcp import build
+
+        result = build.build(skip_online=True, data_dir=Path(sys.argv[2]))
+        print("\n".join([*result.errors, *result.warnings]))
+        sys.exit(0 if result.status == "success" else 1)
+    elif command == "search":  # the sources and texts a search returns, as JSON
+        _modules()
+        from rag_mcp.index import RAGIndex
+
+        found = RAGIndex(index_dir=Path(sys.argv[2])).search(sys.argv[3], top_k=10)
+        print(json.dumps([[r["source"], r["text"]] for r in found["results"]]))

@@ -46,6 +46,7 @@ from .stores import (
     cleanup_shipped,
     examiner_files,
     guard_model,
+    records_to_carry,
     sync_examiner_store,
     unread_lines,
 )
@@ -348,6 +349,21 @@ def build(
     chroma_path = data_dir / "chroma"
     logger.info(f"  Initializing ChromaDB at: {chroma_path}")
 
+    # The examiner's records this store holds before user/ is committed go
+    # into the new store; cleanup_shipped places each once user/ commits
+    try:
+        carried = records_to_carry(data_dir, {r["id"] for r in all_records})
+    except Exception as e:
+        why = (
+            "The index was not rebuilt, and nothing in it was changed: the "
+            f"examiner's records in it can't be read ({e}). Move {chroma_path} "
+            "aside to build without them."
+        )
+        result.status = "error"
+        result.errors.append(why)
+        logger.error(f"  {why}")
+        return result
+
     # Safely remove old index if exists (requires sentinel file)
     if chroma_path.exists():
         try:
@@ -416,6 +432,10 @@ def build(
     logger.info(
         f"  Text augmentation: {augmented_count} records enriched with MITRE technique names"
     )
+    for start in range(0, len(carried["ids"]), 500):
+        collection.add(**{k: v[start : start + 500] for k, v in carried.items()})
+    if carried["ids"]:
+        logger.info(f"  Kept {len(carried['ids'])} examiner record(s) of the old index")
 
     # =========================================================================
     # Phase 5: Save State and Metadata
