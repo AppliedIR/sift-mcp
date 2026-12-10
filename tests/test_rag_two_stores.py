@@ -520,6 +520,63 @@ def test_a_rebuilt_store_says_kept_while_the_shipped_store_holds_the_folder(rig)
     assert _shipped(rig).get("user_probe-note_0") == NOTE
 
 
+ADDED_WHEN_READ = "It is added again once it can be read."
+FOLDER_ADDED_WHEN_LISTED = (
+    "its files weren't read; they are added again once it can be listed."
+)
+
+
+def _shipped_unreadable_once(rig, monkeypatch) -> None:
+    """The first ask of the shipped store's examiner records (the warning's)
+    raises; the cleanup after it reads the store as before."""
+    real = rig.stores.held_by_unread
+    calls = []
+
+    def once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("synthetic: the shipped store couldn't be read")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rig.stores, "held_by_unread", once)
+
+
+def test_a_rebuilt_store_that_can_t_ask_the_shipped_store_claims_neither(
+    rig, monkeypatch
+):
+    """Built again, and the shipped store can't be asked what it holds for
+    the note: the line says neither that its records are kept nor that it
+    isn't searchable, only that it is added again once it can be read."""
+    _legacy_install(rig)
+    _break_the_note(rig.know)
+    _refresh(rig)  # commits the examiner store, nothing new in it
+    _uncommit(rig)
+    _shipped_unreadable_once(rig, monkeypatch)
+    line = _line(_refresh(rig), "notes/probe-note.md")
+    assert KEPT not in line and NOT_SEARCHABLE not in line, line
+    assert "kept" not in line and "searchable" not in line, line
+    assert line.endswith(ADDED_WHEN_READ), line
+
+
+def test_a_rebuilt_store_that_can_t_ask_the_shipped_store_claims_neither_for_a_folder(
+    rig, monkeypatch
+):
+    """As for a note, for a folder that couldn't be listed."""
+    _legacy_install(rig)
+    folder = _lock_notes(rig)
+    try:
+        _refresh(rig)  # commits the examiner store, nothing new in it
+        _uncommit(rig)
+        _shipped_unreadable_once(rig, monkeypatch)
+        result = _refresh(rig)
+    finally:
+        folder.chmod(0o755)
+    line = _line(result, "notes")
+    assert FOLDER_KEPT not in line and FOLDER_NOT_SEARCHABLE not in line, line
+    assert "kept" not in line and "searchable" not in line, line
+    assert line.endswith(FOLDER_ADDED_WHEN_LISTED), line
+
+
 def test_a_check_over_an_unopenable_known_note_names_it_and_completes(rig):
     """A check hashes each known file to find the modified ones; a note it
     can't open is named as a refresh names it, and the check completes."""

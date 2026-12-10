@@ -180,38 +180,48 @@ FOLDER_NOT_SEARCHABLE = (
     "its files weren't read, and aren't searchable until it can be listed; "
     "they are added again then."
 )
+# What they say when the shipped store couldn't be read, so what it holds for
+# the file or folder isn't known
+ADDED_WHEN_READ = "It is added again once it can be read."
+FOLDER_ADDED_WHEN_LISTED = (
+    "its files weren't read; they are added again once it can be listed."
+)
 
 
-def unread_lines(sync: SyncResult, held: set[str] | None = None) -> list[str]:
+def unread_lines(sync: SyncResult, held: set[str] | None = frozenset()) -> list[str]:
     """Each file a sync couldn't read and each folder it couldn't list, with
     why: never read as empty. A committed store keeps the records it holds for
     each. A store this sync built again holds none, so a line says records
     are kept only for a path in ``held`` (shipped_holds): the shipped store
-    holds records for it, which its cleanup keeps."""
+    holds records for it, which its cleanup keeps. ``held`` None: the shipped
+    store couldn't be read, so a line says neither."""
 
-    def kept(rel: str) -> bool:
-        return not sync.rebuilt or rel in (held or set())
+    def said(rel: str, kept: str, unheld: str, unknown: str) -> str:
+        if not sync.rebuilt:
+            return kept
+        if held is None:
+            return unknown
+        return kept if rel in held else unheld
 
     return [
         f"{rel}: not indexed: {why}. "
-        + (KEPT_UNTIL_READ if kept(rel) else NOT_SEARCHABLE_UNTIL_READ)
+        + said(rel, KEPT_UNTIL_READ, NOT_SEARCHABLE_UNTIL_READ, ADDED_WHEN_READ)
         for rel, why in sync.unreadable
     ] + [
         f"{rel}: the folder couldn't be listed ({why}); "
-        + (FOLDER_KEPT if kept(rel) else FOLDER_NOT_SEARCHABLE)
+        + said(rel, FOLDER_KEPT, FOLDER_NOT_SEARCHABLE, FOLDER_ADDED_WHEN_LISTED)
         for rel, why in sync.unlistable
     ]
 
 
 def shipped_holds(
     data_dir: Path, knowledge_dir: Path, collection: Any, sync: SyncResult
-) -> set[str]:
+) -> set[str] | None:
     """The files and folders ``sync`` couldn't read or list for which the
     shipped store ``collection`` holds examiner records that cleanup_shipped
     keeps: the same records, matched the same way. Only a store the sync
-    built again is asked: a committed one holds their records itself. A
-    shipped store that can't be asked can't be cleaned up either, so what it
-    holds stays: every path is named as held, as before this check."""
+    built again is asked: a committed one holds their records itself. None:
+    the shipped store couldn't be read, so what it holds isn't known."""
     if not sync.rebuilt:
         return set()
     try:
@@ -220,7 +230,7 @@ def shipped_holds(
         held = held_by_unread(collection, unplaced, knowledge_dir, sync)
     except Exception as e:
         logger.warning("Couldn't read the shipped store's examiner records: %s", e)
-        return {rel for rel, _ in [*sync.unreadable, *sync.unlistable]}
+        return None
     return {rel for rel, ids in held.items() if ids}
 
 
