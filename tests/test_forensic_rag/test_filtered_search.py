@@ -569,6 +569,39 @@ def test_a_note_added_by_a_refresh_in_another_process_is_found(kb):
     assert_real(world, reply, {"source": "user_late"})
 
 
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+@pytest.mark.parametrize(
+    "f",
+    [{"source": "user_late"}, {"source": "late"}, {"source_ids": ["user_late"]}],
+    ids=["source", "part-of-source", "source_ids"],
+)
+def test_a_source_stored_before_its_refresh_wrote_metadata_json_is_reported(
+    kb, f, warm
+):
+    """A refresh writes its records first and metadata.json last; one that
+    stopped in between leaves a source in the store that metadata.json doesn't
+    list. A search filtered to that source never says the source doesn't
+    exist: a source text says its results may be incomplete and names the
+    source, which source_ids reaches; from a store opened before the refresh,
+    source_ids says its results may be incomplete."""
+    world = kb("seed1")
+    if warm:
+        call(world, query=fw.NOTE, source="note")
+    world.write(
+        [["add", USER, "user_note_0", "user_late_0", {"source": "user_late"}, True]]
+    )
+    assert "user_late" not in world.available()
+    reply = call(world, query=Q, **f)
+    assert "No sources match" not in reply.get("warning", ""), reply
+    if "source" in f:
+        assert reply["warning"] == index_mod._unlisted_note(["user_late"]), reply
+    elif warm:
+        assert reply["warning"] == FALLBACK, reply
+    else:
+        assert titles(reply) == ["probe user_late_0"], reply
+        assert reply["results"][0]["source"] == "user_late", reply
+
+
 def test_a_record_deleted_by_a_refresh_is_gone_and_the_rest_fill_top_k(kb):
     world = kb()
     call(world, **F4)
@@ -647,7 +680,7 @@ def test_a_record_deleted_mid_update_is_left_out_without_a_warning(kb, query):
     assert_full(world, reply, args)
 
 
-def test_a_record_moved_to_another_source_mid_update_is_left_out_and_the_rest_come_back(
+def test_a_record_moved_to_another_source_mid_update_is_left_out_named_and_the_rest_come_back(
     kb,
 ):
     world = kb()
@@ -657,6 +690,8 @@ def test_a_record_moved_to_another_source_mid_update_is_left_out_and_the_rest_co
     reply = call(world, **args)
     assert "Hayabusa event detection lateral amber" not in titles(reply)
     assert len(matching(world, filters_of(args))) == 11
+    # the filter names the new source, which the source list doesn't yet
+    assert reply.pop("warning") == index_mod._unlisted_note(["hayabusa_moved"])
     assert_full(world, reply, args)
 
 

@@ -80,6 +80,12 @@ def _tell(fact: str) -> str:
     )
 
 
+def _names_source(text: str, source: str) -> bool:
+    """The one source comparison for a source= filter: either names the
+    other, case ignored. text is already lower case."""
+    return text in source.lower() or source.lower() in text
+
+
 def _other_platform(asked: str, tag: str) -> bool:
     """The one platform comparison: a tag that names a platform, not the one
     asked for. A tag of "" names none, so it is untagged and never left out."""
@@ -96,6 +102,20 @@ FALLBACK = _tell(
     "update finishes; get_knowledge_stats shows whether its record count is still changing. If this "
     "warning stays after that, the update did not complete."
 )
+
+
+def _unlisted_note(sources: list[str]) -> str:
+    """A source text that names stored sources the index's source list doesn't
+    name yet: an update wrote their records and hasn't finished."""
+    names = ", ".join(sources)
+    return _tell(
+        f"These filtered results may be incomplete: the knowledge base holds records "
+        f"of {names}, which its source list doesn't name yet, so this source filter "
+        "leaves them out. That happens while an update is being written to it. To "
+        "include them now, search again with source_ids naming them; once the update "
+        "finishes, this filter includes them. If this warning stays after that, the "
+        "update did not complete."
+    )
 
 
 def _left_out(cause: str, may: bool = False) -> str:
@@ -494,11 +514,17 @@ class RAGIndex:
         if not source_filter:
             return self.available_sources
         source_filter = source_filter.lower()
-        return [
-            s
-            for s in self.available_sources
-            if source_filter in s.lower() or s.lower() in source_filter
-        ]
+        return [s for s in self.available_sources if _names_source(source_filter, s)]
+
+    def _unlisted(self, source_filter: str) -> list[str]:
+        """The stored source values a source text names that metadata.json
+        doesn't list (a refresh writes its records before metadata.json), as
+        read for this search: the filter, built from the list, leaves them out."""
+        stored = {s for entry in self._values.values() for s in entry[2]["source"]}
+        listed = set(self.available_sources)
+        return sorted(
+            s for s in stored if s not in listed and _names_source(source_filter, s)
+        )
 
     @staticmethod
     def _values_of(metas) -> dict[str, set[str]]:
@@ -697,6 +723,7 @@ class RAGIndex:
         # Embed query and search
         query_embedding = self.model.encode(augmented_query).tolist()
         notes: list[str] = []
+        unlisted: list[str] = []
         if rules is None:
             candidates = self._nearest(query_embedding, retrieve_k)
         else:
@@ -707,10 +734,13 @@ class RAGIndex:
             if not candidates and not self._fell_back and named:
                 self._values = {}  # an empty match is rechecked against the stores as they are now
                 candidates = self._nearest(query_embedding, retrieve_k, rules)
+            unlisted = self._unlisted(source_filter) if source_filter else []
             if self._fell_back:
                 notes.append(FALLBACK)
-            elif not candidates and named:
+            elif not candidates and named and not unlisted:
                 notes.append(EMPTY_MATCH)
+            if unlisted:
+                notes.append(_unlisted_note(unlisted))
         merged = self._user_collection is not None
 
         # Format and filter results
@@ -769,6 +799,7 @@ class RAGIndex:
             "source_filter": source_filter,
             "source_ids": list(source_ids_set) if source_ids_set else None,
             "matched_sources": matched_sources if source_filter else None,
+            "unlisted_sources": unlisted,
         }
         warn = notes + ([self._store_warning] if self._store_warning else [])
         if warn:

@@ -319,7 +319,7 @@ class RAGServer:
         if search_result["source_filter"]:
             if search_result["matched_sources"]:
                 response["matched_sources"] = search_result["matched_sources"]
-            else:
+            elif not search_result.get("unlisted_sources"):
                 warnings.append(
                     f"No sources match filter '{source}'. "
                     "Use list_knowledge_sources tool to see available sources."
