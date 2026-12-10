@@ -160,8 +160,19 @@ def test_a_failed_apt_install_shows_apts_last_lines_and_its_reason(tmp_path):
         (f"x\n{LOCK_LINE}\nE: Unable to acquire the dpkg frontend lock\n", None),
         ("one\n\nError: Samba share setup failed: smbd restart failed\nFix it\n", None),
         ("one\nlast words\n\n", "last words"),
+        # apt's stdout, buffered, lands after its stderr in a 2>&1 capture
+        (
+            f"{LOCK_LINE}\nE: Unable to acquire the dpkg frontend lock\n"
+            "Reading package lists...\nBuilding dependency tree...\n",
+            None,
+        ),
     ],
-    ids=["apt's last E: line", "the step's Error: line", "the last line"],
+    ids=[
+        "apt's last E: line",
+        "the step's Error: line",
+        "the last line",
+        "apt's E: line before more output",
+    ],
 )
 def test_failure_reason_is_apts_error_else_the_steps_else_its_last_line(
     tmp_path, out, reason
