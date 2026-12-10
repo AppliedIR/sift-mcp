@@ -237,10 +237,14 @@ setting, which needs LibreChat v0.8.6+.
 mcpSettings:
   allowedAddresses:
     - "<gateway-ip>:4508"
+    - "website-mcp.zeltser.com:443"
+    - "learn.microsoft.com:443"
 ```
 
 Replace `<gateway-ip>` with your gateway's hostname or IP (and add a
-wintools address the same way if you configured one). Use
+wintools address the same way if you configured one). The generated file
+also lists each internet MCP it configures by `host:443`, so LibreChat reaches
+them when it connects through a proxy. Use
 `allowedAddresses`, not `allowedDomains`: `allowedDomains` is a strict
 whitelist, so it would also block the internet MCPs (Zeltser IR Writing,
 Microsoft Learn) the file lists.
@@ -594,7 +598,7 @@ MCP resources which LibreChat cannot see.
 `vhir setup client --client=librechat`, with the `--sift` address from Quick
 Start, generates `librechat_mcp.yaml` with:
 - Per-backend MCP server entries with per-backend timeouts and initTimeout
-- `allowedAddresses` for the gateway (`host:port`), and `interface.mcpServers.create: false`
+- `allowedAddresses` for the gateway and each internet MCP (`host:port`), and `interface.mcpServers.create: false`
 - `modelSpecs` with the investigation promptPrefix, greeting, and model settings
 - `endpoints.agents.recursionLimit: 75`
 
