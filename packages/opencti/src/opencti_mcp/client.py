@@ -927,41 +927,34 @@ class OpenCTIClient:
     def _get_opencti_version(self, client: Any) -> dict[str, str] | None:
         """Get OpenCTI server version information.
 
+        The version is asked for alone: `about.dependencies` needs the settings
+        capability, and without it the server answers all of `about` as null.
+        The platform version comes from a second query, absent if refused.
+
         Returns:
             dict with version info or None if unavailable
         """
         try:
-            # Try to get version from the about query
-            # This is a lightweight query that returns server info
-            if hasattr(client, "query"):
-                query = """
-                query {
-                    about {
-                        version
-                        dependencies {
-                            name
-                            version
-                        }
-                    }
-                }
-                """
-                response = client.query(query)
-                if response and "data" in response and "about" in response["data"]:
-                    about = response["data"]["about"]
-                    version_info = {"version": about.get("version")}
-
-                    # Find platform version in dependencies
-                    deps = about.get("dependencies", [])
-                    for dep in deps:
-                        if dep.get("name") == "@opencti/platform":
-                            version_info["platform_version"] = dep.get("version")
-                            break
-
-                    return version_info
+            response = client.query("query { about { version } }")
+            about = ((response or {}).get("data") or {}).get("about")
+            if not isinstance(about, dict):
+                return None
+            version_info = {"version": about.get("version")}
         except Exception as e:
             logger.debug(f"Could not get OpenCTI version: {e}")
-
-        return None
+            return None
+        try:
+            response = client.query("query { about { dependencies { name version } } }")
+            about = ((response or {}).get("data") or {}).get("about") or {}
+            for dep in about.get("dependencies") or []:
+                if dep.get("name") == "@opencti/platform":
+                    version_info["platform_version"] = dep.get("version")
+                    break
+            else:
+                logger.debug("OpenCTI platform version not given")
+        except Exception as e:
+            logger.debug(f"Could not get OpenCTI platform version: {e}")
+        return version_info
 
     def get_server_info(self) -> dict[str, Any]:
         """Get OpenCTI server information.
