@@ -233,7 +233,11 @@ OWN_REASON = (
 @pytest.mark.parametrize(
     "ids, reason, kept",
     [([ELSEWHERE], f"unverified audit id: {ELSEWHERE}", []), ([OWN], OWN_REASON, []),
-     ([SHELL, VOLUNTARY, HOOK], f"unverified audit id: {SHELL}, {VOLUNTARY}, {HOOK}", []),
+     ([SHELL, VOLUNTARY, HOOK], "; ".join([
+         *(f"audit id {a} is the model's own account of a command, not an evidence "
+           "tool's own record: it can't count as a re-run" for a in (SHELL, VOLUNTARY)),
+         f"audit id {HOOK} is in this case's audit trail, but not in an evidence "
+         "tool's own audit file: it can't count as a re-run"]), []),
      ([SKEPTIC, ELSEWHERE], f"unverified audit id: {ELSEWHERE}", [SKEPTIC])],
     ids=["not in trail", "own evidence", "self-reported", "one of two"],
 )  # fmt: skip

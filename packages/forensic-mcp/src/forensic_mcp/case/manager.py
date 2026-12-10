@@ -488,15 +488,45 @@ def _normalize_check(
             )
             why[-1] += "; list the skeptic's ids only in `challenged`"
         if removed or not own:
-            why.append(
-                f"unverified audit id: {', '.join(map(str, removed)) or 'none given'}"
-            )
+            # an id in another audit file is named for what it is
+            nowhere = [a for a in removed if not (isinstance(a, str) and a in entries)]
+            why += [_not_a_rerun(a, entries[a]) for a in removed if a not in nowhere]
+            if nowhere or not removed:
+                why.append(
+                    f"unverified audit id: {', '.join(map(str, nowhere)) or 'none given'}"
+                )
         check.update(result="not run", reason="; ".join(why))
     else:
         check["result"] = result
         if reason := _check_reason(raw, check["name"]):
             check["reason"] = reason
     return check
+
+
+# What a server's calls are, for a check that cites one
+_SERVER_KINDS = {"forensic-rag-mcp": "knowledge search", "case-mcp": "case record",
+                 "forensic-mcp": "case record", "report-mcp": "case record"}  # fmt: skip
+_OWN_ACCOUNTS = ("shell_self_report", "orchestrator_voluntary")
+
+
+def _not_a_rerun(aid: str, entry: dict) -> str:
+    """Why a check's id from an audit file other than an evidence backend's
+    own can't count as a re-run, naming what the id is."""
+    mcp = entry.get("mcp") if isinstance(entry.get("mcp"), str) else ""
+    source = entry.get("source")
+    if source in _OWN_ACCOUNTS:
+        what = "the model's own account of a command, not an evidence tool's own record"
+    elif source == "claude-code-hook":
+        what = "the client hook's record of a call, not an evidence tool's own record"
+    elif mcp in _SERVER_KINDS:
+        what = f"a {mcp} call ({_SERVER_KINDS[mcp]}), not a run of an evidence tool"
+    elif mcp:
+        what = f"a {mcp} record, not an evidence tool's own record"
+    else:
+        what = (
+            "in this case's audit trail, but not in an evidence tool's own audit file"
+        )
+    return f"audit id {aid} is {what}: it can't count as a re-run"
 
 
 def _check_reason(raw: dict, name: str) -> str:

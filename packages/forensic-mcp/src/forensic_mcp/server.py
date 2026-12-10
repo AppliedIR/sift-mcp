@@ -26,6 +26,12 @@ _MAX_TITLE = 500
 _MAX_TEXT = 10_000
 _MAX_SHORT = 200
 
+# get_actions' description, and its reply when the case has no action notes
+_NO_ACTION_NOTES = (
+    "Return the action notes recorded with record_action. Tool calls are in the "
+    "audit trail: see case-mcp audit_summary."
+)
+
 
 def _validate_str_length(value: str | None, field: str, max_len: int) -> None:
     """Reject strings exceeding max_len or containing null bytes."""
@@ -649,12 +655,12 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
                 "offset": offset,
             }
 
-    @server.tool()
+    @server.tool(description=_NO_ACTION_NOTES)
     def get_actions(limit: int = 50):
-        """Return recent actions from the case actions log."""
         _lookup("get_actions", {"limit": limit}, case_read=True)
         try:
-            return manager.get_actions(limit)
+            # no notes: say where the tool calls are, never a bare []
+            return manager.get_actions(limit) or _NO_ACTION_NOTES
         except Exception as e:
             logger.error("get_actions failed: %s", e)
             return [{"error": str(e)}]
