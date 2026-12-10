@@ -720,11 +720,11 @@ ROOT = Path(__file__).parent.parent
 HOOK = ROOT / "claude-code" / "shared" / "hooks" / "forensic-audit.sh"
 
 
-def _hook_call(home, client, tool, tool_input):
+def _hook_call(home, client, tool, tool_input, call_id):
     """The client's audit hook, run for one finished tool call under `home`."""
     payload = {"hook_event_name": "PostToolUse", "session_id": "s1",
                "transcript_path": "/t.jsonl", "cwd": "/w", "tool_name": tool,
-               "tool_input": tool_input, "tool_use_id": "toolu_1",
+               "tool_input": tool_input, "tool_use_id": call_id,
                "tool_response": {"stdout": "", "stderr": "", "interrupted": False}}  # fmt: skip
     env = {k: v for k, v in os.environ.items() if not k.startswith("VHIR_")}
     env.update(HOME=str(home), VHIR_EXAMINER="tester")
@@ -794,9 +794,9 @@ def test_an_mcp_call_and_a_bash_command_in_each_no_case_condition(
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
 
     def calls():
-        _hook_call(Path.home(), client, f"mcp__case-mcp__{name}", args)
+        _hook_call(Path.home(), client, f"mcp__case-mcp__{name}", args, "toolu_1")
         tool.fn(**args)
-        _hook_call(Path.home(), client, "Bash", {"command": "ls"})
+        _hook_call(Path.home(), client, "Bash", {"command": "ls"}, "toolu_2")
 
     _, lines = _lookups_after(calls)
     said = [e for e in lines if e["_in"] == "no-case"]
