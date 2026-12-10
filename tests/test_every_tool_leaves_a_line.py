@@ -887,3 +887,51 @@ def test_a_read_when_the_active_folder_is_no_case_says_case_gone(cases, server, 
     said = [(e["source"], e["_tool"], e["case"], e.get("not_recorded"),
              e.get("not_a_case"), e["_in"]) for e in lines]  # fmt: skip
     assert said == [(server, name, None, "case_gone", str(gone), "no-case")], lines
+
+
+MCP = "mcp__case-mcp__case_status"
+# One tool call each, as the hook sees its events: (event, tool, input, id)
+ONE_CALL = {
+    "about to run, then its result": ("codex", [
+        ("PreToolUse", "Bash", {"command": "ls"}, "call_A"),
+        ("PostToolUse", "Bash", {"command": "ls"}, "call_A")]),
+    "about to run, nothing after": ("codex", [
+        ("PreToolUse", "Bash", {"command": "ls"}, "call_A")]),
+    "prompted, then its result": ("claude-code", [
+        ("PermissionRequest", MCP, {}, None),
+        ("PostToolUse", MCP, {}, "toolu_1")]),
+    "prompted, refused": ("claude-code", [
+        ("PermissionRequest", MCP, {}, None)]),
+    "an MCP call": ("claude-code", [("PostToolUse", MCP, {}, "toolu_1")]),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("events", list(ONE_CALL.values()), ids=list(ONE_CALL))
+def test_one_tool_call_the_hook_sees_is_one_action(tmp_path, events):
+    """With no case, the hook's lines for one tool call (a line before it runs
+    or at its permission prompt, and its result line, or either alone) are
+    one action in vhir's notice."""
+    from vhir_cli.no_case_audit import notice
+
+    client, steps = events
+    home = tmp_path / "examiner"
+    (home / ".vhir").mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("VHIR_")}
+    env.update(HOME=str(home), VHIR_EXAMINER="tester")
+    for event, tool, tool_input, call_id in steps:
+        payload = {"hook_event_name": event, "session_id": "s1", "cwd": "/w",
+                   "transcript_path": "/t.jsonl", "tool_name": tool,
+                   "tool_input": tool_input}  # fmt: skip
+        if call_id:
+            payload["tool_use_id"] = call_id
+        if event == "PostToolUse":
+            payload["tool_response"] = {"stdout": "", "interrupted": False}
+        r = subprocess.run(
+            ["/bin/sh", str(HOOK), "--client", client], input=json.dumps(payload),
+            capture_output=True, text=True, env=env, cwd=home, timeout=30,
+        )  # fmt: skip
+        assert r.returncode == 0, r.stderr
+    log = home / ".vhir" / "logs" / "no-case-audit.jsonl"
+    said = [json.loads(x) for x in log.read_text().splitlines()]
+    assert len(said) == len(steps), said  # a line per event
+    assert notice(home).startswith("1 action was recorded outside any case"), said
