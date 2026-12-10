@@ -898,6 +898,23 @@ def test_a_check_citing_an_id_found_nowhere_keeps_unverified(case):
     assert marker["checks"][0]["reason"] == f"unverified audit id: {ELSEWHERE}"
 
 
+SKILL = Path(__file__).resolve().parents[2] / "skills/finding-skeptic/SKILL.md"
+
+
+@pytest.mark.parametrize("trail", ["no audit file", "forensic-rag-mcp.jsonl"])
+def test_the_skeptic_skill_quotes_each_not_run_reason_as_the_server_stores_it(
+    case, trail
+):
+    """The skill quotes, for an id X, the reason the server stores: taken
+    from a stored check, never retyped, so the two can't drift."""
+    if trail != "no audit file":
+        with open(case / "audit" / trail, "w") as f:
+            f.write(json.dumps({"audit_id": "X", "mcp": "forensic-rag-mcp",
+                                "tool": "search_knowledge"}) + "\n")  # fmt: skip
+    reason = _one_check(case, ["X"])["checks"][0]["reason"]
+    assert " ".join(reason.split()) in " ".join(SKILL.read_text().split())
+
+
 def test_a_check_citing_an_evidence_backend_id_is_still_graded(case):
     _write_other_calls(case)
     marker = _one_check(case, [SKEPTIC])
