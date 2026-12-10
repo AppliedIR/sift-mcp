@@ -51,7 +51,7 @@ import pytest
 import sift_common
 import sift_mcp.server as server_mod
 from sift_deadline import patch_deadline
-from sift_mcp import command_files, runs, security
+from sift_mcp import command_files, response, runs, security
 from sift_mcp.config import SiftConfig
 from sift_mcp.server import create_server
 
@@ -362,6 +362,77 @@ async def test_a_run_that_raises_before_its_command_starts_ends_failed_with_one_
         "run_id": entry["audit_id"],
         "error": error,
     }
+
+
+def codex_controls_missing(home: Path, monkeypatch) -> None:
+    """The box is set up for Codex, and Codex's controls aren't installed."""
+    (home / ".vhir" / "manifest.json").write_text(json.dumps({"clients": ["codex"]}))
+    monkeypatch.setattr(response, "CODEX_REQUIREMENTS", home / "absent.toml")
+    monkeypatch.setattr(response, "_controls_seen", None)
+
+
+def raises_at_its_start(monkeypatch, raised: Exception) -> None:
+    """A run's command raises ``raised`` where it would start: nothing runs."""
+    from sift_mcp.tools import generic
+
+    def start(*args, **kwargs):
+        raise raised
+
+    monkeypatch.setattr(generic, "run_command", start)
+
+
+async def test_a_run_that_fails_is_collected_with_the_reply_its_call_gave(
+    tmp_path, home, monkeypatch
+):
+    codex_controls_missing(home, monkeypatch)
+    raises_at_its_start(monkeypatch, ValueError("synthetic failure at its start"))
+    case = make_case(tmp_path, "case-a")
+    point(home, case)
+    server = create_server()
+    marker = tmp_path / "ran"
+    reply = await run(server, marker_tool(tmp_path, marker))
+    assert not marker.exists()
+    [entry] = entries(case)
+    assert reply["success"] is False and reply["audit_id"] == entry["audit_id"]
+    assert reply["controls_warning"] == response.CONTROLS_WARNING
+    polled = await call(server, "get_sift_run", run_id=entry["audit_id"], wait=0)
+    assert polled == {**reply, "state": "failed", "run_id": entry["audit_id"]}
+
+
+async def test_a_queued_run_that_fails_is_collected_with_its_warnings_and_id(
+    tmp_path, home, short_b, monkeypatch
+):
+    from sift_common.audit import AuditOutcome, AuditWriter
+    from sift_mcp.exceptions import NotStartedError
+
+    append = AuditWriter._append
+    error = "synthetic: it didn't start"
+
+    def fails(self, entry, *args, **kwargs):  # its end entry isn't written
+        if entry.get("result_summary", {}).get("error") == error:
+            return OSError("synthetic audit failure")
+        return append(self, entry, *args, **kwargs)
+
+    codex_controls_missing(home, monkeypatch)
+    raises_at_its_start(monkeypatch, NotStartedError(error))
+    release = held_inputs(monkeypatch)
+    monkeypatch.setattr(AuditWriter, "_append", fails)
+    point(home, make_case(tmp_path, "case-a"))
+    server = create_server()
+    marker = tmp_path / "ran"
+    started = await run(server, marker_tool(tmp_path, marker))
+    assert started.get("state") in ("queued", "running"), started
+    release.set()
+    done = await collect(server, started["run_id"], within=10)
+    assert not marker.exists()
+    assert (done["success"], done["state"]) == (False, "failed")
+    assert done["run_id"] == started["run_id"]
+    assert done["error"] == error
+    # its entry wasn't written: the reply cites none and says so
+    unsaved = AuditOutcome("write_failed", detail="synthetic audit failure")
+    said = unsaved.note({}, ran=False)["warning"]
+    assert done["audit_id"] is None and done["warning"].endswith(said)
+    assert done["controls_warning"] == response.CONTROLS_WARNING
 
 
 def exits_3_after(tmp_path: Path, marker: Path) -> list[str]:
@@ -1608,9 +1679,11 @@ async def test_a_denied_command_queued_behind_a_run_fails(tmp_path, home, short_
     assert (first["state"], denied["state"]) == ("running", "queued")
     assert (await collect(server, first["run_id"]))["state"] == "finished"
     polled = await collect(server, denied["run_id"])
-    assert set(polled) == {"success", "state", "run_id", "error"}
     assert (polled["state"], polled["success"]) == ("failed", False)
     assert polled["error"]
+    # all its reply says, its entry's id too
+    assert polled["run_id"] == polled["audit_id"] == denied["run_id"]
+    assert denied["run_id"] in [e["audit_id"] for e in entries(case)]
 
 
 @pytest.mark.parametrize("audit_dir", [False, True], ids=["in the case", "elsewhere"])

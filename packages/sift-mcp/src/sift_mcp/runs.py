@@ -410,8 +410,9 @@ class Runs:
         reply = self._collect(job)
         if job.reply is None:
             return reply
-        if job.state == "failed":
+        if job.state == "failed":  # all its reply says, its warnings and id too
             return {
+                **reply,
                 "success": False,
                 "state": "failed",
                 "run_id": run_id,
