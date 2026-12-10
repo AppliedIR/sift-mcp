@@ -496,7 +496,10 @@ def named_case(args: dict[str, Any], root: str | Path) -> CaseResolution | None:
 
 
 def every_call_leaves_a_line(
-    server, audit: AuditWriter, cases_root: Callable[[], str | Path] | None = None
+    server,
+    audit: AuditWriter,
+    cases_root: Callable[[], str | Path] | None = None,
+    makes_case: tuple[str, ...] = (),
 ) -> None:
     """Make each call to a tool of the FastMCP *server* leave a line. A call
     that wrote none gets one in the no-case log (case null, the kind in
@@ -504,10 +507,16 @@ def every_call_leaves_a_line(
     when it names a case (case_id, under the server's `cases_root()`) that
     is no case, whether or not one is active; or else when its server
     resolves no case (refused before it reached its case, or with no case to
-    write to). Call it once, after the last tool registers; this reads
-    FastMCP internals (mcp<2), as close_tool_arguments."""
+    write to). A tool in `makes_case` names the case it makes: a call of it
+    that wrote none (no case made) says no_case. Call it once, after the
+    last tool registers; this reads FastMCP internals (mcp<2), as
+    close_tool_arguments."""
     for tool in server._tool_manager.list_tools():
-        tool.fn = _leaves_a_line(tool.fn, tool.name, tool.is_async, audit, cases_root)
+        tool.fn = _leaves_a_line(
+            tool.fn, tool.name, tool.is_async, audit,
+            cases_root if tool.name not in makes_case else None,
+            tool.name in makes_case,
+        )  # fmt: skip
 
 
 def _refusal(reply: Any) -> str:
@@ -523,6 +532,7 @@ def _leaves_a_line(
     is_async: bool,
     audit: AuditWriter,
     cases_root: Callable[[], str | Path] | None,
+    makes_case: bool = False,
 ):
     def after(lines: list, kwargs: dict, reply: Any = None, error: Any = None):
         if lines:
@@ -530,7 +540,9 @@ def _leaves_a_line(
         try:
             res = audit.resolve()
             named = named_case(kwargs, cases_root()) if cases_root else None
-            if named is not None and named.outcome != "case":
+            if makes_case:
+                kind = CaseResolution("no_case", "")  # it made no case
+            elif named is not None and named.outcome != "case":
                 kind = named  # the case it names is no case: never the active one
             elif res.outcome == "case":
                 return

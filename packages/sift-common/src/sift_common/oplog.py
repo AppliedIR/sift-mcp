@@ -151,7 +151,8 @@ def log_lookup(
     "" (no case: the line's case is null) or a CaseResolution: a failure
     (no case, case gone, write failed) gives case null and the kind in
     "not_recorded", never another case; for case_gone, "not_a_case" names
-    the folder (or case id) that is no case. Its None falls through. `refused`:
+    the folder (or case id) that is no case. Its None falls through. A path
+    that is no case (no CASE.yaml) is case_gone too. `refused`:
     why the call was refused, kept on the line (cut). `active_case`: for a
     line in no case, the case active when the call was made (the case the AI
     client's own line of it is in), so vhir's summary of that case can count
@@ -159,7 +160,7 @@ def log_lookup(
     only."""
     try:
         from sift_common import resolve_case_dir
-        from sift_common.audit import CaseResolution, line_written
+        from sift_common.audit import CaseResolution, is_case, line_written
 
         line_written()  # the call's line, written or tried
 
@@ -170,6 +171,9 @@ def log_lookup(
             gone = found.path if found.outcome == "case_gone" else ""
             found = found.path if found.outcome == "case" else ""
         case_dir = resolve_case_dir() if found is None else found
+        if case_dir and not failed and not is_case(case_dir):
+            # a folder that is no case (no CASE.yaml): case_gone, never named
+            failed, gone, case_dir = "case_gone", str(case_dir), ""
         case = Path(case_dir).name or None
         kept = {
             k: v[:_ARG_CHARS] if isinstance(v, str) else v

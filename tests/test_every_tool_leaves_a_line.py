@@ -279,19 +279,21 @@ def test_a_report_made_from_a_named_case_is_recorded_in_that_case(cases):
 
 
 def test_a_report_from_a_folder_that_is_no_case_leaves_a_no_case_line(cases):
-    """generate_report(case_id=X), X a folder with no CASE.yaml: no case
-    audit line can be written (the reply says so), so its line is in the
-    no-case log (no-case-audit.jsonl, case null), naming X; none in any
+    """generate_report(case_id=X), X a folder with no CASE.yaml: refused as
+    case_status refuses it, and its line is in the no-case log
+    (no-case-audit.jsonl, case null), naming X, with the reason; none in any
     case."""
     seven, eight = cases
     (seven.parent / "NOT-A-CASE").mkdir()
     s = _servers()["report-mcp"]
     tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
     reply, lines = _lookups_after(lambda: tool.fn(case_id="NOT-A-CASE"))
-    assert "not recorded" in reply.get("warning", ""), reply  # the examiner's warning
+    why = f"Not a Valhuntir case directory: {seven.parent / 'NOT-A-CASE'}"
+    assert reply == {"error": why}, reply
     assert [(e["source"], e["_tool"], e["case"], e.get("not_recorded"),
-             e["args"]["case_id"], e["_in"]) for e in lines] == [
-        ("report-mcp", "generate_report", None, "case_gone", "NOT-A-CASE", "no-case")
+             e["args"]["case_id"], e.get("refused"), e["_in"]) for e in lines] == [
+        ("report-mcp", "generate_report", None, "case_gone", "NOT-A-CASE", why,
+         "no-case")
     ], lines  # fmt: skip
     assert _audit_lines(seven, "report-mcp") == _audit_lines(eight, "report-mcp") == []
 
@@ -733,96 +735,155 @@ def _hook_call(home, client, tool, tool_input):
     assert r.returncode == 0, r.stderr
 
 
+CONDITIONS = ("no_case", "case_gone", "named", "write_failed")
+
+
+def _condition(cond, root, monkeypatch) -> Path:
+    """Set up `cond` under `root` (the suite's pointer, as the servers and the
+    hook read it): no_case (no pointer); case_gone (the pointer names a
+    folder that is gone); named and write_failed (INC-7 active; for
+    write_failed, its audit files for case-mcp and the hook can't be
+    written). Returns INC-7."""
+    root.mkdir()
+    monkeypatch.setenv("VHIR_CASES_DIR", str(root))
+    monkeypatch.setenv("VHIR_EXAMINER", "tester")
+    monkeypatch.delenv("VHIR_CASE_DIR", raising=False)
+    monkeypatch.delenv("VHIR_AUDIT_DIR", raising=False)
+    seven = _new_case(root, "INC-7")
+    pointer = Path.home() / ".vhir" / "active_case"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    if cond == "no_case":
+        pointer.unlink(missing_ok=True)
+    elif cond == "case_gone":  # its folder is gone
+        pointer.write_text(str(root / "GONE") + "\n")
+    else:
+        pointer.write_text(str(seven) + "\n")
+    if cond == "write_failed":
+        for name in ("case-mcp.jsonl", "claude-code.jsonl"):
+            (seven / "audit" / name).unlink(missing_ok=True)
+            (seven / "audit" / name).mkdir(parents=True)
+    return seven
+
+
+# The MCP call made in each condition (case-mcp's)
+CONDITION_CALLS = {
+    "no_case": ("log_reasoning", {"text": "probe"}),
+    "case_gone": ("log_reasoning", {"text": "probe"}),
+    "named": ("case_status", {"case_id": "nope"}),
+    "write_failed": ("log_reasoning", {"text": "probe"}),
+}
+
+
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
-def test_an_mcp_call_and_a_bash_command_with_no_case_are_two_actions(
-    no_case, tmp_path, client
+@pytest.mark.parametrize("cond", CONDITIONS)
+def test_an_mcp_call_and_a_bash_command_in_each_no_case_condition(
+    tmp_path, monkeypatch, cond, client
 ):
-    """With no case, one forensic-mcp call (the hook's line and the server's)
-    and one Bash command (the hook's line): no-case-audit.jsonl has 3 lines,
-    each with its source and tool, and vhir's notice says 2 actions."""
+    """One case-mcp call (the hook's line and the server's) and one Bash
+    command (the hook's line), with the real hook. With no case, a case gone
+    or an audit write that fails, no-case-audit.jsonl gains 3 lines, each
+    with its source and tool, and vhir's notice says 2 actions (the hook's
+    lines). Naming a case that doesn't exist with INC-7 active, the hook's
+    lines are in INC-7 and the server's line names INC-7 active: the notice
+    says nothing."""
     from vhir_cli.no_case_audit import notice
 
+    _condition(cond, tmp_path / "cases", monkeypatch)
+    name, args = CONDITION_CALLS[cond]
+    s = _servers()["case-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+
+    def calls():
+        _hook_call(Path.home(), client, f"mcp__case-mcp__{name}", args)
+        tool.fn(**args)
+        _hook_call(Path.home(), client, "Bash", {"command": "ls"})
+
+    _, lines = _lookups_after(calls)
+    said = [e for e in lines if e["_in"] == "no-case"]
     home = tmp_path / "examiner"  # this test's lines only: the suite's log is shared
-    (home / ".vhir").mkdir(parents=True)
-    _hook_call(home, client, "mcp__forensic-mcp__get_findings", {})
-    s = _servers()["forensic-mcp"]
-    tool = {t.name: t for t in s._tool_manager.list_tools()}["get_findings"]
-    _, lines = _lookups_after(tool.fn)
-    assert [e["_in"] for e in lines] == ["no-case"], lines
-    log = home / ".vhir" / "logs" / "no-case-audit.jsonl"
-    with open(log, "a") as f:
-        f.writelines(json.dumps({k: v for k, v in e.items() if k[0] != "_"}) + "\n"
-                     for e in lines)  # fmt: skip
-    _hook_call(home, client, "Bash", {"command": "ls"})
-    said = [json.loads(x) for x in log.read_text().splitlines()]
-    assert [(e["source"], e["tool"], e["case"]) for e in said] == [
-        (f"hook-{client}", "mcp__forensic-mcp__get_findings", None),
-        ("forensic-mcp", "get_findings", None),
+    (home / ".vhir" / "logs").mkdir(parents=True)
+    (home / ".vhir" / "logs" / "no-case-audit.jsonl").write_text("".join(
+        json.dumps({k: v for k, v in e.items() if k[0] != "_"}) + "\n" for e in said
+    ))  # fmt: skip
+    got = [(e["source"], e["tool"], e["case"]) for e in said]
+    if cond == "named":
+        assert got == [("case-mcp", name, None)], said
+        assert said[0]["active_case"] == "INC-7"
+        assert notice(home) is None
+        return
+    assert got == [
+        (f"hook-{client}", f"mcp__case-mcp__{name}", None),
+        ("case-mcp", name, None),
         (f"hook-{client}", "Bash", None),
     ], said
     assert notice(home).startswith("2 actions were recorded outside any case"), said
 
 
-# sift-mcp's tools, each with arguments that run it harmlessly
-SIFT_ARGS = {
-    "run_command": {"command": ["true"], "purpose": "no-case line check"},
-    "get_tool_help": {"tool_name": "probe"},
-    "suggest_tools": {"artifact_type": "probe"},
-    "get_sift_run": {"run_id": "none", "wait": 0},
-}
-# The tools whose server writes its own line in no-case-audit.jsonl when
-# called with no case. vhir's no-case notice skips the hook's line for these
-# (vhir_cli/no_case_audit.py SERVERS and TOOLS), so each action counts once.
-SERVER_NO_CASE_LINES = {
-    "forensic-mcp": {"add_todo", "complete_todo", "get_actions", "get_findings",
-                     "get_investigation_framework", "get_timeline", "list_todos",
-                     "record_finding", "record_timeline_event", "update_todo"},
-    "case-mcp": {"audit_summary", "backup_case", "case_activate", "case_status",
-                 "evidence_list", "evidence_register", "evidence_verify",
-                 "export_bundle", "import_bundle", "log_external_action",
-                 "log_reasoning", "open_case_dashboard", "prepare_host_list",
-                 "record_action"},
-    "report-mcp": {"generate_report", "get_case_metadata", "list_reports",
-                   "save_report", "set_case_metadata"},
-    "sift-mcp": {"get_sift_run"},
-}  # fmt: skip
+def test_a_report_naming_the_cases_folder_is_refused_as_case_status_is(cases):
+    """generate_report(case_id=".") names the cases folder, which is no case:
+    it is refused with case_status's words, and its one line is a refusal
+    (case_gone, the reason, INC-7 active), never a report."""
+    seven, _ = cases
+    servers = _servers()
+    status = {t.name: t for t in servers["case-mcp"]._tool_manager.list_tools()}
+    report = {t.name: t for t in servers["report-mcp"]._tool_manager.list_tools()}
+    assert status["case_status"].fn(case_id=".") == {
+        "error": f"Not a Valhuntir case directory: {seven.parent}"
+    }
+    reply, lines = _lookups_after(lambda: report["generate_report"].fn(case_id="."))
+    assert reply == {"error": f"Not a Valhuntir case directory: {seven.parent}"}
+    said = [(e["source"], e["_tool"], e["case"], e.get("not_recorded"),
+             e.get("refused"), e.get("active_case"), e["_in"]) for e in lines]  # fmt: skip
+    assert said == [
+        ("report-mcp", "generate_report", None, "case_gone", reply["error"],
+         "INC-7", "no-case")
+    ], lines  # fmt: skip
 
 
-def test_the_tools_that_write_their_own_no_case_line_are_these(no_case, monkeypatch):
-    """Every tool of the four servers, called with no case: the tools whose
-    server writes its own no-case line are SERVER_NO_CASE_LINES, and vhir's
-    notice skips the hook's line for each of them (it counts the server's)."""
-    from vhir_cli import no_case_audit
+@pytest.mark.parametrize("active", [True, False], ids=["INC-7 active", "none active"])
+def test_a_refused_case_init_says_no_case(cases, active):
+    """case_init refused for a bad new id made no case: its line says
+    no_case (never case_gone), names no folder, and keeps the reason."""
+    if not active:
+        (Path.home() / ".vhir" / "active_case").unlink()
+    s = _servers()["case-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["case_init"]
+    reply, lines = _lookups_after(lambda: tool.fn(name="probe", case_id="bad name!"))
+    assert _errored(reply), reply
+    said = [(e["source"], e["_tool"], e["case"], e.get("not_recorded"),
+             "not_a_case" in e, e.get("active_case"), e["_in"]) for e in lines]  # fmt: skip
+    assert said == [
+        ("case-mcp", "case_init", None, "no_case", False,
+         "INC-7" if active else None, "no-case")
+    ], lines  # fmt: skip
+    assert lines[0]["refused"] == reply["error"][:400]
 
-    found: dict[str, set[str]] = {}
-    for server, s in _servers().items():
-        for tool in s._tool_manager.list_tools():
-            args = SIFT_ARGS.get(tool.name, {}) if server == "sift-mcp" else None
 
-            def call(tool=tool, args=args):
-                try:
-                    reply = tool.fn(**(_required_args(tool) if args is None else args))
-                    return asyncio.run(reply) if inspect.iscoroutine(reply) else reply
-                except Exception as exc:  # a refusal raised still leaves its line
-                    return {"error": f"{type(exc).__name__}: {exc}"}
+GONE_READS = [
+    ("forensic-mcp", "get_findings"),
+    ("case-mcp", "case_status"),
+    ("case-mcp", "evidence_list"),
+    ("case-mcp", "evidence_verify"),
+    ("case-mcp", "audit_summary"),
+    ("report-mcp", "get_case_metadata"),
+    ("report-mcp", "list_reports"),
+]
 
-            _, lines = _lookups_after(call)
-            if any(e["_in"] == "no-case" and e["source"] == server for e in lines):
-                found.setdefault(server, set()).add(tool.name)
-            # no case for the next call, whatever this one set up (case_init)
-            (Path.home() / ".vhir" / "active_case").unlink(missing_ok=True)
-            monkeypatch.delenv("VHIR_CASE_DIR", raising=False)
-    assert found == SERVER_NO_CASE_LINES, (
-        "The tools that write their own no-case line changed: update "
-        "SERVER_NO_CASE_LINES here and vhir's exclusion list with it "
-        "(vhir_cli/no_case_audit.py SERVERS and TOOLS), or the notice "
-        f"counts an action twice or not at all. Found: {found}"
-    )
-    skipped = [f"mcp__{s}__{t}" for s, ts in found.items() for t in ts
-               if not no_case_audit._servers_line_counts(f"mcp__{s}__{t}")]  # fmt: skip
-    assert skipped == [], f"vhir's no_case_audit.py counts these twice: {skipped}"
-    for t in SIFT_ARGS.keys() - SERVER_NO_CASE_LINES["sift-mcp"]:
-        assert not no_case_audit._servers_line_counts(f"mcp__sift-mcp__{t}"), (
-            f"vhir's no_case_audit.py skips mcp__sift-mcp__{t}'s hook line, "
-            "but sift-mcp writes none: that action counts as 0"
-        )
+
+@pytest.mark.parametrize(
+    ("server", "name"), GONE_READS, ids=[f"{s}:{t}" for s, t in GONE_READS]
+)
+def test_a_read_when_the_active_folder_is_no_case_says_case_gone(cases, server, name):
+    """The pointer names a folder with no CASE.yaml: a read's one line is a
+    no-case line saying case_gone and naming that folder, never a lookup line
+    naming the folder as its case."""
+    seven, _ = cases
+    gone = seven.parent / "GONE"
+    gone.mkdir()
+    (Path.home() / ".vhir" / "active_case").write_text(str(gone) + "\n")
+    s = _servers()[server]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+    _, lines = _lookups_after(lambda: tool.fn(**_required_args(tool)))
+    said = [(e["source"], e["_tool"], e["case"], e.get("not_recorded"),
+             e.get("not_a_case"), e["_in"]) for e in lines]  # fmt: skip
+    assert said == [(server, name, None, "case_gone", str(gone), "no-case")], lines
