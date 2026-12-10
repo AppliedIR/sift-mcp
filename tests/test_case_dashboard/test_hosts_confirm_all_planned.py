@@ -265,3 +265,26 @@ def test_a_unit_another_item_binds_elsewhere_still_holds_the_name(case, n):
     assert [r["index"] for r in out["refused"]] == [1], out
     assert SHORT in out["refused"][0]["reason"], out
     assert _on(case, [m05, *units]) == [m05]
+
+
+# 8. a name on the host list that only evidence the AI registered gives: the
+# page and Confirm all's skip reason say so, and it still waits
+
+LISTED_AI = (
+    "on the host list, but named only by evidence the AI registered: "
+    "confirm it yourself"
+)
+
+
+def test_an_ai_named_unit_on_the_list_says_so_and_still_waits(case, client):
+    u = unit(case, "evidence/dev01.raw", [("dev01", "SYSTEM ComputerName", "ai")])
+    r = _decide(client, "list", {"text": "dev01\n"})
+    assert r.status_code == 200, r.text
+    page = client.get("/api/hosts").json()
+    (g,) = [g for g in page["proposed"] if [u, "dev01"] in g["pairs"]]
+    assert LISTED_AI in g["flags"] and "not on the host list" not in g["flags"]
+    body = _confirm_all(client, page)
+    why = _reasons(body, "dev01")
+    assert len(why) == 1 and why[0].startswith(EXAMINER) and LISTED_AI in why[0]
+    assert "not on the host list" not in why[0]
+    assert _on(case, [u], "dev01") == []

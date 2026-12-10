@@ -385,6 +385,57 @@ def test_a_listed_unit_confirms_and_unlisted_and_missing_names_are_shown(case):
     assert state.host_list["examiner"] == "ex1" and len(state.host_list["sha256"]) == 64
 
 
+NOT_LISTED = "not on the host list"
+LISTED_AI = (
+    "on the host list, but named only by evidence the AI registered: "
+    "confirm it yourself"
+)
+LISTED_FOLDER = "on the host list, but named only by a folder name: confirm it yourself"
+LISTED_BOTH = (
+    "on the host list, but named only by a folder name and evidence the AI "
+    "registered: confirm it yourself"
+)
+
+
+@pytest.mark.parametrize(
+    "raw, flag",
+    [
+        ("DEV01", LISTED_AI),  # only evidence the AI registered
+        ("dc", LISTED_FOLDER),  # only a folder name
+        ("RD01", LISTED_BOTH),  # a folder name and an AI-given argument
+        ("SRV09", NOT_LISTED),  # no name on the list at all
+    ],
+)
+def test_a_name_on_the_list_says_why_it_did_not_confirm(case, raw, flag):
+    folder(case, "WKS01", "WKS01")  # the examiner's evidence
+    unit(case, "evidence/dev01.raw", [("DEV01", "SYSTEM ComputerName", "ai")])
+    folder(case, "dc", "WIN-7Q2")  # the folder name only
+    unit(case, "evidence/rd01", [("RD01", "folder name", "folder"),
+                                 ("RD01", "hostname argument", "argument")])  # fmt: skip
+    unit(case, "evidence/srv09.raw", [("SRV09", "SYSTEM ComputerName", "ai")])
+    hp.upload_host_list(case, "WKS01\nDEV01\ndc\nRD01\n", "ex1")
+    state = hi.load(case)
+    m = state.machine_of_pair(hi.unit_key("evidence/WKS01"), "WKS01")
+    assert m is not None and m.state == hi.CONFIRMED  # auto-confirms as before
+    g = group_of(hp.propose(state), raw)
+    on_list = {NOT_LISTED, LISTED_AI, LISTED_FOLDER, LISTED_BOTH}
+    assert [f for f in g.flags if f in on_list] == [flag]
+    assert not g.list_entry and not g.auto_confirm  # it never confirms
+    assert all(p not in state.bindings for p in g.pairs)
+
+
+def test_a_not_a_host_name_on_the_list_does_not_count(case):
+    u = unit(case, "evidence/dev01.raw", [("DEV01", "SYSTEM ComputerName", "ai"),
+                                          ("SRV7", "SYSTEM ComputerName", "ai")])  # fmt: skip
+    hi.append_decision(case, {"action": "not_a_host", "args": {
+        "pairs": [[u, "DEV01"]]}}, hi.load(case).obs_offset)  # fmt: skip
+    hp.upload_host_list(case, "DEV01\n", "ex1")
+    state = hi.load(case)
+    assert hi.FLAG_NOT_A_HOST in state.pair_flags.get((u, "DEV01"), [])
+    g = group_of(hp.propose(state), "SRV7")
+    assert NOT_LISTED in g.flags and LISTED_AI not in g.flags
+
+
 def test_a_listed_fqdn_confirms_one_domain_and_the_other_is_a_conflict(case):
     folder(case, "DC01", "DC01.corp-a.example.test", where="evidence/a/DC01")
     folder(case, "DC01", "DC01.corp-b.example.test", where="evidence/b/DC01")

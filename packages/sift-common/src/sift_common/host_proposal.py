@@ -13,7 +13,8 @@ names its evidence gave into proposed machines:
 - **flagged**: names never grouped (generic or default names, values that
   aren't host names, unusual characters, near spellings) and groups the
   examiner should look at (conflicting domains, a unit whose folder name
-  matches none of its own names, thin evidence, not on the host list).
+  matches none of its own names, thin evidence, not on the host list, or on
+  it only by names that can't confirm it).
 
 Names from forwarded event logs and per-row host columns are their own
 machines, never the collector's. A name whose only support is an argument,
@@ -75,6 +76,19 @@ FLAG_THIN = "thin evidence: one source only"
 FLAG_AI_ONLY = "named only by an argument, a file name or a file the AI can write"
 FLAG_SHARED = "shared by more than one machine (a template or clone name?)"
 FLAG_NOT_LISTED = "not on the host list"
+# On the list by spelling, but only by names that never confirm a machine:
+# the text names the kinds present.
+FLAG_LISTED_AI_ONLY = (
+    "on the host list, but named only by evidence the AI registered: "
+    "confirm it yourself"
+)
+FLAG_LISTED_FOLDER_ONLY = (
+    "on the host list, but named only by a folder name: confirm it yourself"
+)
+FLAG_LISTED_FOLDER_AND_AI = (
+    "on the host list, but named only by a folder name and evidence the AI "
+    "registered: confirm it yourself"
+)
 FLAG_NEAR = "a near spelling of another name"
 
 # The host list's own names are kept under one pseudo unit.
@@ -565,7 +579,7 @@ def propose(state: hi.HostState) -> list[Group]:
             g.tier = FLAGGED if not g.machine else g.tier
         matched = _match_entries(g, ps, pairs, entries, state)
         if entries and not matched:
-            g.flags.append(FLAG_NOT_LISTED)
+            g.flags.append(_unmatched_flag(ps, pairs, entries, state))
         elif len(matched) == 1:
             g.list_entry, g.list_entry_id = matched[0]["name"], entry_id(matched[0])
         elif len(matched) > 1:
@@ -636,6 +650,30 @@ def _match_entries(g, ps, pairs, entries, state=None) -> list[dict]:
         for e in list_matches(p[1], entries):
             found[entry_id(e)] = e
     return list(found.values())
+
+
+def _unmatched_flag(ps, pairs, entries, state) -> str:
+    """Why a group matched no list entry: none of its evidence's names is on
+    the list by spelling, or the ones that are can't confirm it, being a
+    folder name or evidence the AI registered: the flag names which. A name
+    marked not a host doesn't count, nor the list's own names."""
+    kinds = set()
+    for p in ps:
+        if p[0] == LIST_UNIT or _not_a_host(state, p):
+            continue
+        if not list_matches(p[1], entries):
+            continue
+        if pairs[p].folder:
+            kinds.add(hi.FOLDER)
+        if pairs[p].origins & AI_ORIGINS:
+            kinds.add("ai")
+    if kinds == {"ai"}:
+        return FLAG_LISTED_AI_ONLY
+    if kinds == {hi.FOLDER}:
+        return FLAG_LISTED_FOLDER_ONLY
+    if kinds:
+        return FLAG_LISTED_FOLDER_AND_AI
+    return FLAG_NOT_LISTED
 
 
 def _list_conflicts(groups: list[Group], pairs, state, entries) -> None:
