@@ -235,11 +235,14 @@ def sync_examiner_store(
         state = read_state(udir / "user_state.json") if committed else _empty_state()
         known = state["files"]
         result.new = sorted(r for r in files if r not in known)
-        result.modified = sorted(
-            r
-            for r in files
-            if r in known and compute_file_hash(files[r]) != known[r].get("hash")
-        )
+        for rel in sorted(r for r in files if r in known):
+            try:
+                digest = compute_file_hash(files[rel])
+            except OSError as e:  # named as a refresh names it: its records stay
+                result.unreadable.append((rel, str(e) or type(e).__name__))
+                continue
+            if digest != known[rel].get("hash"):
+                result.modified.append(rel)
         result.deleted = sorted(r for r in known if gone(r))
         return result
 
