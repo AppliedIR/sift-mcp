@@ -35,6 +35,7 @@ import sys
 import urllib.request
 from urllib.parse import quote, unquote, urlsplit
 
+import httpx
 import pytest
 from mcp.client.stdio import get_default_environment
 from mcp.shared.exceptions import McpError
@@ -589,6 +590,38 @@ ROWS = [
             )
         ],
     ),
+    # Only the http, https, all and no proxy settings reach a backend: another
+    # scheme's, which the gateway's urllib also reads, stays out
+    (
+        None,
+        [
+            (
+                {
+                    "HTTPS_PROXY": PROXY,
+                    "ftp_proxy": NEW_PROXY,
+                    "SOCKS_PROXY": NEW_PROXY,
+                },
+                _canon(https=PROXY),
+                _route(PROXY),
+                SAME,
+            )
+        ],
+    ),
+    (
+        CONFIG,
+        [
+            (
+                {
+                    "FTP_PROXY": NEW_PROXY,
+                    "socks_proxy": NEW_PROXY,
+                    "HTTPS_PROXY": PROXY,
+                },
+                {"CONFIG_SET": "1", **CONTROL, **_canon(https=PROXY)},
+                _route(PROXY),
+                SAME,
+            )
+        ],
+    ),
 ]
 IDS = [
     "001 config env, every proxy name",
@@ -633,6 +666,8 @@ IDS = [
     "015 gateway No_proxy then no_proxy",
     "015 config no_proxy then No_proxy, both merged",
     "015 config No_proxy then no_proxy, both merged",
+    "015 gateway ftp_proxy and SOCKS_PROXY not passed, no config env",
+    "015 gateway FTP_PROXY and socks_proxy not passed, config env",
 ]
 
 
@@ -795,6 +830,64 @@ def test_a_config_override_wins_in_any_order(first, second, tmp_path, monkeypatc
 
     assert report["routing"] == _config_routing(config_env, gateway, monkeypatch)
     _canonical_only(report["env"])
+
+
+# httpx, the client backends send with, routes a backend's env as
+# its own env-proxy selection reads it: a host through the proxy, the gateway
+# and OpenSearch on loopback direct
+PROXIED = ("https://a.example/", "http://a.example/")
+DIRECT = ("http://127.0.0.1:9200/", "http://[::1]:9200/", "http://localhost:4508/")
+
+
+def _httpx_routing(env, monkeypatch):
+    """Where an httpx client built in this env sends each URL: its proxy, or
+    None for direct. httpx picks the transport; nothing is sent."""
+    for name in [n for n in os.environ if n.lower().endswith("_proxy")]:
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        if name.lower().endswith("_proxy"):
+            monkeypatch.setenv(name, value)
+    routing = {}
+    with httpx.Client() as client:
+        for url in PROXIED + DIRECT:
+            transport = client._transport_for_url(httpx.URL(url))
+            if transport is client._transport:
+                routing[url] = None
+            else:
+                proxy = transport._pool._proxy_url
+                routing[url] = (
+                    f"{proxy.scheme.decode()}://{proxy.host.decode()}:{proxy.port}"
+                )
+    return routing
+
+
+@pytest.mark.parametrize(
+    "config_env, gateway_env, proxy",
+    [
+        (None, {**EVERY_PROXY, "NO_PROXY": "corp.example"}, PROXY),
+        (
+            {
+                **CONFIG,
+                "HTTP_PROXY": CONFIG_PROXY,
+                "https_proxy": CONFIG_PROXY,
+                "NO_PROXY": "b.example",
+            },
+            {"HTTP_PROXY": PROXY, "HTTPS_PROXY": PROXY},
+            CONFIG_PROXY,
+        ),
+    ],
+    ids=["gateway env", "config env"],
+)
+def test_httpx_routes_a_backend_s_env(
+    config_env, gateway_env, proxy, tmp_path, monkeypatch
+):
+    [(_, report, _)] = _start(config_env, [(gateway_env,)], tmp_path, monkeypatch)[0]
+
+    routing = _httpx_routing(report["env"], monkeypatch)
+
+    print(f"httpx {httpx.__version__}")
+    expected = {**dict.fromkeys(PROXIED, proxy), **dict.fromkeys(DIRECT)}
+    assert routing == expected, f"httpx {httpx.__version__}"
 
 
 def _no_secret(envs, tmp_path, caplog, capfd, *texts):
