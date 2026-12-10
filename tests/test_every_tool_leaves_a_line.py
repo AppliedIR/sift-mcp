@@ -903,14 +903,43 @@ ONE_CALL = {
     "prompted, refused": ("claude-code", [
         ("PermissionRequest", MCP, {}, None)]),
     "an MCP call": ("claude-code", [("PostToolUse", MCP, {}, "toolu_1")]),
+    "Codex prompted, then about to run, then its result": ("codex", [
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None),
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "call_A")]),
+    "Codex about to run, then prompted, then its result": ("codex", [
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "call_A")]),
+    "Codex prompted, refused": ("codex", [
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None)]),
 }  # fmt: skip
+TWO_CALLS = {
+    "Codex: a prompted call, then another": ("codex", [
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None),
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PreToolUse", "Bash", {"command": "id"}, "call_B"),
+        ("PostToolUse", "Bash", {"command": "id"}, "call_B")]),
+    "Codex: a call, then the same command prompted and refused": ("codex", [
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None)]),
+    "Claude Code: a prompted MCP call, then a command": ("claude-code", [
+        ("PermissionRequest", MCP, {}, None),
+        ("PostToolUse", MCP, {}, "toolu_1"),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "toolu_2")]),
+}  # fmt: skip
+CALLS = {k: (v, 1) for k, v in ONE_CALL.items()} | {
+    k: (v, 2) for k, v in TWO_CALLS.items()
+}
 
 
-@pytest.mark.parametrize("events", list(ONE_CALL.values()), ids=list(ONE_CALL))
-def test_one_tool_call_the_hook_sees_is_one_action(tmp_path, events):
-    """With no case, the hook's lines for one tool call (a line before it runs
-    or at its permission prompt, and its result line, or either alone) are
-    one action in vhir's notice."""
+@pytest.mark.parametrize(("events", "actions"), list(CALLS.values()), ids=list(CALLS))
+def test_one_tool_call_the_hook_sees_is_one_action(tmp_path, events, actions):
+    """With no case, the hook's lines for one tool call (a line before it runs,
+    one at its permission prompt, and its result line, or any of them alone)
+    are one action in vhir's notice."""
     from vhir_cli.no_case_audit import notice
 
     client, steps = events
@@ -934,4 +963,5 @@ def test_one_tool_call_the_hook_sees_is_one_action(tmp_path, events):
     log = home / ".vhir" / "logs" / "no-case-audit.jsonl"
     said = [json.loads(x) for x in log.read_text().splitlines()]
     assert len(said) == len(steps), said  # a line per event
-    assert notice(home).startswith("1 action was recorded outside any case"), said
+    said_n = "1 action was" if actions == 1 else f"{actions} actions were"
+    assert notice(home).startswith(f"{said_n} recorded outside any case"), said
