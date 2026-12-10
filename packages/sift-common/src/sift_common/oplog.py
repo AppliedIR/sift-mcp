@@ -138,7 +138,8 @@ def log_lookup(
     active case pointer. The resolver's answer is final when it is a path,
     "" (no case: the line's case is null) or a CaseResolution: a failure
     (no case, case gone, write failed) gives case null and the kind in
-    "not_recorded", never another case. Its None falls through. `refused`:
+    "not_recorded", never another case; for case_gone, "not_a_case" names
+    the folder (or case id) that is no case. Its None falls through. `refused`:
     why the call was refused, kept on the line (cut). `active_case`: for a
     line in no case, the case active when the call was made (the case the AI
     client's own line of it is in), so vhir's summary of that case can say
@@ -150,9 +151,10 @@ def log_lookup(
         line_written()  # the call's line, written or tried
 
         found = case_dir_resolver() if case_dir_resolver else None
-        failed = ""
+        failed = gone = ""
         if isinstance(found, CaseResolution):
             failed = "" if found.outcome == "case" else found.outcome
+            gone = found.path if found.outcome == "case_gone" else ""
             found = found.path if found.outcome == "case" else ""
         case_dir = resolve_case_dir() if found is None else found
         case = Path(case_dir).name or None
@@ -170,6 +172,8 @@ def log_lookup(
         }
         if failed:
             line["not_recorded"] = failed
+        if gone:  # the case the call named or resolved, which is no case
+            line["not_a_case"] = gone
         if refused:
             line["refused"] = refused[:_REFUSED_CHARS]
         if active_case and failed:

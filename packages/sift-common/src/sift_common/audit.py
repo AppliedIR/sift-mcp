@@ -352,7 +352,8 @@ class AuditWriter:
         if self._case_dir_resolver:
             from sift_common.oplog import log_lookup
 
-            kind = CaseResolution(outcome.kind, reason=outcome.detail)
+            gone = outcome.detail if outcome.kind == "case_gone" else ""  # its folder
+            kind = CaseResolution(outcome.kind, gone, reason=outcome.detail)
             active = self.active_case_name()
             log_lookup(self.mcp_name, tool, params, lambda: kind, active_case=active)
         return outcome

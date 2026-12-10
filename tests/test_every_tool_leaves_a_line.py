@@ -275,6 +275,42 @@ def test_a_report_from_a_folder_that_is_no_case_leaves_a_no_case_line(cases):
     assert _audit_lines(seven, "report-mcp") == _audit_lines(eight, "report-mcp") == []
 
 
+@pytest.mark.parametrize("how", ["moved away mid-call", "no CASE.yaml"])
+def test_a_report_from_an_active_folder_that_is_no_case_names_it(
+    cases, monkeypatch, how
+):
+    """generate_report() from the active case (no case_id), whose folder is
+    no case when the entry is written: moved away while the report is made,
+    or never a case. Its one line is in the no-case log, case_gone, and
+    names that folder (not_a_case); none in any case."""
+    import report_mcp.server as rs
+
+    seven, eight = cases
+    folder = seven
+    if how == "moved away mid-call":
+        real = rs._generate
+
+        def then_move(*a, **k):
+            out = real(*a, **k)
+            shutil.move(seven, seven.parent / "INC-7-moved")
+            return out
+
+        monkeypatch.setattr(rs, "_generate", then_move)
+    else:
+        folder = seven.parent / "NOT-A-CASE"
+        folder.mkdir()
+        (Path.home() / ".vhir" / "active_case").write_text(str(folder) + "\n")
+    s = _servers()["report-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
+    reply, lines = _lookups_after(tool.fn)
+    said = [(e["lookup"], e["case"], e.get("not_recorded"), e["args"]["case_id"],
+             e.get("not_a_case")) for e in lines]  # fmt: skip
+    assert said == [("generate_report", None, "case_gone", "", str(folder))], (
+        lines, reply
+    )  # fmt: skip
+    assert _audit_lines(eight, "report-mcp") == []
+
+
 # A read per server, and a tool that records (report-mcp has none that runs
 # without its case), each with its server's own resolver failing
 FAILING = [
@@ -527,6 +563,7 @@ def test_a_call_naming_no_case_leaves_one_no_case_line(
         (server, name, None, "case_gone", "nope", "INC-7" if active else None)
     ], lines
     assert lines[0]["refused"] == reply["error"]
+    assert lines[0]["not_a_case"] == str(seven.parent / "nope")
     assert _audit_lines(seven, server) == []
 
 
