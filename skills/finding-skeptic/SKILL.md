@@ -59,7 +59,11 @@ skeptic has none and can't run: it fails closed.
    - `skeptic`: `{"client", "model"}`, as your client reports them.
 
    The server stores a check whose ids aren't the skeptic's tool output as
-   `not run` ("unverified audit id"), and a malformed challenge as
+   `not run`, with the reason. For an id X found in no audit file, that is
+   "unverified audit id: X". For an id X from another server, it names
+   that call, for example "audit id X is a forensic-rag-mcp call
+   (knowledge search), not a run of an evidence tool: it can't count as a
+   re-run". It stores a malformed challenge as
    `not_challenged`, with what is wrong. The examiner sees both.
    A stands or revised challenge whose every check is "not run" is stored as
    not challenged.
