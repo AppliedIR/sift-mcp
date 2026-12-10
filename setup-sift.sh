@@ -2531,23 +2531,51 @@ fi
 # start the process started above), with its own check, before the LLM client
 # is configured, and on --remote before join codes are generated: it listens
 # only once every backend has started, and a client configured before that
-# gets one combined server instead of the per-backend ones. Any HTTP answer
-# counts, since the gateway answers only after its start has finished; /health
-# can take up to 10s (its per-backend checks), so each check allows 15s.
+# gets one combined server instead of the per-backend ones. Only the gateway's
+# own /health answer counts, once it says ok or degraded: while it says starting,
+# its backends are still starting, and an answer that isn't the gateway's is
+# something else on the port. /health can take up to 10s (its per-backend
+# checks), so each check allows 15s.
 # The bound covers the gateway's start ceiling: backends start in parallel with
 # a 60s cap each, then the tool map lists them one at a time with a 15s cap
 # each, 8 backends at most from this installer: 60 + 8 x 15 = 180s, plus process
 # start and margin (also covering 2 joined backends on a re-install), and far
 # over twice the 23-35s restarts measured. Bounded by elapsed time, not a count.
-# --manual-start started no gateway: check once, no wait. With no systemd or a
-# manual start, the wait ends at once if the started process has exited.
+# --manual-start started no gateway: check once, no wait, unless it says its
+# backends are still starting. With no systemd or a manual start, the wait ends
+# at once if the started process has exited.
+# What /health says, first word: ready (the gateway: ok or degraded), starting
+# (the gateway, then the backends still starting), other (the gateway, then its
+# status), foreign (an answer that isn't the gateway's) or none (no answer).
+GW_HEALTH_READ='import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    d = None
+s = d.get("status") if isinstance(d, dict) else None
+b = d.get("backends") if isinstance(d, dict) else None
+if s in ("ok", "degraded"):
+    print("ready")
+elif not isinstance(b, dict) or not isinstance(s, str):
+    print("foreign")
+elif s == "starting":
+    print("starting", *sorted(str(n) for n, v in b.items() if isinstance(v, dict) and v.get("status") == "starting"))
+else:
+    print("other", s)'
+gw_health() {
+    local body
+    body=$(curl -s --connect-timeout 2 --max-time 15 ${CURL_EXTRA:+"$CURL_EXTRA"} "$HEALTH_URL" 2>/dev/null) || { echo none; return 0; }
+    "$VENV_PYTHON" -I -c "$GW_HEALTH_READ" <<<"$body" 2>/dev/null || echo foreign
+}
 GW_WAIT_BOUND=240
 GATEWAY_READY=false
 GW_DIRECT_DEAD=false
+GW_STATE=none
 $MANUAL_START || info "Waiting up to ${GW_WAIT_BOUND}s for the gateway to respond..."
 gw_wait_start=$SECONDS
 while true; do
-    if curl -s -o /dev/null --connect-timeout 2 --max-time 15 ${CURL_EXTRA:+"$CURL_EXTRA"} "$HEALTH_URL" &>/dev/null; then
+    GW_STATE=$(gw_health)
+    if [[ "$GW_STATE" == ready ]]; then
         GATEWAY_READY=true
         ok "Gateway answering on port $GATEWAY_PORT"
         break
@@ -2556,7 +2584,7 @@ while true; do
         GW_DIRECT_DEAD=true
         break
     fi
-    if $MANUAL_START || (( SECONDS - gw_wait_start >= GW_WAIT_BOUND )); then
+    if { $MANUAL_START && [[ "$GW_STATE" != starting* ]]; } || (( SECONDS - gw_wait_start >= GW_WAIT_BOUND )); then
         break
     fi
     sleep 1
@@ -2749,6 +2777,17 @@ if ! $GATEWAY_READY; then
     elif $GW_DIRECT_DEAD; then
         warn "The gateway process isn't running (it exited after it started): the AI client may be configured with a single combined server$gw_also."
         warn "The finding challenger needs the per-backend servers. Check $GATEWAY_CONFIG, start the gateway ($GATEWAY_START), then run:"
+    elif [[ "$GW_STATE" == starting* ]]; then
+        gw_starting=${GW_STATE#starting}
+        gw_starting=${gw_starting# }
+        warn "The gateway was still starting after ${GW_WAIT_BOUND}s (${gw_starting:-its backends} hadn't started): the AI client may be configured with a single combined server$gw_also."
+        warn "The finding challenger needs the per-backend servers. Once they have started (vhir service status shows each one), run:"
+    elif [[ "$GW_STATE" == other* ]]; then
+        warn "The gateway's /health said \"${GW_STATE#other }\", not ok, within ${GW_WAIT_BOUND}s: the AI client may be configured with a single combined server$gw_also."
+        warn "The finding challenger needs the per-backend servers. Check the gateway (systemctl --user status vhir-gateway), then run:"
+    elif [[ "$GW_STATE" == foreign ]]; then
+        warn "Something on port $GATEWAY_PORT answers /health, but not as the Valhuntir gateway: the AI client may be configured with a single combined server$gw_also."
+        warn "The finding challenger needs the per-backend servers. Find what holds port $GATEWAY_PORT (ss -ltnp 'sport = :$GATEWAY_PORT'), stop it, start the gateway ($GATEWAY_START), then run:"
     else
         warn "The gateway didn't answer within ${GW_WAIT_BOUND}s: the AI client may be configured with a single combined server$gw_also."
         warn "The finding challenger needs the per-backend servers. Once the gateway answers, run:"

@@ -113,7 +113,9 @@ def test_late_gateway_is_found_by_the_poll_and_a_join_code_is_shown(tmp_path):
     rc, out, _ = _run(
         tmp_path,
         'n=$(cat "$CURLN" 2>/dev/null || echo 0); echo $((n + 1)) > "$CURLN"\n'
-        '[ "$n" -lt 3 ] && exit 7\nexit 0\n',
+        '[ "$n" -lt 3 ] && exit 7\n'
+        # the gateway's /health once every backend has started
+        """printf %s '{"status": "ok", "backends": {}}'\nexit 0\n""",
     )
     assert rc == 0, out
     assert "--code=ABCD-EFGH" in out, out  # the poll found the gateway

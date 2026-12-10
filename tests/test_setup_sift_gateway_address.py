@@ -261,8 +261,9 @@ def test_a_rerun_whose_kept_certificate_doesn_t_name_the_address_says_so_and_pri
     assert not (tmp_path / "calls").exists(), "a join code was made"
 
 
-# A TLS listener standing for the gateway, on one bind; "::" listens on IPv6 only, as the
-# installer describes it
+# A TLS listener standing for the gateway, on one bind, answering /health as the gateway
+# does once its backends have started; "::" listens on IPv6 only, as the installer
+# describes it
 LISTENER = """\
 import http.server, socket, ssl, sys
 host, cert, key = sys.argv[1:4]
@@ -273,10 +274,11 @@ class Server(http.server.HTTPServer):
         if family == socket.AF_INET6:
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         super().server_bind()
+BODY = b'{"status": "ok", "backends": {}}'
 class Health(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200); self.send_header("Content-Length", "2")
-        self.end_headers(); self.wfile.write(b"ok")
+        self.send_response(200); self.send_header("Content-Length", str(len(BODY)))
+        self.end_headers(); self.wfile.write(BODY)
     def log_message(self, *a):
         pass
 srv = Server((host, 0), Health)
@@ -387,7 +389,9 @@ def test_the_local_client_url_of_an_ipv6_gateway_connects_and_verifies(
         ["curl", "-sS", "--cacert", str(tls / "ca-cert.pem"), f"https://[::1]:{port}/health"],
         capture_output=True, text=True, timeout=30,
     )  # fmt: skip
-    assert (got.returncode, got.stdout) == (0, "ok"), got.stderr
+    assert (got.returncode, got.stdout) == (0, '{"status": "ok", "backends": {}}'), (
+        got.stderr
+    )
 
 
 def test_the_local_client_on_an_ipv6_gateway_whose_kept_certificate_doesn_t_name_it_is_not_configured(

@@ -1,11 +1,12 @@
 """setup-sift.sh configures the LLM client only after the gateway answers.
 
-The gateway listens only once every backend has started. 'vhir setup client'
-lists the backends from it with one check, and with no answer it configures one
-combined server instead of the per-backend ones (the finding challenger then
-has no tools). So the installer waits for the serving gateway before setup
-client on every route where it started one, and says so once when the wait
-runs out.
+The gateway's /health says "starting" until every backend has started. 'vhir
+setup client' lists the backends from it with one check, and with no answer it
+configures one combined server instead of the per-backend ones (the finding
+challenger then has no tools). So the installer waits for the serving gateway
+to say ok or degraded before setup client on every route where it started one,
+and says so once when the wait runs out; an answer that isn't the gateway's
+never counts.
 
 These tests run the installer from the gateway start, or from the Phase 13b
 banner, up to setup client under bash, with a stub curl and a stub vhir that
@@ -58,19 +59,39 @@ PROLOGUE = (
     "TOKEN=vhir_gw_0123456789abcdef01234567\n"
 )
 
-# The stub curl's answer, by kind: "up" answers any check; "503" is a gateway
-# up but degraded (an HTTP error status, so curl -f fails); "slow" is a /health
-# that replies after 10s (its per-backend checks' cap), so an attempt allowed
-# less than that times out.
+# /health bodies: the gateway's, as sift_gateway.health gives them, and a page
+# from something else on the port
+OK_BODY = '{"status": "ok", "backends": {"forensic-mcp": {"status": "ok"}}}'
+DEGRADED_BODY = (
+    '{"status": "degraded", "backends": {"forensic-rag": {"status": "error"}}}'
+)
+STARTING_BODY = (
+    '{"status": "starting", "backends": {"forensic-mcp": {"status": "ok"},'
+    ' "windows-triage": {"status": "starting"}, "forensic-rag": {"status": "starting"}}}'
+)
+FOREIGN_BODY = "<html><body>It works!</body></html>"
+# The stub curl's answer, by kind, from its answer_from-th check on: "up" is the
+# gateway with every backend started; "degraded" one with a backend in error;
+# "slow" a /health that replies after 10s (its per-backend checks' cap), so an
+# attempt allowed less than that times out; "starting" the gateway saying its
+# backends are still starting for 2 checks, then up; "starting-forever" never
+# up; "foreign" a 200 page from something that isn't the gateway.
+# Each kind runs after the stub sets B (the body) to OK_BODY; one that exits
+# answers without the gateway being up.
 CURL_KINDS = {
     "up": "",
-    "503": 'for a; do case "$a" in -f|-sf|-fs) exit 22 ;; esac; done\n',
+    "degraded": f"B='{DEGRADED_BODY}'\n",
     "slow": (
         "prev=; for a; do\n"
         '  [ "$prev" = --max-time ] && [ "${a%.*}" -lt 10 ] && exit 28\n'
         "  prev=$a\n"
         "done\n"
     ),
+    "starting": (
+        f"[ \"$n\" -ge $((FIRST + 2)) ] || {{ printf %s '{STARTING_BODY}'; exit 0; }}\n"
+    ),
+    "starting-forever": f"printf %s '{STARTING_BODY}'; exit 0\n",
+    "foreign": f"printf %s '{FOREIGN_BODY}'; exit 0\n",
 }
 
 
@@ -158,9 +179,10 @@ def _run(
         "curl": (
             scheme
             + f'n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "{tmp_path}/n"\n'
-            f'[ "$n" -ge {first} ] || exit 7\n'
+            f'FIRST={first}; [ "$n" -ge "$FIRST" ] || exit 7\n'
+            f"B='{OK_BODY}'\n"
             + CURL_KINDS[kind]
-            + f': > "{tmp_path}/up"; exit 0\n'
+            + f': > "{tmp_path}/up"; printf %s "$B"; exit 0\n'
         ),
         # No systemd user session: the direct start keeps serving. A str is
         # the stub's own body (a session whose enable fails, say).
@@ -246,10 +268,10 @@ def test_the_progress_line_prints_first_even_when_the_gateway_answers_at_once(
     assert calls == ["setup client ready=yes"], (calls, out)
 
 
-@pytest.mark.parametrize("kind", ["503", "slow"])
-def test_any_http_answer_counts_and_a_slow_health_is_not_a_timeout(tmp_path, kind):
-    # A degraded gateway (HTTP 503) is listening, so its services list is
-    # complete; a /health that takes 10s to answer is listening too.
+@pytest.mark.parametrize("kind", ["degraded", "slow"])
+def test_a_degraded_gateway_counts_and_a_slow_health_is_not_a_timeout(tmp_path, kind):
+    # A degraded gateway (a backend in error) has started every backend, so its
+    # services list is complete; a /health that takes 10s to answer is up too.
     rc, out, calls, checks, _ = _run(tmp_path, 1, kind=kind, bound=4)
     assert rc == 0, out
     assert calls == ["setup client ready=yes"], (calls, out)
@@ -297,6 +319,53 @@ def test_remote_polls_once_and_join_code_and_setup_client_follow_ready(tmp_path)
     assert checks == 3, (checks, out)  # no second poll after the first answer
     assert "--code=ABCD-EFGH" in out, out
     assert TIMEOUT not in out, out
+
+
+def test_remote_waits_while_backends_start_then_makes_the_join_code(tmp_path):
+    # /health says "starting" for 2 checks (forensic-rag booting), then ok
+    rc, out, calls, checks, _ = _run(tmp_path, 1, remote=True, kind="starting")
+    assert rc == 0, out
+    assert calls == ["setup join-code ready=yes", "setup client ready=yes"], (
+        calls,
+        out,
+    )
+    assert checks == 3, (checks, out)
+    assert "--code=ABCD-EFGH" in out, out
+    assert "[WARN]" not in out, out
+
+
+def test_remote_still_starting_at_the_limit_names_the_backends(tmp_path):
+    rc, out, calls, _, _ = _run(
+        tmp_path, 1, remote=True, kind="starting-forever", bound=3
+    )
+    assert rc == 0, out
+    assert (
+        "[WARN] The gateway was still starting after 3s (forensic-rag windows-triage"
+        " hadn't started): the AI client may be configured with a single combined"
+        " server, and no join code was generated."
+    ) in out, out
+    assert (
+        "[WARN] The finding challenger needs the per-backend servers. Once they have"
+        " started (vhir service status shows each one), run:\n"
+        "    vhir setup join-code\n"
+    ) in out, out
+    assert "not as the Valhuntir gateway" not in out, out
+    assert len(_warnings(out)) == 2, out
+    assert calls == ["setup client ready=no"], (calls, out)
+
+
+def test_a_200_from_something_else_on_the_port_is_never_the_gateway(tmp_path):
+    rc, out, calls, checks, _ = _run(tmp_path, 1, remote=True, kind="foreign", bound=3)
+    assert rc == 0, out
+    assert (
+        "[WARN] Something on port 4508 answers /health, but not as the Valhuntir"
+        " gateway: the AI client may be configured with a single combined server,"
+        " and no join code was generated."
+    ) in out, out
+    assert "ss -ltnp 'sport = :4508'" in out, out
+    assert "[OK] Gateway answering" not in out, out
+    assert checks >= 2, (checks, out)
+    assert calls == ["setup client ready=no"], (calls, out)
 
 
 def test_remote_timeout_is_one_message_covering_join_codes_and_client(tmp_path):
