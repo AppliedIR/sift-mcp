@@ -47,6 +47,7 @@ from .stores import (
     examiner_files,
     guard_model,
     sync_examiner_store,
+    unread_lines,
 )
 from .utils import (
     ALLOWED_MODELS,
@@ -464,9 +465,9 @@ def build(
             space=(collection.metadata or {}).get("hnsw:space", DEFAULT_SPACE),
         )
         logger.info(f"  Examiner store: {sync.record_count} records")
-        for line in sync.untagged:
+        for line in [*unread_lines(sync), *sync.untagged]:
             logger.warning(f"  {line}")
-        result.warnings.extend(sync.untagged)
+            result.warnings.append(line)
         cleanup_shipped(data_dir, knowledge_dir, collection, logger.info, sync)
     except Exception as e:
         result.status = "error"
