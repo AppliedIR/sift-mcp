@@ -744,7 +744,8 @@ def test_the_attached_tails_are_budgeted(words, held, where):
 
 def test_a_word_of_4095_tails_under_the_byte_bound_is_refused_at_once(where):
     """Refused inside its word's budget: of its 4,095 tails, one past the
-    budget is drawn and at most the budget is checked."""
+    budget is drawn and at most the budget is checked. Both counts are above
+    zero, so the row can't pass on a call the watch didn't see."""
     case, _ = where
     word = "-r" + "/a" * 4095  # 8,192 bytes: under the byte bound
     per_word = generic._ATTACHED_TAILS_PER_WORD
@@ -752,8 +753,8 @@ def test_a_word_of_4095_tails_under_the_byte_bound_is_refused_at_once(where):
         got = judge(["tshark", word], case, cwd=case)
     assert got.startswith("refused:"), got[:300]
     assert "too many path parts to check" in got, got[:300]
-    assert seen.tails <= per_word + 1, seen.tails
-    assert len(seen.reads) <= per_word, len(seen.reads)
+    assert 1 <= seen.tails <= per_word + 1, seen.tails
+    assert 1 <= len(seen.reads) <= per_word, len(seen.reads)
 
 
 # the call's budget is one across its wrappers' words and the tool's, and
