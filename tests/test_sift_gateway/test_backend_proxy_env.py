@@ -674,7 +674,7 @@ IDS = [
 def _set_gateway_env(gateway_env, monkeypatch):
     """The gateway's env holds these proxy names alone, in any case, in this
     order."""
-    for name in [n for n in os.environ if n.lower() in NAMES]:
+    for name in [n for n in os.environ if n.upper() in NAMES]:
         monkeypatch.delenv(name)
     for name, value in gateway_env.items():
         monkeypatch.setenv(name, value)
@@ -785,8 +785,8 @@ def _pairs(items):
 
 def _canonical_only(child):
     """Only the two canonical names of each proxy setting, with one value."""
-    names = {name for name in child if name.lower() in NAMES}
-    assert names <= set(NAMES), names
+    names = {name for name in child if name.upper() in NAMES}
+    assert names <= {*NAMES, *(name.lower() for name in NAMES)}, names
     for name in names:
         assert child.get(name.upper()) == child.get(name.lower()), name
 
