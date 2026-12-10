@@ -40,6 +40,8 @@ TOOLS = [
 # the three the vendor ships in a folder, under the folder's name
 FOLDER = {"RECmd": "RECmd", "EvtxECmd": "EvtxeCmd", "SQLECmd": "SQLECmd"}
 WRAPPER = '#!/bin/bash\nexec dotnet {} "$@"\n'
+# the box's own unzip, which the zips are opened with (apt's stub installs it)
+REAL_UNZIP = "/usr/bin/unzip"
 
 STUBS = {
     "curl": """#!/bin/bash
@@ -56,6 +58,11 @@ exec "$@"
 """,
     "apt-get": """#!/bin/bash
 echo "apt-get $*" >> "$STATE/calls"
+if [[ "${!#}" == unzip ]]; then
+    [[ -e "$STATE/apt-no-unzip" ]] && { echo "E: Unable to locate package unzip"; exit 100; }
+    [[ -e "$STATE/apt-unzip-missing" ]] || ln -s "$REAL_UNZIP" "$STUBS/unzip"
+    exit 0
+fi
 [[ -e "$STATE/apt-says" ]] && { cat "$STATE/apt-says" >&2; exit 100; }
 [[ -e "$STATE/apt-no-net10" ]] && exit 0
 [[ -e "$STATE/apt-ok" ]] || { echo "E: Unable to locate package dotnet-runtime-10.0"; exit 100; }
@@ -137,6 +144,16 @@ class Box:
         f = self.state / "calls"
         return f.read_text().splitlines() if f.exists() else []
 
+    def without(self, program: str) -> None:
+        """The box's system programs, /usr/bin's, are all there but ``program``."""
+        self.system = self.tmp / "sys"
+        self.system.mkdir()
+        for p in Path("/usr/bin").iterdir():
+            if p.name != program:
+                (self.system / p.name).symlink_to(p)
+
+    system: Path | None = None
+
     def run(self, install=True, answer="y", platform="Linux"):
         phase = PHASE.replace("EZ_DIR=/opt/zimmermantools", f"EZ_DIR={self.opt}")
         phase = phase.replace("EZ_BIN=/usr/local/bin", f"EZ_BIN={self.bin}")
@@ -156,13 +173,16 @@ class Box:
                 'echo "failed=$EZ_FAILED"; echo "errors=$INSTALL_ERRORS"',
             ]
         )
+        system = str(self.system) if self.system else "/usr/bin:/bin"
         out = subprocess.run(
             ["bash", "-c", harness],
             env={
-                "PATH": f"{self.stubs}:{self.bin}:/usr/bin:/bin",
+                "PATH": f"{self.stubs}:{self.bin}:{system}",
                 "HOME": str(self.tmp),
                 "TMPDIR": str(self.tmp / "tmp"),
                 "STATE": str(self.state),
+                "STUBS": str(self.stubs),
+                "REAL_UNZIP": REAL_UNZIP,
                 "EZ_FIX": str(self.fix),
             },
             capture_output=True,
@@ -380,6 +400,47 @@ def test_when_dotnet_10_wont_install_nothing_is_downloaded(box):
     assert lines[-2:] == ["failed= " + " ".join(TOOLS), "errors=1"]
     assert not [c for c in box.calls() if c.startswith("curl")]
     assert _tree(box.opt, box.bin) == {}
+
+
+APT_UNZIP = "apt-get -o DPkg::Lock::Timeout=600 install -y unzip"
+
+
+def test_without_unzip_it_is_installed_from_apt_and_the_tools_follow(box):
+    box.without("unzip")
+    lines = box.run()
+    assert APT_UNZIP in box.calls()
+    assert "[OK] unzip installed" in lines
+    assert lines[-2:] == ["failed=", "errors=0"]
+    assert sum(ln.startswith(("[OK] PECmd: ", "[OK] bstrings: ")) for ln in lines) == 2
+    assert not [ln for ln in lines if "isn't a valid zip" in ln]
+
+
+def test_when_unzip_wont_install_the_step_names_it_not_a_bad_zip(box):
+    box.without("unzip")
+    (box.state / "apt-no-unzip").touch()
+    lines = box.run()
+    assert APT_UNZIP in box.calls()
+    assert "E: Unable to locate package unzip" in lines  # apt's last lines
+    assert (
+        "[ERROR] Eric Zimmerman's tools come as zips, and unzip didn't install:"
+        " E: Unable to locate package unzip"
+    ) in lines
+    assert "  Install manually: sudo apt install unzip" in lines
+    assert not [ln for ln in lines if "isn't a valid zip" in ln]
+    assert lines[-2:] == ["failed= " + " ".join(TOOLS), "errors=1"]
+    assert not [c for c in box.calls() if c.startswith("curl")]
+    assert _tree(box.opt, box.bin) == {}
+
+
+def test_a_tool_with_no_unzip_to_open_its_zip_says_unzip_is_missing(box):
+    # apt said it installed unzip, and there is still none: each tool names it
+    box.without("unzip")
+    (box.state / "apt-unzip-missing").touch()
+    lines = box.run()
+    assert "[ERROR] PECmd: unzip isn't installed (sudo apt install unzip)" in lines
+    assert not [ln for ln in lines if "isn't a valid zip" in ln]
+    assert lines[-2:] == ["failed= " + " ".join(TOOLS), "errors=1"]
+    assert not [c for c in box.calls() if c.startswith("curl")]
 
 
 LOCK_LINE = (

@@ -1129,6 +1129,24 @@ if [[ $NOT_A_VENV == false ]] \
         exit 1
     fi
     PYTHON=$PC_PYTHON
+    # A system Python without pip or venv (a stock Ubuntu has neither) gets them from
+    # apt, as bubblewrap and socat are installed: pip is required, venv is not.
+    if [[ $PC_KIND == system ]]; then
+        PY_VENV_PKG=$("$PYTHON" -c 'import sys; print("python%d.%d-venv" % sys.version_info[:2])')
+        if ! "$PYTHON" -m pip --version &>/dev/null; then
+            info "Installing python3-pip (pip for $PYTHON)..."
+            apt_install python3-pip && ok "python3-pip installed" || true  # checked below
+        fi
+        if ! "$PYTHON" -c 'import ensurepip' &>/dev/null; then
+            info "Installing $PY_VENV_PKG (venv for $PYTHON)..."
+            if apt_install "$PY_VENV_PKG"; then
+                ok "$PY_VENV_PKG installed"
+            else
+                warn "Could not install $PY_VENV_PKG."
+                echo "  Install manually: sudo apt install $PY_VENV_PKG"
+            fi
+        fi
+    fi
     if [[ $PC_KIND == system ]] && ! "$PYTHON" -m pip --version &>/dev/null; then
         err "pip not found for $PYTHON"
         echo "  Install: sudo apt install python3-pip"
@@ -1286,6 +1304,7 @@ fi
 OPENSEARCH_SETUP_FAILED=""  # the setup script to re-run, if it ran and failed
 OPENSEARCH_SNAPSHOTS_FAILED=""  # the same, when only its snapshots weren't set up
 OPENSEARCH_KEPT_DATA=""  # the same, when it stopped over kept data with no opensearch.yaml
+COMPOSE_FAILED=""  # why Docker Compose v2 didn't install, when it didn't
 # setup-opensearch.sh exits 3 when OpenSearch runs but its snapshots aren't set
 # up, and 4 when it has data but no opensearch.yaml (it writes no new password)
 opensearch_setup_failed() {
@@ -1333,8 +1352,28 @@ if [ -d "$OPENSEARCH_MCP_DIR" ]; then
             echo ""
             info "Setting up OpenSearch (Docker container, templates, credentials)..."
 
+            # setup-opensearch.sh runs OpenSearch with Docker Compose v2: installed when
+            # missing, as bubblewrap and socat are; else the step stops and says so.
+            if command -v docker &>/dev/null && ! docker compose version &>/dev/null; then
+                info "Installing docker-compose-v2 (Docker Compose v2, which runs OpenSearch)..."
+                if ! apt_install --no-install-recommends docker-compose-v2; then
+                    COMPOSE_FAILED=$(failure_reason "$APT_OUT" "apt exited $APT_RC")
+                elif ! docker compose version &>/dev/null; then
+                    COMPOSE_FAILED="apt installed it, but 'docker compose version' still fails"
+                else
+                    ok "docker-compose-v2 installed"
+                fi
+                if [ -n "$COMPOSE_FAILED" ]; then
+                    warn "Could not install docker-compose-v2. OpenSearch setup skipped."
+                    echo "  Install manually: sudo apt install docker-compose-v2"
+                    SETUP_OS_SCRIPT=""
+                fi
+            fi
+
             # Ensure Docker is accessible before calling setup-opensearch.sh
-            if command -v docker &>/dev/null; then
+            if [ -z "$SETUP_OS_SCRIPT" ]; then
+                :  # Docker Compose didn't install (above)
+            elif command -v docker &>/dev/null; then
                 if ! docker ps &>/dev/null; then
                     if ! groups | grep -qw docker; then
                         info "Adding $USER to docker group (requires sudo)..."
@@ -1633,6 +1672,10 @@ ez_net10() { grep -q '^Microsoft\.NETCore\.App 10\.' <<<"$(dotnet --list-runtime
 ez_install() {  # $1 tool, $2 temp dir: one line, what was installed or why not (rc 1)
     local t=$1 z="$2/$1.zip" names dll out sum="" w
     if ! ez_dll "$t" >/dev/null; then
+        if ! command -v unzip >/dev/null; then
+            echo "unzip isn't installed (sudo apt install unzip)"
+            return 1
+        fi
         out=$(curl -fsSL --proto '=https' --max-filesize 200M --retry 2 --connect-timeout 20 \
             --max-time 600 -o "$z" "$EZ_URL/$t.zip" 2>&1) || { echo "download failed ($EZ_URL/$t.zip): $out"; return 1; }
         names=$(unzip -Z1 "$z" 2>/dev/null) || { echo "$EZ_URL/$t.zip isn't a valid zip"; return 1; }
@@ -1673,12 +1716,25 @@ if [[ "$PLATFORM" == "Linux" && -n "$EZ_MISSING" ]]; then
             info "Installing dotnet-runtime-10.0 (requires sudo)..."
             apt_install dotnet-runtime-10.0 || EZ_APT_FAILED=$(failure_reason "$APT_OUT" "apt exited $APT_RC")
         fi
+        EZ_UNZIP_FAILED=""
+        if [[ -z "$EZ_APT_FAILED" ]] && ez_net10 && ! command -v unzip &>/dev/null; then
+            info "Installing unzip (the tools come as zips; requires sudo)..."
+            if apt_install unzip; then
+                ok "unzip installed"
+            else
+                EZ_UNZIP_FAILED=$(failure_reason "$APT_OUT" "apt exited $APT_RC")
+            fi
+        fi
         if [[ -n "$EZ_APT_FAILED" ]]; then
             EZ_FAILED=$EZ_MISSING
             err "Eric Zimmerman's tools need .NET 10, and dotnet-runtime-10.0 didn't install: $EZ_APT_FAILED"
         elif ! ez_net10; then
             EZ_FAILED=$EZ_MISSING
             err "Eric Zimmerman's tools need .NET 10, and dotnet-runtime-10.0 didn't install (SIFT's apt sources carry it: the dotnet/backports PPA)"
+        elif [[ -n "$EZ_UNZIP_FAILED" ]]; then
+            EZ_FAILED=$EZ_MISSING
+            err "Eric Zimmerman's tools come as zips, and unzip didn't install: $EZ_UNZIP_FAILED"
+            echo "  Install manually: sudo apt install unzip"
         else
             EZ_TMP=$(mktemp -d)
             for ez_t in $EZ_MISSING; do
@@ -2790,6 +2846,11 @@ fi
 if [ -n "$OPENSEARCH_KEPT_DATA" ]; then
     echo ""
     err "OpenSearch setup stopped: put the old ~/.vhir/opensearch.yaml back, or reset its data (see its message above). Then re-run: bash $OPENSEARCH_KEPT_DATA"
+    INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
+fi
+if [[ -n "$COMPOSE_FAILED" ]]; then
+    echo ""
+    err "Docker Compose v2 didn't install, so OpenSearch isn't set up and evidence indexing won't work: $COMPOSE_FAILED. Install it with 'sudo apt install docker-compose-v2', then re-run setup-sift.sh."
     INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
 fi
 if [[ -n "$EZ_FAILED" ]]; then
