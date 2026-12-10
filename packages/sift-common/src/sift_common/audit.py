@@ -353,8 +353,14 @@ class AuditWriter:
             from sift_common.oplog import log_lookup
 
             kind = CaseResolution(outcome.kind, reason=outcome.detail)
-            log_lookup(self.mcp_name, tool, params, lambda: kind)
+            active = self.active_case_name()
+            log_lookup(self.mcp_name, tool, params, lambda: kind, active_case=active)
         return outcome
+
+    def active_case_name(self) -> str:
+        """The name of the case this server's calls go to now ("" for none)."""
+        res = self.resolve()
+        return Path(res.path).name if res.outcome == "case" else ""
 
     def log(
         self,
@@ -473,16 +479,35 @@ def line_written() -> None:
         lines.append(1)
 
 
-def every_call_leaves_a_line(server, audit: AuditWriter) -> None:
+def named_case(args: dict[str, Any], root: str | Path) -> CaseResolution | None:
+    """The case a call names by its case_id argument, under its cases_dir
+    argument, else `root` (the server's cases folder): "case", or
+    "case_gone", the kind a resolver gives a path that is no case (a case id
+    that can't be one, too). None when the call names no case."""
+    case_id = args.get("case_id")
+    if not isinstance(case_id, str) or not case_id:
+        return None
+    if {"/", "\\"} & set(case_id) or ".." in case_id:
+        return CaseResolution("case_gone", case_id, reason="not a case id")
+    folder = args.get("cases_dir")
+    path = Path(folder if isinstance(folder, str) and folder else root) / case_id
+    return _as_case(str(path))
+
+
+def every_call_leaves_a_line(
+    server, audit: AuditWriter, cases_root: Callable[[], str | Path] | None = None
+) -> None:
     """Make each call to a tool of the FastMCP *server* leave a line. A call
-    that wrote none (refused before it reached its case, or with no case to
-    write to) and whose server resolves no case gets one in the no-case log:
-    case null, the resolution's kind (no case, case gone, write failed) in
-    "not_recorded", and the reason it was refused. A call in a case that
-    wrote no line is left as it is. Call it once, after the last tool
-    registers; this reads FastMCP internals (mcp<2), as close_tool_arguments."""
+    that wrote none gets one in the no-case log (case null, the kind in
+    "not_recorded", the reason it was refused, and the case active then)
+    when it names a case (case_id, under the server's `cases_root()`) that
+    is no case, whether or not one is active; or else when its server
+    resolves no case (refused before it reached its case, or with no case to
+    write to). A call in a case that wrote no line is left as it is. Call it
+    once, after the last tool registers; this reads FastMCP internals
+    (mcp<2), as close_tool_arguments."""
     for tool in server._tool_manager.list_tools():
-        tool.fn = _leaves_a_line(tool.fn, tool.name, tool.is_async, audit)
+        tool.fn = _leaves_a_line(tool.fn, tool.name, tool.is_async, audit, cases_root)
 
 
 def _refusal(reply: Any) -> str:
@@ -492,18 +517,33 @@ def _refusal(reply: Any) -> str:
     return str(reply["error"]) if isinstance(reply, dict) and "error" in reply else ""
 
 
-def _leaves_a_line(fn: Callable, name: str, is_async: bool, audit: AuditWriter):
+def _leaves_a_line(
+    fn: Callable,
+    name: str,
+    is_async: bool,
+    audit: AuditWriter,
+    cases_root: Callable[[], str | Path] | None,
+):
     def after(lines: list, kwargs: dict, reply: Any = None, error: Any = None):
         if lines:
             return
         try:
             res = audit.resolve()
-            if res.outcome == "case":
+            named = named_case(kwargs, cases_root()) if cases_root else None
+            if named is not None and named.outcome != "case":
+                kind = named  # the case it names is no case: never the active one
+            elif res.outcome == "case":
                 return
+            else:
+                kind = res
             from sift_common.oplog import log_lookup
 
             why = f"{type(error).__name__}: {error}" if error else _refusal(reply)
-            log_lookup(audit.mcp_name, name, kwargs, lambda: res, refused=why)
+            active = Path(res.path).name if res.outcome == "case" else ""
+            log_lookup(
+                audit.mcp_name, name, kwargs, lambda: kind,
+                refused=why, active_case=active,
+            )  # fmt: skip
         except Exception as e:  # the call's reply is never lost to its line
             logger.warning("no-case line not written for %s: %s", name, e)
 

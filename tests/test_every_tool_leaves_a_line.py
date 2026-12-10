@@ -22,7 +22,9 @@ case the server's own audit lines go to.
 A call that can't be recorded in a case (no case, a case gone, a failed
 write) leaves exactly one line in the no-case log (case null), with that kind
 and, when it was refused, the reason: every tool of forensic-mcp, case-mcp
-and report-mcp is called with no case.
+and report-mcp is called with no case. So does a call naming a case that
+doesn't exist, active case or not (kind case_gone, and the case active then,
+which vhir's summary of that case counts as not recorded).
 """
 
 from __future__ import annotations
@@ -355,8 +357,9 @@ def test_a_failed_write_in_a_real_case_says_write_failed(
     """The pointer names INC-7, a real case, and VHIR_CASE_DIR INC-8; the
     entry can't be written: a file where the audit folder goes, or a folder
     where its audit file goes. The call's line is in the no-case log with
-    write_failed (case null, so vhir never counts it as a lookup of INC-7),
-    the reply says it wasn't recorded, and nothing lands in INC-8."""
+    write_failed (case null, so vhir never counts it as a lookup of INC-7)
+    and INC-7 as its active case (vhir counts it as not recorded there), the
+    reply says it wasn't recorded, and nothing lands in INC-8."""
     seven, eight = cases
     monkeypatch.setenv("VHIR_CASE_DIR", str(eight))
     audit = seven / "audit"
@@ -370,8 +373,9 @@ def test_a_failed_write_in_a_real_case_says_write_failed(
     s = _servers()[server]
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
     reply, lines = _lookups_after(lambda: tool.fn(**args))
-    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded")) for e in lines]
-    assert said == [(server, name, None, "write_failed")], lines
+    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
+             e.get("active_case")) for e in lines]  # fmt: skip
+    assert said == [(server, name, None, "write_failed", "INC-7")], lines
     assert "not recorded" in str(reply), reply
     assert not (eight / "audit" / f"{server}.jsonl").exists()
 
@@ -441,7 +445,8 @@ def test_a_call_with_no_case_leaves_exactly_one_line(no_case, server, name):
         (server, name, None)
     ], lines
     if "not_recorded" in lines[0]:  # not a read: a case entry was due
-        assert lines[0]["not_recorded"] == "no_case"
+        named = "case_id" in _required_args(tool)  # a case that doesn't exist
+        assert lines[0]["not_recorded"] == ("case_gone" if named else "no_case")
         if _errored(reply):
             assert lines[0]["refused"] == reply["error"][:400], (lines, reply)
 
@@ -473,6 +478,83 @@ def test_a_refusal_raised_with_no_case_leaves_its_line(no_case):
         ("record_timeline_event", None, "no_case")
     ], lines
     assert lines[0]["refused"].startswith("ValueError: analyst_override exceeds")
+
+
+def test_the_tools_that_name_a_case_are_these():
+    """The tools with a case_id argument: each is a row below. forensic-mcp
+    has none; its server is wired the same (cases_root), so a tool it gains
+    with one fails here until it has its row."""
+    named = {
+        (name, tool.name)
+        for name, server in _servers().items()
+        if name != "sift-mcp"
+        for tool in server._tool_manager.list_tools()
+        if "case_id" in tool.parameters.get("properties", {})
+    }
+    assert named == {("case-mcp", "case_init"), *((s, t) for s, t, _ in NAMED)}
+
+
+# A call per server naming a case that doesn't exist (case_init makes it)
+NAMED = [
+    ("case-mcp", "case_activate", {"case_id": "nope"}),
+    ("case-mcp", "case_status", {"case_id": "nope"}),
+    ("report-mcp", "generate_report", {"case_id": "nope"}),
+]
+
+
+@pytest.mark.parametrize("active", [True, False], ids=["INC-7 active", "none active"])
+@pytest.mark.parametrize(
+    ("server", "name", "args"), NAMED, ids=[f"{s}:{t}" for s, t, _ in NAMED]
+)
+def test_a_call_naming_no_case_leaves_one_no_case_line(
+    cases, server, name, args, active
+):
+    """A call naming a case that doesn't exist is refused, with or without an
+    active case, and leaves one line in the no-case log: case null,
+    not_recorded case_gone (the kind a resolver gives a path that is no
+    case), the case it named, the refusal and the case active then. Never a
+    line in INC-7's audit or naming INC-7 as its case."""
+    seven, _ = cases
+    if not active:
+        (Path.home() / ".vhir" / "active_case").unlink()
+    s = _servers()[server]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+    reply, lines = _lookups_after(lambda: tool.fn(**args))
+    assert _errored(reply) and "nope" in reply["error"], reply
+    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
+             e["args"]["case_id"], e.get("active_case")) for e in lines]  # fmt: skip
+    assert said == [
+        (server, name, None, "case_gone", "nope", "INC-7" if active else None)
+    ], lines
+    assert lines[0]["refused"] == reply["error"]
+    assert _audit_lines(seven, server) == []
+
+
+def test_vhir_s_summary_counts_a_refused_named_case_call_as_not_recorded(
+    cases, monkeypatch, tmp_path
+):
+    """generate_report(case_id="nope") with INC-7 active: the AI client's
+    line of it is in INC-7, the server's in the no-case log. vhir's summary
+    of INC-7 counts it as not recorded in the case, not client-side only."""
+    from vhir_cli.commands.audit_cmd import audit_summary_data
+
+    seven, _ = cases
+    hook = {"ts": "2026-12-10T00:00:00Z", "source": "claude-code-hook",
+            "tool": "mcp__report-mcp__generate_report", "mcp_server": "report-mcp",
+            "audit_id": "hook-tester-20261210-01k9x3m5q7r8s9t0v1w2x3y4z1"}  # fmt: skip
+    (seven / "audit").mkdir(exist_ok=True)
+    (seven / "audit" / "claude-code.jsonl").write_text(json.dumps(hook) + "\n")
+    s = _servers()["report-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
+    _, lines = _lookups_after(lambda: tool.fn(case_id="nope"))
+    home = tmp_path / "vhir-home"  # this call's lines only: the suite's log is shared
+    (home / ".vhir" / "logs").mkdir(parents=True)
+    (home / ".vhir" / "logs" / "lookups.jsonl").write_text(
+        "".join(json.dumps(e) + "\n" for e in lines)
+    )
+    monkeypatch.setenv("HOME", str(home))
+    summary = audit_summary_data(seven)
+    assert (summary["not_recorded_entries"], summary["client_only_entries"]) == (1, 0)
 
 
 @pytest.mark.parametrize("differ", [False, True], ids=["one case", "env differs"])

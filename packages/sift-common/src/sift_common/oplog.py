@@ -126,6 +126,7 @@ def log_lookup(
     args: dict | None = None,
     case_dir_resolver: Callable[[], Any] | None = None,
     refused: str = "",
+    active_case: str = "",
 ) -> None:
     """One line in ~/.vhir/logs/lookups.jsonl for a reference lookup that
     has no case audit entry, or a call recorded in no case: the time, the writer, the tool, the active case's
@@ -138,7 +139,10 @@ def log_lookup(
     "" (no case: the line's case is null) or a CaseResolution: a failure
     (no case, case gone, write failed) gives case null and the kind in
     "not_recorded", never another case. Its None falls through. `refused`:
-    why the call was refused, kept on the line (cut)."""
+    why the call was refused, kept on the line (cut). `active_case`: for a
+    line in no case, the case active when the call was made (the case the AI
+    client's own line of it is in), so vhir's summary of that case can say
+    the call was not recorded rather than client-side only."""
     try:
         from sift_common import resolve_case_dir
         from sift_common.audit import CaseResolution, line_written
@@ -168,6 +172,8 @@ def log_lookup(
             line["not_recorded"] = failed
         if refused:
             line["refused"] = refused[:_REFUSED_CHARS]
+        if active_case and failed:
+            line["active_case"] = active_case
         path = Path.home() / ".vhir" / "logs" / "lookups.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)

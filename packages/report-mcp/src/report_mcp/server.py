@@ -1703,7 +1703,9 @@ def create_server() -> FastMCP:
             return {"error": "not enough memory to hash the saved reports; try again"}
 
     show_tool_replies(server)
-    every_call_leaves_a_line(server, audit)
+    every_call_leaves_a_line(
+        server, audit, lambda: os.environ.get("VHIR_CASES_DIR", _DEFAULT_CASES_DIR)
+    )
     return server
 
 

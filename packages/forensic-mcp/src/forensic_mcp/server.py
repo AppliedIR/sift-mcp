@@ -757,7 +757,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
         )
 
     show_tool_replies(server)
-    every_call_leaves_a_line(server, audit)
+    every_call_leaves_a_line(server, audit, lambda: manager.cases_dir)
     return server
 
 

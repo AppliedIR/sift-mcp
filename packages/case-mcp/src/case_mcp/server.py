@@ -22,6 +22,7 @@ from sift_common.audit import (
     CaseResolution,
     every_call_leaves_a_line,
     failed_resolution,
+    named_case,
     resolve_examiner,
 )
 from sift_common.host_identity import HostLogError, ensure_case_uuid
@@ -267,6 +268,11 @@ def _resolve_case_dir(case_id: str = "") -> Path:
     raise ValueError("No active case. Use case_init or case_activate first.")
 
 
+def _cases_root() -> str:
+    """The folder a case id names a case in."""
+    return os.environ.get("VHIR_CASES_DIR", _DEFAULT_CASES_DIR)
+
+
 def _audit_case_dir() -> Path | CaseResolution | None:
     """The case this server's tools act on, for its audit entries. When it
     fails on the pointer, the pointer's own kind (case gone, write failed):
@@ -479,7 +485,9 @@ def create_server() -> FastMCP:
         can't be read."""
         from sift_common.host_gate import host_list_status
 
-        _lookup("case_status", {"case_id": case_id})
+        named = named_case({"case_id": case_id}, _cases_root())
+        if named is None or named.outcome == "case":  # else the no-case log's line
+            _lookup("case_status", {"case_id": case_id})
         try:
             case_dir = _resolve_case_dir(case_id)
             result = _case_status_data(case_dir)
@@ -1188,7 +1196,7 @@ def create_server() -> FastMCP:
         return result
 
     show_tool_replies(server, exact=("export_bundle",))  # its records are hashed
-    every_call_leaves_a_line(server, audit)
+    every_call_leaves_a_line(server, audit, _cases_root)
     return server
 
 
