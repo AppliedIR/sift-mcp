@@ -89,6 +89,11 @@ NOT_INDEXED = (
     "folder has moved since they were written; it is added again once it can be "
     "read."
 )
+# The line, in a rebuilt store that holds none of the file's records
+NOT_INDEXED_UNHELD = (
+    "{}: not indexed: {}. It isn't searchable until it can be read; it is added "
+    "again then."
+)
 # What an update prints when a bundled file can't be read, {} the OS error
 BUNDLED_STOPPED = (
     "Knowledge-base update stopped: a bundled file can't be read ({}). Until the "

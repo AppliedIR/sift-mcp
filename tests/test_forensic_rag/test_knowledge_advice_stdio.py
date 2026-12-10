@@ -397,11 +397,14 @@ def test_a_rebuild_that_fails_part_way_reads_as_incomplete(world, state, fix):
     _warned(again, kw.UNFINISHED)
 
 
-def _named(done: subprocess.CompletedProcess, rel: str, error: str) -> None:
-    """The writer finished and named the file it couldn't read, with why."""
+def _named(
+    done: subprocess.CompletedProcess, rel: str, error: str, said: str = kw.NOT_INDEXED
+) -> None:
+    """The writer finished and named the file it couldn't read, with why, in
+    the line ``said``."""
     assert done.returncode == 0, done.stdout + done.stderr
     lines = [ln.strip() for ln in done.stdout.splitlines()]
-    assert kw.NOT_INDEXED.format(rel, error) in lines, done.stdout + done.stderr
+    assert said.format(rel, error) in lines, done.stdout + done.stderr
 
 
 @pytest.mark.parametrize(
@@ -416,7 +419,9 @@ def test_a_rebuild_names_a_file_it_can_t_read_and_indexes_the_rest(world, state,
     data = world.build(state)
     bad = world.unreadable_file()
     done, after, again = _fault_sequence(world, data, fix)
-    _named(done, bad.name, f"[Errno 13] Permission denied: '{bad}'")
+    # rebuilt, and no store holds the file's records
+    error = f"[Errno 13] Permission denied: '{bad}'"
+    _named(done, bad.name, error, kw.NOT_INDEXED_UNHELD)
     _healthy(after)
     _healthy(again)
 
