@@ -34,7 +34,9 @@ import ast
 import asyncio
 import inspect
 import json
+import os
 import shutil
+import subprocess
 import textwrap
 from pathlib import Path
 
@@ -152,7 +154,8 @@ LOGS = {"lookups": "lookups.jsonl", "no-case": "no-case-audit.jsonl"}
 
 def _lookups_after(call):
     """The lines `call` adds to ~/.vhir/logs (the suite's HOME's), from
-    both logs, each with "_in": the log it is in."""
+    both logs, each with "_in": the log it is in, and "_tool": its tool,
+    which is "lookup" in lookups.jsonl and "tool" in the no-case log."""
     logs = {k: Path.home() / ".vhir" / "logs" / v for k, v in LOGS.items()}
     before = {k: len(p.read_text().splitlines()) if p.exists() else 0
               for k, p in logs.items()}  # fmt: skip
@@ -163,6 +166,10 @@ def _lookups_after(call):
         if p.exists()
         for x in p.read_text().splitlines()[before[k] :]
     ]
+    for e in lines:
+        key, other = ("lookup", "tool") if e["_in"] == "lookups" else ("tool", "lookup")
+        assert other not in e, e
+        e["_tool"] = e[key]
     return reply, lines
 
 
@@ -190,7 +197,7 @@ def test_a_read_writes_its_lookup_line_naming_its_servers_case(
     reply, lines = _lookups_after(tool.fn)
     assert not _errored(reply), reply  # the read itself, not its error path
     assert Path(s._audit.resolve().path).name == "INC-7"
-    assert [(e["source"], e["lookup"], e["case"], e["_in"]) for e in lines] == [
+    assert [(e["source"], e["_tool"], e["case"], e["_in"]) for e in lines] == [
         (server, name, "INC-7", "lookups")
     ], lines
 
@@ -282,7 +289,7 @@ def test_a_report_from_a_folder_that_is_no_case_leaves_a_no_case_line(cases):
     tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
     reply, lines = _lookups_after(lambda: tool.fn(case_id="NOT-A-CASE"))
     assert "not recorded" in reply.get("warning", ""), reply  # the examiner's warning
-    assert [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
+    assert [(e["source"], e["_tool"], e["case"], e.get("not_recorded"),
              e["args"]["case_id"], e["_in"]) for e in lines] == [
         ("report-mcp", "generate_report", None, "case_gone", "NOT-A-CASE", "no-case")
     ], lines  # fmt: skip
@@ -317,7 +324,7 @@ def test_a_report_from_an_active_folder_that_is_no_case_names_it(
     s = _servers()["report-mcp"]
     tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
     reply, lines = _lookups_after(tool.fn)
-    said = [(e["lookup"], e["case"], e.get("not_recorded"), e["args"]["case_id"],
+    said = [(e["_tool"], e["case"], e.get("not_recorded"), e["args"]["case_id"],
              e.get("not_a_case"), e["_in"]) for e in lines]  # fmt: skip
     assert said == [
         ("generate_report", None, "case_gone", "", str(folder), "no-case")
@@ -357,7 +364,7 @@ def test_a_failed_case_resolution_keeps_its_kind_never_the_env_case(
     s = _servers()[server]
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
     reply, lines = _lookups_after(lambda: tool.fn(**args))
-    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"), e["_in"])
+    said = [(e["source"], e["_tool"], e["case"], e.get("not_recorded"), e["_in"])
             for e in lines]  # fmt: skip
     assert said == [(server, name, None, "case_gone", "no-case")], lines
     assert s._audit.resolve().outcome == "case_gone"
@@ -424,7 +431,7 @@ def test_a_failed_write_in_a_real_case_says_write_failed(
     s = _servers()[server]
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
     reply, lines = _lookups_after(lambda: tool.fn(**args))
-    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
+    said = [(e["source"], e["_tool"], e["case"], e.get("not_recorded"),
              e.get("active_case"), e["_in"]) for e in lines]  # fmt: skip
     assert said == [(server, name, None, "write_failed", "INC-7", "no-case")], lines
     assert "not recorded" in str(reply), reply
@@ -493,7 +500,7 @@ def test_a_call_with_no_case_leaves_exactly_one_line(no_case, server, name):
         assert lines == [] and len(in_cases) == 1, (lines, in_cases)
         return
     assert in_cases == []
-    assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
+    assert [(e["source"], e["_tool"], e["case"]) for e in lines] == [
         (server, name, None)
     ], lines
     reference = "not_recorded" not in lines[0] and name not in CASE_READS
@@ -513,7 +520,7 @@ def test_a_refused_report_with_no_case_leaves_its_no_case_line(no_case):
     reply, lines = _lookups_after(tool.fn)
     why = "No active case. Use case_init or case_activate first."
     assert reply == {"error": why}
-    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"), e.get("refused"),
+    said = [(e["source"], e["_tool"], e["case"], e.get("not_recorded"), e.get("refused"),
              e["_in"]) for e in lines]  # fmt: skip
     assert said == [
         ("report-mcp", "generate_report", None, "no_case", why, "no-case")
@@ -531,7 +538,7 @@ def test_a_refusal_raised_with_no_case_leaves_its_line(no_case):
             tool.fn(event={}, analyst_override="x" * 100_000)
 
     _, lines = _lookups_after(call)
-    assert [(e["lookup"], e["case"], e.get("not_recorded"), e["_in"])
+    assert [(e["_tool"], e["case"], e.get("not_recorded"), e["_in"])
             for e in lines] == [
         ("record_timeline_event", None, "no_case", "no-case")
     ], lines  # fmt: skip
@@ -579,7 +586,7 @@ def test_a_call_naming_no_case_leaves_one_no_case_line(
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
     reply, lines = _lookups_after(lambda: tool.fn(**args))
     assert _errored(reply) and "nope" in reply["error"], reply
-    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
+    said = [(e["source"], e["_tool"], e["case"], e.get("not_recorded"),
              e["args"]["case_id"], e.get("active_case"), e["_in"])
             for e in lines]  # fmt: skip
     assert said == [
@@ -611,6 +618,7 @@ def test_vhir_s_summary_counts_a_refused_named_case_call_as_not_recorded(
     home = tmp_path / "vhir-home"  # this call's lines only: the suite's logs are shared
     (home / ".vhir" / "logs").mkdir(parents=True)
     for e in lines:  # each into the log it was written to
+        del e["_tool"]
         with open(home / ".vhir" / "logs" / LOGS[e.pop("_in")], "a") as f:
             f.write(json.dumps(e) + "\n")
     monkeypatch.setenv("HOME", str(home))
@@ -639,7 +647,7 @@ def test_each_poll_of_a_sift_run_writes_its_lookup_line(cases, monkeypatch, diff
     assert expected == ("INC-8" if differ else "INC-7")
     for _ in range(2):
         _, lines = _lookups_after(lambda: asyncio.run(tool.fn(run_id="none", wait=0)))
-        assert [(e["source"], e["lookup"], e["case"], e["_in"]) for e in lines] == [
+        assert [(e["source"], e["_tool"], e["case"], e["_in"]) for e in lines] == [
             ("sift-mcp", "get_sift_run", expected, "lookups")
         ], lines
 
@@ -671,7 +679,7 @@ def test_a_server_call_with_no_case_lands_in_the_no_case_log_only(
         return asyncio.run(reply) if inspect.iscoroutine(reply) else reply
 
     _, lines = _lookups_after(call)
-    assert [(e["source"], e["lookup"], e["case"], e["_in"]) for e in lines] == [
+    assert [(e["source"], e["_tool"], e["case"], e["_in"]) for e in lines] == [
         (server, name, None, "no-case")
     ], lines
 
@@ -701,6 +709,55 @@ def test_a_reference_lookup_in_a_case_stays_in_the_lookups_log_only(
         return asyncio.run(reply) if inspect.iscoroutine(reply) else reply
 
     _, lines = _lookups_after(call)
-    assert [(e["source"], e["lookup"], e["case"], e["_in"]) for e in lines] == [
+    assert [(e["source"], e["_tool"], e["case"], e["_in"]) for e in lines] == [
         (server, name, "INC-7", "lookups")
     ], lines
+
+
+ROOT = Path(__file__).parent.parent
+HOOK = ROOT / "claude-code" / "shared" / "hooks" / "forensic-audit.sh"
+
+
+def _hook_call(home, client, tool, tool_input):
+    """The client's audit hook, run for one finished tool call under `home`."""
+    payload = {"hook_event_name": "PostToolUse", "session_id": "s1",
+               "transcript_path": "/t.jsonl", "cwd": "/w", "tool_name": tool,
+               "tool_input": tool_input, "tool_use_id": "toolu_1",
+               "tool_response": {"stdout": "", "stderr": "", "interrupted": False}}  # fmt: skip
+    env = {k: v for k, v in os.environ.items() if not k.startswith("VHIR_")}
+    env.update(HOME=str(home), VHIR_EXAMINER="tester")
+    r = subprocess.run(
+        ["/bin/sh", str(HOOK), "--client", client], input=json.dumps(payload),
+        capture_output=True, text=True, env=env, cwd=home, timeout=30,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_an_mcp_call_and_a_bash_command_with_no_case_are_two_actions(
+    no_case, tmp_path, client
+):
+    """With no case, one forensic-mcp call (the hook's line and the server's)
+    and one Bash command (the hook's line): no-case-audit.jsonl has 3 lines,
+    each with its source and tool, and vhir's notice says 2 actions."""
+    from vhir_cli.no_case_audit import notice
+
+    home = tmp_path / "examiner"  # this test's lines only: the suite's log is shared
+    (home / ".vhir").mkdir(parents=True)
+    _hook_call(home, client, "mcp__forensic-mcp__get_findings", {})
+    s = _servers()["forensic-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["get_findings"]
+    _, lines = _lookups_after(tool.fn)
+    assert [e["_in"] for e in lines] == ["no-case"], lines
+    log = home / ".vhir" / "logs" / "no-case-audit.jsonl"
+    with open(log, "a") as f:
+        f.writelines(json.dumps({k: v for k, v in e.items() if k[0] != "_"}) + "\n"
+                     for e in lines)  # fmt: skip
+    _hook_call(home, client, "Bash", {"command": "ls"})
+    said = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [(e["source"], e["tool"], e["case"]) for e in said] == [
+        (f"hook-{client}", "mcp__forensic-mcp__get_findings", None),
+        ("forensic-mcp", "get_findings", None),
+        (f"hook-{client}", "Bash", None),
+    ], said
+    assert notice(home).startswith("2 actions were recorded outside any case"), said

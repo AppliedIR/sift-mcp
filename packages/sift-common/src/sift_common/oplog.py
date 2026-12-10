@@ -141,7 +141,9 @@ def log_lookup(
     case's data (`case_read`) that names its case. Every other line with no
     case (a read of a case's data, a failure or a refusal: one with a kind
     in "not_recorded") goes to ~/.vhir/logs/no-case-audit.jsonl, where the
-    audit hook writes its own lines with no case. Each file 0600.
+    audit hook writes its own lines with no case. Each file 0600. The tool
+    is "lookup" in lookups.jsonl, and "tool" in no-case-audit.jsonl (the
+    hook's key there).
 
     The case is chosen as the writer's AuditWriter chooses it: its own case
     resolver first (the one it passes here), then VHIR_CASE_DIR, then the
@@ -174,10 +176,12 @@ def log_lookup(
             for k, v in (args or {}).items()
             if isinstance(v, (str, int, bool))
         }
+        no_case = case is None and bool(failed or case_read)
         line = {
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": source,
-            "lookup": lookup,
+            # the tool: "tool" in the no-case log, as the hook's lines there
+            ("tool" if no_case else "lookup"): lookup,
             "case": case,
             "args": kept,
         }
@@ -189,7 +193,6 @@ def log_lookup(
             line["refused"] = refused[:_REFUSED_CHARS]
         if active_case and failed:
             line["active_case"] = active_case
-        no_case = case is None and (failed or case_read)
         name = NO_CASE_LOG if no_case else LOOKUPS_LOG
         path = Path.home() / ".vhir" / "logs" / name
         path.parent.mkdir(parents=True, exist_ok=True)

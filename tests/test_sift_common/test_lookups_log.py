@@ -149,7 +149,8 @@ def test_an_audited_lookup_with_no_case_leaves_one_no_case_line(home):
     assert _lines(home) == []
     no_case = home / ".vhir" / "logs" / "no-case-audit.jsonl"
     [line] = [json.loads(ln) for ln in no_case.read_text().splitlines()]
-    assert (line["lookup"], line["case"], line["not_recorded"]) == (
+    assert "lookup" not in line, line  # "tool" there, as the hook's lines
+    assert (line["tool"], line["case"], line["not_recorded"]) == (
         "get_investigation_framework", None, "no_case"
     )  # fmt: skip
 

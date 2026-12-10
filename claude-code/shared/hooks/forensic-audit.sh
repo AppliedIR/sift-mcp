@@ -42,6 +42,7 @@ AUDIT_FILE = "claude-code.jsonl"  # in the case's audit folder: the only case fi
 LOGS = os.path.expanduser("~/.vhir/logs")  # outside any case:
 LOOKUPS_LOG = "lookups.jsonl"  # each skill load
 NO_CASE_LOG = "no-case-audit.jsonl"  # each call with no case to write to
+NO_CASE_SOURCE = f"hook-{CLIENT}"  # the source of this hook's lines there
 SHELL = ("Bash", "apply_patch")  # Codex sends apply_patch with a command too
 RESULT_KEYS = ("audit_id", "output_hash", "output_excerpt", "output_bytes")
 RESULT_EVENTS = ("PostToolUse", "PostToolUseFailure")  # can carry additionalContext
@@ -392,7 +393,8 @@ def main():
     if route and event == "PostToolUse" and route.get("advisory"):
         notes.append(route["advisory"])
     if reason:
-        fallback = dict(e, case=None, no_case_reason=reason)
+        # its source names the client's hook, as a server's line there names the server
+        fallback = dict(e, source=NO_CASE_SOURCE, case=None, no_case_reason=reason)
         if tried:
             fallback["case_path"] = tried
         try:
@@ -423,7 +425,7 @@ def hook_failed(exc):
     if not SEEN.get("tool") or SEEN.get("written"):
         return  # not a tool event, or its line is already written
     why = f"the audit hook failed on this call ({type(exc).__name__})"
-    line = {"ts": now(), "source": "claude-code-hook", "tool": SEEN["tool"],
+    line = {"ts": now(), "source": NO_CASE_SOURCE, "tool": SEEN["tool"],
             "tool_use_id": text(SEEN.get("tool_use_id") or ""),
             "session_id": text(SEEN.get("session_id") or ""),
             "case": None, "no_case_reason": why}  # fmt: skip
