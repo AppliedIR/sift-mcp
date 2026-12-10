@@ -913,6 +913,9 @@ ONE_CALL = {
         ("PostToolUse", "Bash", {"command": "ls /"}, "call_A")]),
     "Codex prompted, refused": ("codex", [
         ("PermissionRequest", "Bash", {"command": "ls /"}, None)]),
+    "Codex about to run, then prompted, declined": ("codex", [
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None)]),
 }  # fmt: skip
 TWO_CALLS = {
     "Codex: a prompted call, then another": ("codex", [
@@ -925,6 +928,23 @@ TWO_CALLS = {
         ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
         ("PostToolUse", "Bash", {"command": "ls /"}, "call_A"),
         ("PermissionRequest", "Bash", {"command": "ls /"}, None)]),
+    "Codex: a call, then the same command about to run, prompted, declined": ("codex", [
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_B"),
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None)]),
+    "Codex: one command twice, each prompted, one in each order": ("codex", [
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None),
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_B"),
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "call_B")]),
+    "Codex: about to run, prompted, declined, then the same command run": ("codex", [
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_A"),
+        ("PermissionRequest", "Bash", {"command": "ls /"}, None),
+        ("PreToolUse", "Bash", {"command": "ls /"}, "call_B"),
+        ("PostToolUse", "Bash", {"command": "ls /"}, "call_B")]),
     "Claude Code: a prompted MCP call, then a command": ("claude-code", [
         ("PermissionRequest", MCP, {}, None),
         ("PostToolUse", MCP, {}, "toolu_1"),
