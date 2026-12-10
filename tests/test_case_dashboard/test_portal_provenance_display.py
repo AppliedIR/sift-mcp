@@ -379,6 +379,13 @@ def test_a_folder_row_shows_its_file_count():
         )
         + ";\n"  # fmt: skip
         + page[esc : page.index("\n}\n", page.index("function escapeHtml(")) + 3]
+        # the By column says who registered it
+        + page[
+            page.index("function evRegistrant(") : page.index(
+                "\n}\n", page.index("function evRegisteredBy(")
+            )
+            + 3
+        ]
         + fn
         + "\nrenderEvidence(); process.stdout.write(out.innerHTML);"
     )

@@ -384,14 +384,27 @@ def _other_hash(real: str, recorded: str, registered: str) -> Trace | None:
     return None
 
 
+def registrant(entry: dict) -> str:
+    """Who registered an evidence entry: "ai", "examiner" or "unknown".
+    registered_via says it: "mcp" for the AI's tools, "cli" for the examiner
+    at the terminal. Without it, a folder is the examiner's (the AI's have
+    always recorded "mcp"); any other entry doesn't say who registered it:
+    entries from before this release don't record who registered them."""
+    via = entry.get("registered_via")
+    if via == "mcp":
+        return "ai"
+    if via == "cli" or (via is None and entry.get("kind") == "folder"):
+        return "examiner"
+    return "unknown"
+
+
 def _label(root: dict) -> str:
-    """Who registered a root: an acquisition, the AI, or the examiner."""
+    """Who registered a root: an acquisition, the AI, the examiner, or
+    registrant unknown."""
     if root.get("acquired_by"):
         return f"acquired by {root['acquired_by']}"
-    return (
-        "AI-registered"
-        if root.get("registered_via") == "mcp"
-        else "examiner-registered"
+    return {"ai": "AI-registered", "examiner": "examiner-registered"}.get(
+        registrant(root), "registrant unknown"
     )
 
 

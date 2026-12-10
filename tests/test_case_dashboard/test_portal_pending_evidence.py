@@ -91,6 +91,8 @@ def test_the_page_shows_hashing_or_the_error_in_the_hash_column():
         + fn("escapeRaw")  # and escapes through it
         + fn("escapeHtml")
         + fn("formatTime")
+        + fn("evRegistrant")  # the By column says who registered it
+        + fn("evRegisteredBy")
         + fn("renderEvidence")
         + "\nrenderEvidence(); process.stdout.write(body.innerHTML);"
     )

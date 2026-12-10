@@ -1537,10 +1537,30 @@ function provCandidate(c) {
   if ('sha256' in c) parts.push(c.sha256 ? 'sha256=' + provHash(c.sha256) : 'no hash');
   return parts.join(' ');
 }
+// Who registered an evidence entry: 'ai', 'examiner' or 'unknown'.
+// registered_via says it: 'mcp' for the AI's tools, 'cli' for the examiner at
+// the terminal. Without it, a folder is the examiner's; any other entry
+// doesn't say who registered it (entries from before this release don't
+// record it).
+function evRegistrant(r) {
+  const via = r.registered_via;
+  if (via === 'mcp') return 'ai';
+  if (via === 'cli' || (via == null && r.kind === 'folder')) return 'examiner';
+  return 'unknown';
+}
+function evRegisteredBy(r) {
+  const by = String(r.registered_by || '?');
+  const who = evRegistrant(r);
+  if (who === 'ai') return 'AI (for ' + by + ')';
+  return who === 'examiner' ? by : 'unknown (stored: ' + by + ')';
+}
+function evRootLabel(r) {
+  return {ai: 'AI-registered', examiner: 'examiner-registered'}[evRegistrant(r)] || 'registrant unknown';
+}
 function provRootLabel(r) {
   if (r.label) return String(r.label);
   if (r.kind === 'folder') return 'folder (' + (r.file_count || '?') + ' files)';
-  return r.registered_via === 'mcp' ? 'AI-registered' : 'examiner-registered';
+  return evRootLabel(r);
 }
 
 function renderFinding(id) {
@@ -2652,7 +2672,7 @@ var VHIR_SIGN = (function() {
   function rootLabel(r) {
     if (r.label) return String(r.label);
     if (r.kind === 'folder') return 'folder (' + (r.file_count || '?') + ' files)';
-    return r.registered_via === 'mcp' ? 'AI-registered' : 'examiner-registered';
+    return evRootLabel(r);
   }
   // A finding's roots, its grade (with its reason when it isn't FULL) and its
   // failed checks, as display lines; `item` is the signed snapshot or the
@@ -4151,7 +4171,7 @@ function renderEvidence() {
     const sha = ev.sha256 || '';
     const desc = ev.description || '';
     const regAt = formatTime(ev.registered_at);
-    const regBy = ev.registered_by || '';
+    const regBy = evRegisteredBy(ev);
     const refs = ev.referenced_by || [];
 
     html += '<tr>';

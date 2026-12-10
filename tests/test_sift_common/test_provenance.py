@@ -403,7 +403,7 @@ def test_vol_on_sample_two_traces_through_the_7z_extraction_to_the_7z(c):
     )
     t = pv.trace_op(pv.load_case(c.d), "sift-tester-20261009-002")
     assert t.grade == "FULL", t
-    assert t.root == {"path": z, "sha256": sha(z), "label": "examiner-registered"}
+    assert t.root == {"path": z, "sha256": sha(z), "label": "registrant unknown"}
     assert [(link["method"], link["audit_id"]) for link in t.links] == [
         ("registered-path", ""),
         ("recorded-id", "sift-tester-20261009-001"),
@@ -539,9 +539,16 @@ def test_each_link_carries_its_entry_lines_hash_and_the_root_its_label(c):
 
 @pytest.mark.parametrize(
     "extra,label",
-    [({}, "examiner-registered"), ({"registered_via": "mcp"}, "AI-registered"),
-     ({"acquired_by": "wt-tester-20261009-005"}, "acquired by wt-tester-20261009-005")],
-    ids=["examiner", "the AI", "an acquisition"],
+    [({"registered_via": "cli"}, "examiner-registered"),
+     ({"registered_via": "mcp"}, "AI-registered"),
+     ({"acquired_by": "wt-tester-20261009-005"}, "acquired by wt-tester-20261009-005"),
+     # before registered_via was recorded: the AI's or the examiner's
+     ({}, "registrant unknown"),
+     ({"size": 15, "mtime_ns": 1, "ctime_ns": 1, "st_dev": 1, "st_ino": 1},
+      "registrant unknown"),
+     ({"hash_note": "changed while hashing"}, "registrant unknown")],
+    ids=["examiner", "the AI", "an acquisition", "unknown", "unknown with stat fields",
+         "unknown with a hash note"],
 )  # fmt: skip
 def test_the_root_says_who_registered_it(c, extra, label):
     mem = c.file("evidence/acquired/mem.raw", "acquired memory")
