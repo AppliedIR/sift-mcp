@@ -24,6 +24,8 @@ def box(tmp_path, monkeypatch):
     req.parent.mkdir()
     monkeypatch.setattr(response, "CODEX_REQUIREMENTS", req)
     monkeypatch.setattr(response, "_controls_seen", None)
+    # Claude Code's line has its own rows (test_claude_code_hooks_warning.py)
+    monkeypatch.setattr(response, "_claude_code_warning", lambda: None, raising=False)
     clock = [1000.0]
     monkeypatch.setattr(response.time, "monotonic", lambda: clock[0])
 

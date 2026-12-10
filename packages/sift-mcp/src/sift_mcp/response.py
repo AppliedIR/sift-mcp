@@ -5,7 +5,8 @@ Every sift-mcp tool response is wrapped in an envelope that includes:
 - Corroboration suggestions
 - Field-level interpretation notes
 - Rotating discipline reminders
-- A controls warning while Codex's controls aren't installed on this machine
+- A controls warning while Codex's controls aren't installed on this machine,
+  or Claude Code's audit hooks are off or missing in the settings it reads
 """
 
 from __future__ import annotations
@@ -13,12 +14,15 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import os
+import re
 import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from forensic_knowledge import loader
+from sift_common.audit import resolve_active_case
 
 from sift_mcp.audit import resolve_examiner
 
@@ -110,19 +114,22 @@ _CONTROLS_TTL = 30.0
 _controls_seen: tuple[float, str | None] | None = None
 
 
-def _codex_controls_missing() -> bool:
-    """Whether this box is set up for Codex (its manifest lists codex) and its
-    managed requirements are absent, unreadable or not Valhuntir's."""
+def _set_up_for() -> list:
+    """The clients this box's manifest lists ([] without a readable one)."""
     try:
         manifest = json.loads((Path.home() / ".vhir" / "manifest.json").read_text())
     except (OSError, ValueError):
-        return False
+        return []
     if not isinstance(manifest, dict):
-        return False
+        return []
     clients = manifest.get("clients")
-    if not isinstance(clients, list):
-        clients = [manifest.get("client")]
-    if "codex" not in clients:
+    return clients if isinstance(clients, list) else [manifest.get("client")]
+
+
+def _codex_controls_missing() -> bool:
+    """Whether this box is set up for Codex (its manifest lists codex) and its
+    managed requirements are absent, unreadable or not Valhuntir's."""
+    if "codex" not in _set_up_for():
         return False
     try:
         with CODEX_REQUIREMENTS.open() as f:  # the marker's lines only
@@ -132,10 +139,10 @@ def _codex_controls_missing() -> bool:
     return CODEX_MARKER not in head
 
 
-def controls_warning() -> str | None:
+def _codex_warning() -> str | None:
     """CONTROLS_WARNING while Codex's controls are missing, else None. At most
     every 30 seconds it reads the manifest and the requirements file's first 3
-    lines; it never refuses anything."""
+    lines."""
     global _controls_seen
     now = time.monotonic()
     if _controls_seen is None or now - _controls_seen[0] >= _CONTROLS_TTL:
@@ -144,6 +151,111 @@ def controls_warning() -> str | None:
             CONTROLS_WARNING if _codex_controls_missing() else None,
         )
     return _controls_seen[1]
+
+
+# Claude Code's audit hook, as `vhir setup client --client=claude-code` writes
+# it into the user's settings: this script on each of these events
+CC_AUDIT_SCRIPT = re.compile(r"""(?:^|[/"'\s])forensic-audit\.sh(?:["'\s]|$)""")
+CC_AUDIT_EVENTS = (
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionDenied",
+    "PermissionRequest",
+)
+CC_WARNING = (
+    "Claude Code's audit hooks are switched off or missing ({}): "
+    "tool calls aren't being recorded by the client."
+)
+_HOOKS_OFF = "disableAllHooks"
+# (manifest/pointer key, the files read, their mtimes, the line)
+_cc_seen: tuple | None = None
+
+
+def _mtime(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _cc_files() -> list[Path] | None:
+    """The settings Claude Code reads for this case, the user's first; None
+    when the box isn't set up for Claude Code."""
+    if "claude-code" not in _set_up_for():
+        return None
+    files = [Path.home() / ".claude" / "settings.json"]
+    case = resolve_active_case()
+    if case.outcome == "case":
+        here = Path(case.path) / ".claude"
+        files += [here / "settings.json", here / "settings.local.json"]
+    return files
+
+
+def _settings(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _audited(settings: dict) -> bool:
+    """Whether each audit event runs the audit script."""
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+
+    def runs_it(entries) -> bool:
+        return isinstance(entries, list) and any(
+            isinstance(h, dict) and CC_AUDIT_SCRIPT.search(str(h.get("command", "")))
+            for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
+            for h in entry["hooks"]
+        )
+
+    return all(runs_it(hooks.get(event)) for event in CC_AUDIT_EVENTS)
+
+
+def _cc_line(files: list[Path]) -> str | None:
+    user, *case = files
+    found = _settings(user)
+    on = found is not None and found.get(_HOOKS_OFF) is not True and _audited(found)
+    off = [] if on else [user]
+    for path in case:
+        found = _settings(path)
+        if found and found.get(_HOOKS_OFF) is True:
+            off.append(path)
+    return CC_WARNING.format(", ".join(str(p) for p in off)) if off else None
+
+
+def _claude_code_warning() -> str | None:
+    """CC_WARNING, naming each file, while the settings Claude Code reads for
+    this case have its audit hooks off or missing, else None. A file is read
+    again only when its mtime changes."""
+    global _cc_seen
+    vhir = Path.home() / ".vhir"
+    key = (
+        vhir,
+        os.environ.get("VHIR_CASE_DIR", ""),
+        _mtime(vhir / "manifest.json"),
+        _mtime(vhir / "active_case"),
+    )
+    if _cc_seen is None or _cc_seen[0] != key:
+        _cc_seen = (key, _cc_files(), None, None)
+    files = _cc_seen[1]
+    if files is None:
+        return None
+    seen = tuple(_mtime(p) for p in files)
+    if _cc_seen[2] != seen:
+        _cc_seen = (key, files, seen, _cc_line(files))
+    return _cc_seen[3]
+
+
+def controls_warning() -> str | None:
+    """The line for each client whose controls are missing on this box (Codex,
+    Claude Code), else None. It never refuses anything."""
+    said = [w for w in (_codex_warning(), _claude_code_warning()) if w]
+    return " ".join(said) or None
 
 
 def build_response(
