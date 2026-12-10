@@ -715,10 +715,15 @@ class TestConfiguration:
         # Should not contain paths
         assert "index_dir" not in stats
 
-        # Should not contain any path-like strings in values
+        # Should not contain any path-like strings in values. model and
+        # user_model (the model the examiner's store was embedded with) name a
+        # Hugging Face model, whose id has a "/": each is an allowed model id
         for key, value in stats.items():
             if isinstance(value, str):
-                assert "/" not in value or key == "model"
+                if key in ("model", "user_model"):
+                    assert value in ALLOWED_MODELS
+                else:
+                    assert "/" not in value
                 assert "\\" not in value
 
 
