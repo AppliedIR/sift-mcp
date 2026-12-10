@@ -45,6 +45,7 @@ from .stores import (
     cleanup_failed,
     cleanup_shipped,
     guard_model,
+    shipped_holds,
     sync_examiner_store,
     unread_lines,
 )
@@ -170,7 +171,8 @@ def refresh(
     ):
         for rel in rels:
             logger.info(f"  {label}: {rel}")
-    for line in [*unread_lines(sync), *sync.untagged]:
+    held = shipped_holds(data_dir, knowledge_dir, collection, sync)
+    for line in [*unread_lines(sync, held), *sync.untagged]:
         result.warnings.append(line)
         logger.warning(f"  {line}")
     if not (sync.new or sync.modified or sync.deleted):

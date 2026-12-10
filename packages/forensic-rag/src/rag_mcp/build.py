@@ -47,6 +47,7 @@ from .stores import (
     examiner_files,
     guard_model,
     records_to_carry,
+    shipped_holds,
     sync_examiner_store,
     unread_lines,
 )
@@ -485,7 +486,8 @@ def build(
             space=(collection.metadata or {}).get("hnsw:space", DEFAULT_SPACE),
         )
         logger.info(f"  Examiner store: {sync.record_count} records")
-        for line in [*unread_lines(sync), *sync.untagged]:
+        held = shipped_holds(data_dir, knowledge_dir, collection, sync)
+        for line in [*unread_lines(sync, held), *sync.untagged]:
             logger.warning(f"  {line}")
             result.warnings.append(line)
         cleanup_shipped(data_dir, knowledge_dir, collection, logger.info, sync)

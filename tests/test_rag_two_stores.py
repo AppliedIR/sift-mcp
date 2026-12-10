@@ -409,6 +409,117 @@ def _unopenable(path: Path) -> None:
         pytest.fail(f"{path} is still readable after chmod 0")
 
 
+# what the lines say when the store was built again and no store holds the
+# note's or the folder's records, word for word
+NOT_SEARCHABLE = "It isn't searchable until it can be read; it is added again then."
+FOLDER_KEPT = (
+    "its files weren't read, and their records are kept, unless the knowledge "
+    "folder has moved since they were written."
+)
+FOLDER_NOT_SEARCHABLE = (
+    "its files weren't read, and aren't searchable until it can be listed; "
+    "they are added again then."
+)
+
+
+def _line(result, rel: str) -> str:
+    said = [w for w in result.warnings if w.startswith(f"{rel}: ")]
+    assert len(said) == 1, result.warnings
+    return said[0]
+
+
+def _uncommit(rig) -> None:
+    """A committed examiner store loses its commit point (an update that
+    stopped part way), so the next refresh empties it and builds it again."""
+    (rig.data / "user" / "metadata.json").unlink()
+    _user(rig)  # its store is still there: reading a missing one raises
+
+
+def _lock_notes(rig) -> Path:
+    folder = rig.know / "notes"
+    if os.geteuid() == 0:
+        pytest.fail("runs as root, which lists an unlistable folder: run as a user")
+    folder.chmod(0o311)  # searchable, so its own paths stat; not listable
+    return folder
+
+
+def test_a_committed_store_says_an_unreadable_note_s_records_are_kept(rig):
+    """The committed path: the note's records are in the examiner store, and
+    the line says they are kept."""
+    _legacy_install(rig)
+    assert _refresh(rig).status == "success"
+    _break_the_note(rig.know)
+    result = _refresh(rig)
+    assert _line(result, "notes/probe-note.md").endswith(KEPT)
+    assert _user(rig).get("user_probe-note_0") == NOTE
+
+
+def test_a_rebuilt_store_says_an_unreadable_note_isn_t_searchable(rig):
+    """The examiner store was committed, then lost its commit point; the
+    refresh empties it and builds it again, and the note can't be read. No
+    store holds its records any more, so the line doesn't say they are kept:
+    it says the note isn't searchable until it can be read."""
+    _legacy_install(rig)
+    assert _refresh(rig).status == "success"
+    assert "user_probe-note_0" not in _shipped(rig)
+    _uncommit(rig)
+    _break_the_note(rig.know)
+    result = _refresh(rig)
+    line = _line(result, "notes/probe-note.md")
+    assert "kept" not in line, line
+    assert line.endswith(NOT_SEARCHABLE), line
+    assert "user_probe-note_0" not in _user(rig)
+    assert "user_probe-note_0" not in _shipped(rig)
+
+
+def test_a_rebuilt_store_says_kept_while_the_shipped_store_holds_the_note(rig):
+    """The note couldn't be read at the first refresh after the upgrade, so
+    its legacy records stayed in the shipped store. The examiner store then
+    loses its commit point and is built again: the shipped store still holds
+    the note's records, so the line says they are kept."""
+    _legacy_install(rig)
+    _break_the_note(rig.know)
+    _refresh(rig)  # commits the examiner store, nothing new in it
+    _uncommit(rig)
+    result = _refresh(rig)
+    assert _line(result, "notes/probe-note.md").endswith(KEPT)
+    assert _shipped(rig).get("user_probe-note_0") == NOTE
+
+
+def test_a_rebuilt_store_says_an_unlistable_folder_s_notes_aren_t_searchable(rig):
+    """As for a note: no store holds the folder's records once the examiner
+    store is built again, so its line doesn't say they are kept."""
+    _legacy_install(rig)
+    assert _refresh(rig).status == "success"
+    _uncommit(rig)
+    folder = _lock_notes(rig)
+    try:
+        result = _refresh(rig)
+    finally:
+        folder.chmod(0o755)
+    line = _line(result, "notes")
+    assert "kept" not in line, line
+    assert line.endswith(FOLDER_NOT_SEARCHABLE), line
+    assert "user_probe-note_0" not in _user(rig)
+    assert "user_probe-note_0" not in _shipped(rig)
+
+
+def test_a_rebuilt_store_says_kept_while_the_shipped_store_holds_the_folder(rig):
+    """The folder couldn't be listed at the first refresh after the upgrade,
+    so the shipped store kept its notes' legacy records; built again, the
+    examiner store holds none, and the line says the shipped ones are kept."""
+    _legacy_install(rig)
+    folder = _lock_notes(rig)
+    try:
+        _refresh(rig)  # commits the examiner store, nothing new in it
+        _uncommit(rig)
+        result = _refresh(rig)
+    finally:
+        folder.chmod(0o755)
+    assert _line(result, "notes").endswith(FOLDER_KEPT)
+    assert _shipped(rig).get("user_probe-note_0") == NOTE
+
+
 def test_a_check_over_an_unopenable_known_note_names_it_and_completes(rig):
     """A check hashes each known file to find the modified ones; a note it
     can't open is named as a refresh names it, and the check completes."""
@@ -620,9 +731,10 @@ def test_a_moved_folder_s_legacy_records_are_still_cleaned_up(rig):
     _break_the_note(moved)
     result = _refresh(rig, knowledge_dir=moved)
     said = [w for w in result.warnings if w.startswith("notes/probe-note.md: ")]
-    # named as unreadable in the new place, and the warning allows for the move
-    assert said and said[0].endswith(KEPT), result.warnings
+    # named as unreadable in the new place; no store holds its records now
+    assert said and said[0].endswith(NOT_SEARCHABLE), result.warnings
     assert "user_probe-note_0" not in _shipped(rig)
+    assert "user_probe-note_0" not in _user(rig)
 
 
 def test_a_first_refresh_moves_a_readable_note_and_cleans_its_legacy_records(rig):

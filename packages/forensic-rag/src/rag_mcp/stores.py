@@ -121,8 +121,10 @@ class SyncResult:
     records_removed: int = 0
     record_count: int = 0
     committed: bool = False  # this run wrote the commit point
+    rebuilt: bool = False  # this run emptied user/ and built it again
     # (relative path, why): a file that couldn't be read, and a folder that
-    # couldn't be listed. Neither is read as empty: their records are kept.
+    # couldn't be listed. Neither is read as empty: the records the store
+    # holds for them are kept.
     unreadable: list[tuple[str, str]] = field(default_factory=list)
     unlistable: list[tuple[str, str]] = field(default_factory=list)
     untagged: list[str] = field(default_factory=list)  # a file's platform not text
@@ -169,17 +171,57 @@ KEPT_UNTIL_READ = (
     "be read."
 )
 FOLDER_KEPT = f"its files weren't read, and their records are kept, {UNLESS_MOVED}."
+# What the lines say when the sync built user/ again and the shipped store
+# holds none of the file's or folder's records: none are searchable
+NOT_SEARCHABLE_UNTIL_READ = (
+    "It isn't searchable until it can be read; it is added again then."
+)
+FOLDER_NOT_SEARCHABLE = (
+    "its files weren't read, and aren't searchable until it can be listed; "
+    "they are added again then."
+)
 
 
-def unread_lines(sync: SyncResult) -> list[str]:
+def unread_lines(sync: SyncResult, held: set[str] | None = None) -> list[str]:
     """Each file a sync couldn't read and each folder it couldn't list, with
-    why: never read as empty, so the records each one had stay in the store."""
+    why: never read as empty. A committed store keeps the records it holds for
+    each. A store this sync built again holds none, so a line says records
+    are kept only for a path in ``held`` (shipped_holds): the shipped store
+    holds records for it, which its cleanup keeps."""
+
+    def kept(rel: str) -> bool:
+        return not sync.rebuilt or rel in (held or set())
+
     return [
-        f"{rel}: not indexed: {why}. {KEPT_UNTIL_READ}" for rel, why in sync.unreadable
+        f"{rel}: not indexed: {why}. "
+        + (KEPT_UNTIL_READ if kept(rel) else NOT_SEARCHABLE_UNTIL_READ)
+        for rel, why in sync.unreadable
     ] + [
-        f"{rel}: the folder couldn't be listed ({why}); {FOLDER_KEPT}"
+        f"{rel}: the folder couldn't be listed ({why}); "
+        + (FOLDER_KEPT if kept(rel) else FOLDER_NOT_SEARCHABLE)
         for rel, why in sync.unlistable
     ]
+
+
+def shipped_holds(
+    data_dir: Path, knowledge_dir: Path, collection: Any, sync: SyncResult
+) -> set[str]:
+    """The files and folders ``sync`` couldn't read or list for which the
+    shipped store ``collection`` holds examiner records that cleanup_shipped
+    keeps: the same records, matched the same way. Only a store the sync
+    built again is asked: a committed one holds their records itself. A
+    shipped store that can't be asked can't be cleaned up either, so what it
+    holds stays: every path is named as held, as before this check."""
+    if not sync.rebuilt:
+        return set()
+    try:
+        _, bundled = _bundled_state(data_dir, knowledge_dir)
+        unplaced = _unplaced_examiner_ids(collection, bundled)
+        held = held_by_unread(collection, unplaced, knowledge_dir, sync)
+    except Exception as e:
+        logger.warning("Couldn't read the shipped store's examiner records: %s", e)
+        return {rel for rel, _ in [*sync.unreadable, *sync.unlistable]}
+    return {rel for rel, ids in held.items() if ids}
 
 
 def examiner_files(
@@ -256,6 +298,7 @@ def sync_examiner_store(
             except Exception:
                 committed = False  # its store is gone: build it again
         if not committed:
+            result.rebuilt = True
             # The commit point goes before the store is emptied, so a rebuild that
             # stops part way reads as uncommitted, in this process and the next
             (udir / "metadata.json").unlink(missing_ok=True)
@@ -449,35 +492,14 @@ def cleanup_shipped(
     if not is_committed(data_dir):
         return 0
     state_path = data_dir / "user_state.json"
-    state = read_state(state_path)
-    bundled = {
-        rel: entry
-        for rel, entry in state["files"].items()
-        if _bundled_or_unknown(knowledge_dir / rel, knowledge_dir)
-    }
+    state, bundled = _bundled_state(data_dir, knowledge_dir)
     if bundled != state["files"]:
         state["files"] = bundled
         atomic_write_json(state_path, state)
-    keep = {i for entry in bundled.values() for i in entry.get("record_ids") or []}
-    stale = [
-        i
-        for i in collection.get(include=[])["ids"]
-        if _EXAMINER_ID.match(i) and i not in keep
-    ]
-    named = [*unread.unreadable, *unread.unlistable] if unread else []
-    # both sides resolved: one folder spelled two ways (relative, "..", a
-    # link) is still one folder. A held path that won't resolve stays as
-    # spelled; a record's file that won't resolve (None) can't be placed, so
-    # it is held too: unknown, not deleted
-    held = [_resolved(knowledge_dir / rel) or knowledge_dir / rel for rel, _ in named]
-    if stale and held:  # a record's file, from its metadata
-        got = collection.get(ids=stale, include=["metadatas"])
-        files = {
-            i: _resolved(Path(m["file"]))
-            for i, m in zip(got["ids"], got["metadatas"], strict=True)
-            if (m or {}).get("file")
-        }
-        stale = [i for i in stale if i not in files or not _within(files[i], held)]
+    stale = _unplaced_examiner_ids(collection, bundled)
+    held = held_by_unread(collection, stale, knowledge_dir, unread)
+    kept = set().union(*held.values())
+    stale = [i for i in stale if i not in kept]
     if stale:
         in_user = _user_ids(data_dir)
         gone = sorted(
@@ -507,6 +529,57 @@ def cleanup_shipped(
         package_state.rename(package_state.with_name("user_state.json.migrated"))
         log(f"  Renamed {package_state} to user_state.json.migrated")
     return len(stale)
+
+
+def _bundled_state(data_dir: Path, knowledge_dir: Path) -> tuple[dict, dict]:
+    """The shipped state, and its entries for bundled files: the only files
+    it keeps once user/ is committed."""
+    state = read_state(data_dir / "user_state.json")
+    bundled = {
+        rel: entry
+        for rel, entry in state["files"].items()
+        if _bundled_or_unknown(knowledge_dir / rel, knowledge_dir)
+    }
+    return state, bundled
+
+
+def _unplaced_examiner_ids(collection: Any, bundled: dict) -> list[str]:
+    """The examiner record ids in the shipped store that no bundled file's
+    entry lists: the cleanup deletes each one no unread path holds."""
+    keep = {i for entry in bundled.values() for i in entry.get("record_ids") or []}
+    return [
+        i
+        for i in collection.get(include=[])["ids"]
+        if _EXAMINER_ID.match(i) and i not in keep
+    ]
+
+
+def held_by_unread(
+    collection: Any, ids: list[str], knowledge_dir: Path, unread: SyncResult | None
+) -> dict[str, set[str]]:
+    """For each file ``unread`` couldn't read and each folder it couldn't
+    list, the ids among ``ids`` it holds: a record whose file, from its
+    metadata, lies in it. Both sides resolved: one folder spelled two ways
+    (relative, "..", a link) is still one folder. A held path that won't
+    resolve stays as spelled; a record's file that won't resolve (None) can't
+    be placed, so every one holds it: unknown, not deleted. A record with no
+    file isn't held."""
+    named = [*unread.unreadable, *unread.unlistable] if unread else []
+    if not ids or not named:
+        return {}
+    got = collection.get(ids=list(ids), include=["metadatas"])
+    files = {
+        i: _resolved(Path(m["file"]))
+        for i, m in zip(got["ids"], got["metadatas"], strict=True)
+        if (m or {}).get("file")
+    }
+    return {
+        rel: {i for i, file in files.items() if _within(file, [path])}
+        for rel, path in (
+            (rel, _resolved(knowledge_dir / rel) or knowledge_dir / rel)
+            for rel, _ in named
+        )
+    }
 
 
 def _resolved(path: Path) -> Path | None:
