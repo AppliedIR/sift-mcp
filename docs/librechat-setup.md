@@ -94,6 +94,9 @@ On a LibreChat install that has already started once, turn off user-added
 MCP servers in the Admin Panel (see
 [Users can't add MCP servers](#users-cant-add-mcp-servers)).
 
+LibreChat connects to its MCP servers while it starts. Open it and send the
+first message once its log shows it is ready (the page loads).
+
 After merging, create a Valhuntir Investigation agent (see "Creating a Valhuntir
 Agent" below). The generated config handles standard mode. Agents mode
 requires manual setup in the UI.
