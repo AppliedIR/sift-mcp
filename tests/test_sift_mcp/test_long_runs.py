@@ -403,10 +403,12 @@ async def test_a_queued_run_that_fails_is_collected_with_its_warnings_and_id(
     tmp_path, home, short_b, monkeypatch
 ):
     from sift_common.audit import AuditOutcome, AuditWriter
+    from sift_mcp import tool_version
     from sift_mcp.exceptions import NotStartedError
 
     append = AuditWriter._append
     error = "synthetic: it didn't start"
+    version = {"installed_version": "9.9.9", "resolved_path": "/opt/stand-in/psort"}
 
     def fails(self, entry, *args, **kwargs):  # its end entry isn't written
         if entry.get("result_summary", {}).get("error") == error:
@@ -417,15 +419,19 @@ async def test_a_queued_run_that_fails_is_collected_with_its_warnings_and_id(
     raises_at_its_start(monkeypatch, NotStartedError(error))
     release = held_inputs(monkeypatch)
     monkeypatch.setattr(AuditWriter, "_append", fails)
+    monkeypatch.setattr(tool_version, "probe", lambda *a, **k: dict(version))
     point(home, make_case(tmp_path, "case-a"))
     server = create_server()
-    marker = tmp_path / "ran"
-    started = await run(server, marker_tool(tmp_path, marker))
+    started = await run(server, ["psort", "--help"])
     assert started.get("state") in ("queued", "running"), started
     release.set()
     done = await collect(server, started["run_id"], within=10)
-    assert not marker.exists()
     assert (done["success"], done["state"]) == (False, "failed")
+    # the version of the tool it would have run, and where it is
+    assert (done["tool_version"], done["resolved_path"]) == (
+        "9.9.9",
+        "/opt/stand-in/psort",
+    )
     assert done["run_id"] == started["run_id"]
     assert done["error"] == error
     # its entry wasn't written: the reply cites none and says so
