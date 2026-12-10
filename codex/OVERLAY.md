@@ -27,7 +27,11 @@ You run in Codex with Valhuntir's profile (`codex -p valhuntir`).
 - **Tool output:** pass `save_output: true` to every `run_command`, then
   search the saved file; never let raw output fill the session.
 - **Controls check:** at session start, before forensic work, run
-  `vhir setup test`. If a check fails, tell the examiner and wait.
+  `vhir setup test`. If a check fails, or it says CODEX CONTROLS OFF, tell
+  the examiner at once what is missing and wait for them to acknowledge it.
+  Then you may work, but begin every reply with one line saying this session
+  isn't running within Valhuntir's design, until the examiner says the
+  controls are fixed. Never refuse work over it.
 - **RULE ZERO** (plan, execute, track) is in forensic-mcp's server
   instructions.
 - **Approval** is the examiner's, outside this session: `vhir approve` or the

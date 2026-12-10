@@ -226,6 +226,9 @@ re-run setup-sift.sh --client=claude-code (SIFT workstation)."
 
 Do not proceed with forensic work if any guardrail check fails.
 Wait for the examiner to acknowledge the risk or fix the issue.
+Once they acknowledge it, you may work, but begin every reply with one
+line saying this session isn't running within Valhuntir's design, until
+the examiner says the controls are fixed. Never refuse work over it.
 
 ---
 

@@ -10,7 +10,7 @@ from forensic_knowledge import loader
 
 from sift_mcp.catalog import get_tool_def, list_tools_in_catalog
 from sift_mcp.environment import find_binary
-from sift_mcp.response import DISCIPLINE_REMINDERS
+from sift_mcp.response import DISCIPLINE_REMINDERS, controls_warning
 
 # Alias mapping — common artifact names to FK artifact YAML names
 ARTIFACT_ALIASES: dict[str, list[str]] = {
@@ -320,7 +320,7 @@ def suggest_tools(artifact_type: str, question: str = "") -> dict:
         }
 
     call_num = next(_suggest_counter)
-    return {
+    reply = {
         "suggestions": suggestions,
         "advisories": all_advisories,
         "corroboration": all_corroboration,
@@ -330,3 +330,7 @@ def suggest_tools(artifact_type: str, question: str = "") -> dict:
             call_num % len(DISCIPLINE_REMINDERS)
         ],
     }
+    warning = controls_warning()
+    if warning:
+        reply["controls_warning"] = warning
+    return reply

@@ -67,3 +67,21 @@ def test_the_overlay_carries_each_claude_md_only_rule(counterpart, terms):
     assert counterpart in (ROOT / "claude-code" / "full" / "CLAUDE.md").read_text()
     hits = [r for r in _rules() if all(t in r for t in terms)]
     assert hits and not [r for r in hits if re.search(r"\brm\b", r)]
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [lambda: [r for r in _rules() if r.startswith("- **Controls check")],
+     lambda: [(ROOT / "claude-code" / "full" / "CLAUDE.md").read_text()
+              .split("## Session Start", 1)[1].split("\n---", 1)[0]]],
+    ids=["codex", "claude-code"],
+)  # fmt: skip
+def test_missing_controls_are_told_acknowledged_then_repeated_never_refused(rules):
+    # one behaviour for both clients: tell at once, wait for the acknowledgement,
+    # then one line at the head of every reply; work goes on
+    (rule,) = rules()
+    said = " ".join(rule.split())
+    assert "acknowledge" in said
+    assert "begin every reply with one line" in said
+    assert "isn't running within Valhuntir's design" in said
+    assert "Never refuse work over it." in said
