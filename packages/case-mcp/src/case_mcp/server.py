@@ -1197,7 +1197,7 @@ def create_server() -> FastMCP:
         return result
 
     show_tool_replies(server, exact=("export_bundle",))  # its records are hashed
-    every_call_leaves_a_line(server, audit, _cases_root)
+    every_call_leaves_a_line(server, audit, _cases_root, makes_case=("case_init",))
     return server
 
 

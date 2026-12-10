@@ -55,8 +55,16 @@ command = "{hooks}/codex-skeptic-tools.sh"
 timeout = 10
 
 [[hooks.PostToolUse]]
-matcher = "^(Bash|apply_patch)$"
+matcher = "^(Bash|apply_patch|mcp__.+)$"
 [[hooks.PostToolUse.hooks]]
+type = "command"
+command = "{hooks}/forensic-audit.sh --client codex"
+timeout = 30
+
+# A permission prompt gets a "requested" line: the examiner was asked
+[[hooks.PermissionRequest]]
+matcher = "^(Bash|apply_patch)$"
+[[hooks.PermissionRequest.hooks]]
 type = "command"
 command = "{hooks}/forensic-audit.sh --client codex"
 timeout = 30

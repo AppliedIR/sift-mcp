@@ -25,6 +25,7 @@ from sift_common.audit import (
     CaseResolution,
     every_call_leaves_a_line,
     failed_resolution,
+    is_case,
 )
 from sift_common.defang import refang
 from sift_common.host_identity import HostLogError, update_case_meta
@@ -1335,6 +1336,8 @@ def create_server() -> FastMCP:
                     f"Valid profiles: {', '.join(sorted(PROFILES))}"
                 }
             case_dir = _resolve_case_dir(case_id)
+            if case_id and not is_case(case_dir):  # as case_status refuses it
+                raise ValueError(f"Not a Valhuntir case directory: {case_dir}")
             result = _generate(profile, case_dir, finding_ids, start_date, end_date)
             outcome = audit.record(
                 tool="generate_report",
