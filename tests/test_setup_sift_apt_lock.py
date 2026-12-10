@@ -230,6 +230,30 @@ def test_bubblewrap_and_socat_that_install_stay_quiet(tmp_path):
     assert len([ln for ln in lines if NOTICE in ln]) == 2
 
 
+EXIT = TEXT[TEXT.index("# Exit with error if smoke tests failed") :]
+
+
+def test_on_macos_bubblewrap_and_socat_that_wont_install_are_warnings_only(tmp_path):
+    # the installer lets macOS through with a warning: bubblewrap and socat that
+    # don't install stay warnings there, as before, and the install exits 0
+    body = "\n".join(
+        [
+            "PLATFORM=Darwin",
+            *(top_level(f"{v}_FAILED") for v in ("BWRAP", "SOCAT", "JOIN", "WIN_JOIN")),
+            BWRAP_SOCAT,
+            FAILED_SUMMARY,
+            'echo "errors=$INSTALL_ERRORS"',
+            EXIT,
+        ]
+    )
+    rc, lines = _run(tmp_path, body, rc=100, say=_apt_lines(3))
+    assert not [ln for ln in lines if ln.startswith("[ERROR] ")], lines
+    assert "errors=0" in lines, lines
+    assert rc == 0, lines
+    warns = [ln for ln in lines if ln.startswith("[WARN] Could not install")]
+    assert len(warns) == 2 and "bubblewrap" in warns[0] and "socat" in warns[1], lines
+
+
 def test_without_bwrap_the_sandbox_test_says_it_was_skipped_and_l9_is_off(tmp_path):
     body = 'ok(){ echo "[OK] $*"; }\n' + SANDBOX + "\n"
     rc, lines = _run(tmp_path, body)
