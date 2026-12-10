@@ -443,6 +443,37 @@ def test_a_tool_with_no_unzip_to_open_its_zip_says_unzip_is_missing(box):
     assert not [c for c in box.calls() if c.startswith("curl")]
 
 
+def test_when_unzip_wont_install_a_dll_without_its_wrapper_still_gets_it(box):
+    # RECmd needs only its wrapper, PECmd a download: only PECmd is skipped
+    box.place_sift([t for t in TOOLS if t != "PECmd"])
+    for w in ("RECmd", "recmd"):
+        (box.bin / w).unlink()
+    box.without("unzip")
+    (box.state / "apt-no-unzip").touch()
+    lines = box.run()
+    assert APT_UNZIP in box.calls()
+    assert (
+        "[ERROR] Eric Zimmerman's tools come as zips, and unzip didn't install:"
+        " E: Unable to locate package unzip"
+    ) in lines
+    assert f"[OK] RECmd: {_dll(box.opt, 'RECmd')}" in lines
+    assert (box.bin / "recmd").read_text() == WRAPPER.format(_dll(box.opt, "RECmd"))
+    assert "[ERROR] PECmd: unzip isn't installed (sudo apt install unzip)" in lines
+    assert lines[-2:] == ["failed= PECmd", "errors=1"]
+    assert not [c for c in box.calls() if c.startswith("curl")]
+
+
+def test_without_unzip_a_missing_wrapper_alone_never_asks_apt_for_it(box):
+    # nothing to download, so nothing to unzip: the run is the one unzip never mattered to
+    box.place_sift()
+    for w in ("RECmd", "recmd"):
+        (box.bin / w).unlink()
+    box.without("unzip")
+    (box.state / "apt-no-unzip").touch()
+    assert box.run() == ["=== Eric Zimmerman's Tools ===", *_ask_ok("RECmd", box)]
+    assert not [c for c in box.calls() if c.startswith("apt-get")]
+
+
 LOCK_LINE = (
     "E: Could not get lock /var/lib/dpkg/lock-frontend. "
     "It is held by process 4566 (unattended-upgr)"

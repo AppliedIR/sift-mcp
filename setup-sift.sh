@@ -1717,7 +1717,9 @@ if [[ "$PLATFORM" == "Linux" && -n "$EZ_MISSING" ]]; then
             apt_install dotnet-runtime-10.0 || EZ_APT_FAILED=$(failure_reason "$APT_OUT" "apt exited $APT_RC")
         fi
         EZ_UNZIP_FAILED=""
-        if [[ -z "$EZ_APT_FAILED" ]] && ez_net10 && ! command -v unzip &>/dev/null; then
+        EZ_DOWNLOADS=""  # the missing tools with no .dll: only these need unzip
+        for ez_t in $EZ_MISSING; do ez_dll "$ez_t" >/dev/null || EZ_DOWNLOADS+=" $ez_t"; done
+        if [[ -z "$EZ_APT_FAILED" && -n "$EZ_DOWNLOADS" ]] && ez_net10 && ! command -v unzip &>/dev/null; then
             info "Installing unzip (the tools come as zips; requires sudo)..."
             if apt_install unzip; then
                 ok "unzip installed"
@@ -1731,11 +1733,11 @@ if [[ "$PLATFORM" == "Linux" && -n "$EZ_MISSING" ]]; then
         elif ! ez_net10; then
             EZ_FAILED=$EZ_MISSING
             err "Eric Zimmerman's tools need .NET 10, and dotnet-runtime-10.0 didn't install (SIFT's apt sources carry it: the dotnet/backports PPA)"
-        elif [[ -n "$EZ_UNZIP_FAILED" ]]; then
-            EZ_FAILED=$EZ_MISSING
-            err "Eric Zimmerman's tools come as zips, and unzip didn't install: $EZ_UNZIP_FAILED"
-            echo "  Install manually: sudo apt install unzip"
         else
+            if [[ -n "$EZ_UNZIP_FAILED" ]]; then  # tools with a .dll still get their wrappers
+                err "Eric Zimmerman's tools come as zips, and unzip didn't install: $EZ_UNZIP_FAILED"
+                echo "  Install manually: sudo apt install unzip"
+            fi
             EZ_TMP=$(mktemp -d)
             for ez_t in $EZ_MISSING; do
                 if EZ_OUT=$(ez_install "$ez_t" "$EZ_TMP"); then ok "$ez_t: $EZ_OUT"; else err "$ez_t: $EZ_OUT"; EZ_FAILED+=" $ez_t"; fi
