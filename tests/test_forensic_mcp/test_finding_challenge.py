@@ -838,3 +838,95 @@ def test_a_check_whose_result_is_not_text_is_stored_as_not_run(case, result_valu
     check = _stored(case, result)["challenged"]["checks"][0]
     assert check["result"] == "not run"
     assert check["reason"].startswith("malformed check: result")
+
+
+# --- a check's ids from another audit file ----------------------------------
+#
+# Only the evidence backends' own audit files count as a re-run, on purpose.
+# An id from another audit file is named for what it is, never as unverified.
+
+RAG = "rag-tester-20261007-006"  # a knowledge search
+CASE_NOTE = "case-tester-20261007-007"  # a case record call
+
+
+def _not_a_rerun(aid: str, server: str, kind: str) -> str:
+    return (
+        f"audit id {aid} is a {server} call ({kind}), not a run of an evidence "
+        "tool: it can't count as a re-run"
+    )
+
+
+def _write_other_calls(case: Path) -> None:
+    with open(case / "audit" / "forensic-rag-mcp.jsonl", "w") as f:
+        f.write(json.dumps({"audit_id": RAG, "mcp": "forensic-rag-mcp",
+                            "tool": "search_knowledge", "source": "mcp_server"}) + "\n")  # fmt: skip
+    with open(case / "audit" / "case-mcp.jsonl", "a") as f:
+        f.write(json.dumps({"audit_id": CASE_NOTE, "mcp": "case-mcp",
+                            "tool": "case_status", "source": "mcp_server"}) + "\n")  # fmt: skip
+
+
+def _one_check(case: Path, ids: list[str]) -> dict:
+    challenged = {"outcome": "stands", "checks": [
+        {"name": "re-run", "result": "consistent", "audit_ids": ids}]}  # fmt: skip
+    return _stored(case, _record({**FINDING, "challenged": challenged}))["challenged"]
+
+
+@pytest.mark.parametrize(
+    "ids, reason",
+    [([RAG], _not_a_rerun(RAG, "forensic-rag-mcp", "knowledge search")),
+     ([CASE_NOTE], _not_a_rerun(CASE_NOTE, "case-mcp", "case record")),
+     ([RAG, ELSEWHERE], _not_a_rerun(RAG, "forensic-rag-mcp", "knowledge search")
+      + f"; unverified audit id: {ELSEWHERE}")],
+    ids=["knowledge search", "case record", "with one found nowhere"],
+)  # fmt: skip
+def test_a_check_citing_another_server_s_call_names_it_never_unverified(
+    case, ids, reason
+):
+    _write_other_calls(case)
+    marker = _one_check(case, ids)
+    assert marker["checks"][0]["result"] == "not run"
+    assert marker["checks"][0]["reason"] == reason
+
+
+def test_a_check_citing_an_id_found_nowhere_keeps_unverified(case):
+    _write_other_calls(case)
+    marker = _one_check(case, [ELSEWHERE])
+    assert marker["checks"][0]["reason"] == f"unverified audit id: {ELSEWHERE}"
+
+
+def test_a_check_citing_an_evidence_backend_id_is_still_graded(case):
+    _write_other_calls(case)
+    marker = _one_check(case, [SKEPTIC])
+    assert marker["outcome"] == "stands"
+    assert marker["checks"][0]["result"] == "consistent"
+    assert marker["checks"][0]["audit_ids"] == [SKEPTIC]
+
+
+# --- get_actions returns the record_action notes ----------------------------
+
+NO_NOTES = (
+    "Return the action notes recorded with record_action. Tool calls are in "
+    "the audit trail: see case-mcp audit_summary."
+)
+
+
+def _get_actions() -> str:
+    r = asyncio.run(create_server().call_tool("get_actions", {}))
+    r = r[0] if isinstance(r, tuple) else r
+    return "\n".join(c.text for c in r)
+
+
+def test_get_actions_says_where_the_tool_calls_are():
+    tool = create_server()._tool_manager.get_tool("get_actions")
+    assert " ".join(tool.description.split()) == NO_NOTES
+
+
+def test_get_actions_with_no_notes_says_so_instead_of_an_empty_list(case):
+    assert _get_actions() == NO_NOTES
+
+
+def test_get_actions_returns_a_recorded_note(case):
+    fmanager.CaseManager().record_action("pulled the USB timeline by hand")
+    text = _get_actions()
+    assert "pulled the USB timeline by hand" in text
+    assert NO_NOTES not in text
