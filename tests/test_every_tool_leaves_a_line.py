@@ -761,3 +761,68 @@ def test_an_mcp_call_and_a_bash_command_with_no_case_are_two_actions(
         (f"hook-{client}", "Bash", None),
     ], said
     assert notice(home).startswith("2 actions were recorded outside any case"), said
+
+
+# sift-mcp's tools, each with arguments that run it harmlessly
+SIFT_ARGS = {
+    "run_command": {"command": ["true"], "purpose": "no-case line check"},
+    "get_tool_help": {"tool_name": "probe"},
+    "suggest_tools": {"artifact_type": "probe"},
+    "get_sift_run": {"run_id": "none", "wait": 0},
+}
+# The tools whose server writes its own line in no-case-audit.jsonl when
+# called with no case. vhir's no-case notice skips the hook's line for these
+# (vhir_cli/no_case_audit.py SERVERS and TOOLS), so each action counts once.
+SERVER_NO_CASE_LINES = {
+    "forensic-mcp": {"add_todo", "complete_todo", "get_actions", "get_findings",
+                     "get_investigation_framework", "get_timeline", "list_todos",
+                     "record_finding", "record_timeline_event", "update_todo"},
+    "case-mcp": {"audit_summary", "backup_case", "case_activate", "case_status",
+                 "evidence_list", "evidence_register", "evidence_verify",
+                 "export_bundle", "import_bundle", "log_external_action",
+                 "log_reasoning", "open_case_dashboard", "prepare_host_list",
+                 "record_action"},
+    "report-mcp": {"generate_report", "get_case_metadata", "list_reports",
+                   "save_report", "set_case_metadata"},
+    "sift-mcp": {"get_sift_run"},
+}  # fmt: skip
+
+
+def test_the_tools_that_write_their_own_no_case_line_are_these(no_case, monkeypatch):
+    """Every tool of the four servers, called with no case: the tools whose
+    server writes its own no-case line are SERVER_NO_CASE_LINES, and vhir's
+    notice skips the hook's line for each of them (it counts the server's)."""
+    from vhir_cli import no_case_audit
+
+    found: dict[str, set[str]] = {}
+    for server, s in _servers().items():
+        for tool in s._tool_manager.list_tools():
+            args = SIFT_ARGS.get(tool.name, {}) if server == "sift-mcp" else None
+
+            def call(tool=tool, args=args):
+                try:
+                    reply = tool.fn(**(_required_args(tool) if args is None else args))
+                    return asyncio.run(reply) if inspect.iscoroutine(reply) else reply
+                except Exception as exc:  # a refusal raised still leaves its line
+                    return {"error": f"{type(exc).__name__}: {exc}"}
+
+            _, lines = _lookups_after(call)
+            if any(e["_in"] == "no-case" and e["source"] == server for e in lines):
+                found.setdefault(server, set()).add(tool.name)
+            # no case for the next call, whatever this one set up (case_init)
+            (Path.home() / ".vhir" / "active_case").unlink(missing_ok=True)
+            monkeypatch.delenv("VHIR_CASE_DIR", raising=False)
+    assert found == SERVER_NO_CASE_LINES, (
+        "The tools that write their own no-case line changed: update "
+        "SERVER_NO_CASE_LINES here and vhir's exclusion list with it "
+        "(vhir_cli/no_case_audit.py SERVERS and TOOLS), or the notice "
+        f"counts an action twice or not at all. Found: {found}"
+    )
+    skipped = [f"mcp__{s}__{t}" for s, ts in found.items() for t in ts
+               if not no_case_audit._servers_line_counts(f"mcp__{s}__{t}")]  # fmt: skip
+    assert skipped == [], f"vhir's no_case_audit.py counts these twice: {skipped}"
+    for t in SIFT_ARGS.keys() - SERVER_NO_CASE_LINES["sift-mcp"]:
+        assert not no_case_audit._servers_line_counts(f"mcp__sift-mcp__{t}"), (
+            f"vhir's no_case_audit.py skips mcp__sift-mcp__{t}'s hook line, "
+            "but sift-mcp writes none: that action counts as 0"
+        )
