@@ -504,9 +504,8 @@ def every_call_leaves_a_line(
     when it names a case (case_id, under the server's `cases_root()`) that
     is no case, whether or not one is active; or else when its server
     resolves no case (refused before it reached its case, or with no case to
-    write to). A call in a case that wrote no line is left as it is. Call it
-    once, after the last tool registers; this reads FastMCP internals
-    (mcp<2), as close_tool_arguments."""
+    write to). Call it once, after the last tool registers; this reads
+    FastMCP internals (mcp<2), as close_tool_arguments."""
     for tool in server._tool_manager.list_tools():
         tool.fn = _leaves_a_line(tool.fn, tool.name, tool.is_async, audit, cases_root)
 

@@ -2,7 +2,8 @@
 line: one in the case audit (the server's AuditWriter: audit.record or
 audit.log), or, for a read that records nothing in the case, one in
 ~/.vhir/logs/lookups.jsonl naming the case (sift-common's log_lookup,
-through the server's _lookup). vhir's audit summary matches the AI client's
+through the server's _lookup). A line with no case is in
+~/.vhir/logs/no-case-audit.jsonl, but a reference lookup's (lookups.jsonl). vhir's audit summary matches the AI client's
 line for a call to one of those; a tool with neither would read as a call
 that never reached its server.
 
@@ -117,6 +118,8 @@ READS = [
     ("report-mcp", "list_profiles"),
     ("report-mcp", "list_reports"),
 ]
+# Those that read a case's data: with no case, their line is a no-case line
+CASE_READS = {t for _, t in READS} - {"case_list", "list_profiles"}
 
 
 def _new_case(cases: Path, name: str) -> Path:
@@ -144,12 +147,22 @@ def cases(tmp_path, monkeypatch):
     return seven, eight
 
 
+LOGS = {"lookups": "lookups.jsonl", "no-case": "no-case-audit.jsonl"}
+
+
 def _lookups_after(call):
-    """The lookups lines `call` adds (the log is the suite's HOME's)."""
-    log = Path.home() / ".vhir" / "logs" / "lookups.jsonl"
-    before = len(log.read_text().splitlines()) if log.exists() else 0
+    """The lines `call` adds to ~/.vhir/logs (the suite's HOME's), from
+    both logs, each with "_in": the log it is in."""
+    logs = {k: Path.home() / ".vhir" / "logs" / v for k, v in LOGS.items()}
+    before = {k: len(p.read_text().splitlines()) if p.exists() else 0
+              for k, p in logs.items()}  # fmt: skip
     reply = call()
-    lines = [json.loads(x) for x in log.read_text().splitlines()[before:]]
+    lines = [
+        json.loads(x) | {"_in": k}
+        for k, p in logs.items()
+        if p.exists()
+        for x in p.read_text().splitlines()[before[k] :]
+    ]
     return reply, lines
 
 
@@ -177,8 +190,8 @@ def test_a_read_writes_its_lookup_line_naming_its_servers_case(
     reply, lines = _lookups_after(tool.fn)
     assert not _errored(reply), reply  # the read itself, not its error path
     assert Path(s._audit.resolve().path).name == "INC-7"
-    assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
-        (server, name, "INC-7")
+    assert [(e["source"], e["lookup"], e["case"], e["_in"]) for e in lines] == [
+        (server, name, "INC-7", "lookups")
     ], lines
 
 
@@ -261,7 +274,8 @@ def test_a_report_made_from_a_named_case_is_recorded_in_that_case(cases):
 def test_a_report_from_a_folder_that_is_no_case_leaves_a_no_case_line(cases):
     """generate_report(case_id=X), X a folder with no CASE.yaml: no case
     audit line can be written (the reply says so), so its line is in the
-    no-case log (lookups.jsonl, case null), naming X; none in any case."""
+    no-case log (no-case-audit.jsonl, case null), naming X; none in any
+    case."""
     seven, eight = cases
     (seven.parent / "NOT-A-CASE").mkdir()
     s = _servers()["report-mcp"]
@@ -269,8 +283,8 @@ def test_a_report_from_a_folder_that_is_no_case_leaves_a_no_case_line(cases):
     reply, lines = _lookups_after(lambda: tool.fn(case_id="NOT-A-CASE"))
     assert "not recorded" in reply.get("warning", ""), reply  # the examiner's warning
     assert [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
-             e["args"]["case_id"]) for e in lines] == [
-        ("report-mcp", "generate_report", None, "case_gone", "NOT-A-CASE")
+             e["args"]["case_id"], e["_in"]) for e in lines] == [
+        ("report-mcp", "generate_report", None, "case_gone", "NOT-A-CASE", "no-case")
     ], lines  # fmt: skip
     assert _audit_lines(seven, "report-mcp") == _audit_lines(eight, "report-mcp") == []
 
@@ -304,10 +318,10 @@ def test_a_report_from_an_active_folder_that_is_no_case_names_it(
     tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
     reply, lines = _lookups_after(tool.fn)
     said = [(e["lookup"], e["case"], e.get("not_recorded"), e["args"]["case_id"],
-             e.get("not_a_case")) for e in lines]  # fmt: skip
-    assert said == [("generate_report", None, "case_gone", "", str(folder))], (
-        lines, reply
-    )  # fmt: skip
+             e.get("not_a_case"), e["_in"]) for e in lines]  # fmt: skip
+    assert said == [
+        ("generate_report", None, "case_gone", "", str(folder), "no-case")
+    ], (lines, reply)  # fmt: skip
     assert _audit_lines(eight, "report-mcp") == []
 
 
@@ -343,8 +357,9 @@ def test_a_failed_case_resolution_keeps_its_kind_never_the_env_case(
     s = _servers()[server]
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
     reply, lines = _lookups_after(lambda: tool.fn(**args))
-    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded")) for e in lines]
-    assert said == [(server, name, None, "case_gone")], lines
+    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"), e["_in"])
+            for e in lines]  # fmt: skip
+    assert said == [(server, name, None, "case_gone", "no-case")], lines
     assert s._audit.resolve().outcome == "case_gone"
     if name in RECORDERS:
         assert "not recorded: bad/.. is no longer a case" in str(reply), reply
@@ -410,8 +425,8 @@ def test_a_failed_write_in_a_real_case_says_write_failed(
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
     reply, lines = _lookups_after(lambda: tool.fn(**args))
     said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
-             e.get("active_case")) for e in lines]  # fmt: skip
-    assert said == [(server, name, None, "write_failed", "INC-7")], lines
+             e.get("active_case"), e["_in"]) for e in lines]  # fmt: skip
+    assert said == [(server, name, None, "write_failed", "INC-7", "no-case")], lines
     assert "not recorded" in str(reply), reply
     assert not (eight / "audit" / f"{server}.jsonl").exists()
 
@@ -456,9 +471,10 @@ def _no_case_tools():
 @pytest.mark.parametrize(("server", "name"), _no_case_tools())
 def test_a_call_with_no_case_leaves_exactly_one_line(no_case, server, name):
     """With no case, each tool called with its required arguments (refused
-    or not) leaves exactly one line: in the no-case log, case null; a call
-    due a case entry says no_case, and a refused one why. case_init's line is
-    in the case it made."""
+    or not) leaves exactly one line, case null: in the no-case log
+    (no-case-audit.jsonl), never in lookups.jsonl, unless it is a reference
+    lookup (lookups.jsonl's own lines). A call due a case entry says
+    no_case, and a refused one why. case_init's line is in the case it made."""
     s = _servers()[server]
     tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
 
@@ -480,6 +496,8 @@ def test_a_call_with_no_case_leaves_exactly_one_line(no_case, server, name):
     assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
         (server, name, None)
     ], lines
+    reference = "not_recorded" not in lines[0] and name not in CASE_READS
+    assert lines[0]["_in"] == ("lookups" if reference else "no-case"), lines
     if "not_recorded" in lines[0]:  # not a read: a case entry was due
         named = "case_id" in _required_args(tool)  # a case that doesn't exist
         assert lines[0]["not_recorded"] == ("case_gone" if named else "no_case")
@@ -495,9 +513,11 @@ def test_a_refused_report_with_no_case_leaves_its_no_case_line(no_case):
     reply, lines = _lookups_after(tool.fn)
     why = "No active case. Use case_init or case_activate first."
     assert reply == {"error": why}
-    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"), e.get("refused"))
-            for e in lines]  # fmt: skip
-    assert said == [("report-mcp", "generate_report", None, "no_case", why)], lines
+    said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"), e.get("refused"),
+             e["_in"]) for e in lines]  # fmt: skip
+    assert said == [
+        ("report-mcp", "generate_report", None, "no_case", why, "no-case")
+    ], lines
 
 
 def test_a_refusal_raised_with_no_case_leaves_its_line(no_case):
@@ -505,14 +525,16 @@ def test_a_refusal_raised_with_no_case_leaves_its_line(no_case):
     still leaves the call's one line, with the exception as its reason."""
     s = _servers()["forensic-mcp"]
     tool = {t.name: t for t in s._tool_manager.list_tools()}["record_timeline_event"]
-    log = Path.home() / ".vhir" / "logs" / "lookups.jsonl"
-    before = len(log.read_text().splitlines()) if log.exists() else 0
-    with pytest.raises(ValueError, match="analyst_override exceeds"):
-        tool.fn(event={}, analyst_override="x" * 100_000)
-    lines = [json.loads(x) for x in log.read_text().splitlines()[before:]]
-    assert [(e["lookup"], e["case"], e.get("not_recorded")) for e in lines] == [
-        ("record_timeline_event", None, "no_case")
-    ], lines
+
+    def call():
+        with pytest.raises(ValueError, match="analyst_override exceeds"):
+            tool.fn(event={}, analyst_override="x" * 100_000)
+
+    _, lines = _lookups_after(call)
+    assert [(e["lookup"], e["case"], e.get("not_recorded"), e["_in"])
+            for e in lines] == [
+        ("record_timeline_event", None, "no_case", "no-case")
+    ], lines  # fmt: skip
     assert lines[0]["refused"].startswith("ValueError: analyst_override exceeds")
 
 
@@ -558,10 +580,12 @@ def test_a_call_naming_no_case_leaves_one_no_case_line(
     reply, lines = _lookups_after(lambda: tool.fn(**args))
     assert _errored(reply) and "nope" in reply["error"], reply
     said = [(e["source"], e["lookup"], e["case"], e.get("not_recorded"),
-             e["args"]["case_id"], e.get("active_case")) for e in lines]  # fmt: skip
+             e["args"]["case_id"], e.get("active_case"), e["_in"])
+            for e in lines]  # fmt: skip
     assert said == [
-        (server, name, None, "case_gone", "nope", "INC-7" if active else None)
-    ], lines
+        (server, name, None, "case_gone", "nope", "INC-7" if active else None,
+         "no-case")
+    ], lines  # fmt: skip
     assert lines[0]["refused"] == reply["error"]
     assert lines[0]["not_a_case"] == str(seven.parent / "nope")
     assert _audit_lines(seven, server) == []
@@ -584,11 +608,11 @@ def test_vhir_s_summary_counts_a_refused_named_case_call_as_not_recorded(
     s = _servers()["report-mcp"]
     tool = {t.name: t for t in s._tool_manager.list_tools()}["generate_report"]
     _, lines = _lookups_after(lambda: tool.fn(case_id="nope"))
-    home = tmp_path / "vhir-home"  # this call's lines only: the suite's log is shared
+    home = tmp_path / "vhir-home"  # this call's lines only: the suite's logs are shared
     (home / ".vhir" / "logs").mkdir(parents=True)
-    (home / ".vhir" / "logs" / "lookups.jsonl").write_text(
-        "".join(json.dumps(e) + "\n" for e in lines)
-    )
+    for e in lines:  # each into the log it was written to
+        with open(home / ".vhir" / "logs" / LOGS[e.pop("_in")], "a") as f:
+            f.write(json.dumps(e) + "\n")
     monkeypatch.setenv("HOME", str(home))
     summary = audit_summary_data(seven)
     assert (summary["not_recorded_entries"], summary["client_only_entries"]) == (1, 0)
@@ -615,6 +639,68 @@ def test_each_poll_of_a_sift_run_writes_its_lookup_line(cases, monkeypatch, diff
     assert expected == ("INC-8" if differ else "INC-7")
     for _ in range(2):
         _, lines = _lookups_after(lambda: asyncio.run(tool.fn(run_id="none", wait=0)))
-        assert [(e["source"], e["lookup"], e["case"]) for e in lines] == [
-            ("sift-mcp", "get_sift_run", expected)
+        assert [(e["source"], e["lookup"], e["case"], e["_in"]) for e in lines] == [
+            ("sift-mcp", "get_sift_run", expected, "lookups")
         ], lines
+
+
+# A call per server that reads a case's data, made with no case
+NO_CASE_READS = [
+    ("forensic-mcp", "get_findings", {}),
+    ("case-mcp", "case_status", {}),
+    ("report-mcp", "get_case_metadata", {}),
+    ("sift-mcp", "get_sift_run", {"run_id": "none", "wait": 0}),
+]
+
+
+@pytest.mark.parametrize(
+    ("server", "name", "args"),
+    NO_CASE_READS,
+    ids=[f"{s}:{t}" for s, t, _ in NO_CASE_READS],
+)
+def test_a_server_call_with_no_case_lands_in_the_no_case_log_only(
+    no_case, server, name, args
+):
+    """With no case, a server's line for the call is in no-case-audit.jsonl
+    (case null), and nothing is added to lookups.jsonl."""
+    s = _servers()[server]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+
+    def call():
+        reply = tool.fn(**args)
+        return asyncio.run(reply) if inspect.iscoroutine(reply) else reply
+
+    _, lines = _lookups_after(call)
+    assert [(e["source"], e["lookup"], e["case"], e["_in"]) for e in lines] == [
+        (server, name, None, "no-case")
+    ], lines
+
+
+# A reference lookup per server (no case entry by design)
+REFERENCE = [
+    ("forensic-mcp", "get_rules"),
+    ("case-mcp", "case_list"),
+    ("report-mcp", "list_profiles"),
+    ("sift-mcp", "list_available_tools"),
+]
+
+
+@pytest.mark.parametrize(
+    ("server", "name"), REFERENCE, ids=[f"{s}:{t}" for s, t in REFERENCE]
+)
+def test_a_reference_lookup_in_a_case_stays_in_the_lookups_log_only(
+    cases, server, name
+):
+    """In a case (INC-7), a reference lookup's line names the case and is in
+    lookups.jsonl only, as before: nothing in the no-case log."""
+    s = _servers()[server]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}[name]
+
+    def call():
+        reply = tool.fn()
+        return asyncio.run(reply) if inspect.iscoroutine(reply) else reply
+
+    _, lines = _lookups_after(call)
+    assert [(e["source"], e["lookup"], e["case"], e["_in"]) for e in lines] == [
+        (server, name, "INC-7", "lookups")
+    ], lines

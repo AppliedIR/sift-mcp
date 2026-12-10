@@ -1294,10 +1294,11 @@ def create_server() -> FastMCP:
 
     server._audit = audit
 
-    def _lookup(name: str, args: dict | None = None) -> None:
-        """A read with no case audit entry, in ~/.vhir/logs/lookups.jsonl,
-        naming the case the tools act on and this server's audit goes to."""
-        log_lookup("report-mcp", name, args, _audit_case_dir)
+    def _lookup(name: str, args: dict | None = None, case_read: bool = True) -> None:
+        """A read with no case audit entry, naming the case the tools act on
+        and this server's audit goes to (sift-common's log_lookup: a read of
+        a case's data, `case_read`, with no case goes to the no-case log)."""
+        log_lookup("report-mcp", name, args, _audit_case_dir, case_read=case_read)
 
     # ------------------------------------------------------------------
     # Tool 1: generate_report
@@ -1469,7 +1470,7 @@ def create_server() -> FastMCP:
     def list_profiles() -> dict:
         """List available report profiles with descriptions and
         Zeltser tool mappings."""
-        _lookup("list_profiles")
+        _lookup("list_profiles", case_read=False)  # a reference: the profiles
         profiles = []
         for name, profile in PROFILES.items():
             profiles.append(

@@ -388,7 +388,7 @@ def create_server() -> FastMCP:
         # a poll writes no case line (the run's own line is run_command's): a
         # lookup line names the case, once per poll
         log_lookup("sift-mcp", "get_sift_run", {"run_id": run_id, "wait": wait},
-                   lambda: case or None)  # fmt: skip
+                   lambda: case or None, case_read=True)  # fmt: skip
         return await runs.poll(run_id, case, wait)
 
     def run_body(

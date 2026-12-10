@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+LOOKUPS_LOG = "lookups.jsonl"  # in ~/.vhir/logs: reference lookups, and reads in a case
+NO_CASE_LOG = "no-case-audit.jsonl"  # in ~/.vhir/logs: every other line with no case
 _ARG_CHARS = 120  # each string argument in lookups.jsonl
 _REFUSED_CHARS = 400  # a refused call's reason in lookups.jsonl
 
@@ -127,11 +129,19 @@ def log_lookup(
     case_dir_resolver: Callable[[], Any] | None = None,
     refused: str = "",
     active_case: str = "",
+    case_read: bool = False,
 ) -> None:
-    """One line in ~/.vhir/logs/lookups.jsonl for a reference lookup that
-    has no case audit entry, or a call recorded in no case: the time, the writer, the tool, the active case's
-    name and the scalar arguments (each string cut). Outside every case, so
-    never exported. Never raises: a failure is an oplog warning.
+    """One line for a call with no case audit entry: the time, the writer,
+    the tool, the active case's name and the scalar arguments (each string
+    cut). Outside every case, so never exported. Never raises: a failure is
+    an oplog warning.
+
+    Where: ~/.vhir/logs/lookups.jsonl for a reference lookup (no case entry
+    by design), naming its case, or null with none; and for a read of a
+    case's data (`case_read`) that names its case. Every other line with no
+    case (a read of a case's data, a failure or a refusal: one with a kind
+    in "not_recorded") goes to ~/.vhir/logs/no-case-audit.jsonl, where the
+    audit hook writes its own lines with no case. Each file 0600.
 
     The case is chosen as the writer's AuditWriter chooses it: its own case
     resolver first (the one it passes here), then VHIR_CASE_DIR, then the
@@ -142,8 +152,9 @@ def log_lookup(
     the folder (or case id) that is no case. Its None falls through. `refused`:
     why the call was refused, kept on the line (cut). `active_case`: for a
     line in no case, the case active when the call was made (the case the AI
-    client's own line of it is in), so vhir's summary of that case can say
-    the call was not recorded rather than client-side only."""
+    client's own line of it is in), so vhir's summary of that case can count
+    the call as one its server refused or couldn't write, not client-side
+    only."""
     try:
         from sift_common import resolve_case_dir
         from sift_common.audit import CaseResolution, line_written
@@ -178,7 +189,9 @@ def log_lookup(
             line["refused"] = refused[:_REFUSED_CHARS]
         if active_case and failed:
             line["active_case"] = active_case
-        path = Path.home() / ".vhir" / "logs" / "lookups.jsonl"
+        no_case = case is None and (failed or case_read)
+        name = NO_CASE_LOG if no_case else LOOKUPS_LOG
+        path = Path.home() / ".vhir" / "logs" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:

@@ -291,10 +291,11 @@ def create_server() -> FastMCP:
 
     server._audit = audit
 
-    def _lookup(name: str, args: dict | None = None) -> None:
-        """A read with no case audit entry, in ~/.vhir/logs/lookups.jsonl,
-        naming the case this server's audit would go to."""
-        log_lookup("case-mcp", name, args, _audit_case_dir)
+    def _lookup(name: str, args: dict | None = None, case_read: bool = True) -> None:
+        """A read with no case audit entry, naming the case this server's
+        audit would go to (sift-common's log_lookup: a read of a case's data,
+        `case_read`, with no case goes to the no-case log)."""
+        log_lookup("case-mcp", name, args, _audit_case_dir, case_read=case_read)
 
     # ------------------------------------------------------------------
     # Tool 1: case_init (CONFIRM)
@@ -462,7 +463,7 @@ def create_server() -> FastMCP:
     def case_list() -> dict:
         """List all cases in the cases directory with their status
         (open/closed) and whether each is the active case."""
-        _lookup("case_list")
+        _lookup("case_list", case_read=False)  # a reference: the cases there are
         try:
             result = _case_list_data()
             return result
