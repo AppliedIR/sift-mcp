@@ -77,17 +77,15 @@ FLAG_AI_ONLY = "named only by an argument, a file name or a file the AI can writ
 FLAG_SHARED = "shared by more than one machine (a template or clone name?)"
 FLAG_NOT_LISTED = "not on the host list"
 # On the list by spelling, but only by names that never confirm a machine:
-# the text names the kinds present.
-FLAG_LISTED_AI_ONLY = (
-    "on the host list, but named only by evidence the AI registered: "
-    "confirm it yourself"
-)
-FLAG_LISTED_FOLDER_ONLY = (
-    "on the host list, but named only by a folder name: confirm it yourself"
-)
-FLAG_LISTED_FOLDER_AND_AI = (
-    "on the host list, but named only by a folder name and evidence the AI "
-    "registered: confirm it yourself"
+# the text names each origin present, in this order (listed_only_by).
+FLAG_LISTED_PREFIX = "on the host list, but named only by "
+FLAG_LISTED_SUFFIX = ": confirm it yourself"
+LISTED_BY = (
+    (hi.FOLDER, "a folder name"),
+    (ARGUMENT, "the run's host argument"),
+    ("file-name", "a file name"),
+    ("unregistered", "an unregistered file"),
+    ("ai", "evidence the AI registered"),
 )
 FLAG_NEAR = "a near spelling of another name"
 
@@ -654,26 +652,25 @@ def _match_entries(g, ps, pairs, entries, state=None) -> list[dict]:
 
 def _unmatched_flag(ps, pairs, entries, state) -> str:
     """Why a group matched no list entry: none of its evidence's names is on
-    the list by spelling, or the ones that are can't confirm it, being a
-    folder name or evidence the AI registered: the flag names which. A name
-    marked not a host doesn't count, nor the list's own names."""
-    kinds = set()
+    the list by spelling, or the ones that are can't confirm it: the flag
+    names the origins of those. A name marked not a host doesn't count, nor
+    the list's own names."""
+    origins: set[str] = set()
     for p in ps:
         if p[0] == LIST_UNIT or _not_a_host(state, p):
             continue
-        if not list_matches(p[1], entries):
-            continue
-        if pairs[p].folder:
-            kinds.add(hi.FOLDER)
-        if pairs[p].origins & AI_ORIGINS:
-            kinds.add("ai")
-    if kinds == {"ai"}:
-        return FLAG_LISTED_AI_ONLY
-    if kinds == {hi.FOLDER}:
-        return FLAG_LISTED_FOLDER_ONLY
-    if kinds:
-        return FLAG_LISTED_FOLDER_AND_AI
-    return FLAG_NOT_LISTED
+        if list_matches(p[1], entries):
+            origins |= pairs[p].origins
+    return listed_only_by(origins) or FLAG_NOT_LISTED
+
+
+def listed_only_by(origins) -> str:
+    """The flag for a name on the host list only by these origins: each one
+    present, joined with "and"; "" when none of them has a phrase."""
+    named = [text for origin, text in LISTED_BY if origin in origins]
+    if not named:
+        return ""
+    return FLAG_LISTED_PREFIX + " and ".join(named) + FLAG_LISTED_SUFFIX
 
 
 def _list_conflicts(groups: list[Group], pairs, state, entries) -> None:

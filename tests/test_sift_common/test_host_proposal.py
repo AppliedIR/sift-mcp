@@ -391,8 +391,26 @@ LISTED_AI = (
     "confirm it yourself"
 )
 LISTED_FOLDER = "on the host list, but named only by a folder name: confirm it yourself"
-LISTED_BOTH = (
-    "on the host list, but named only by a folder name and evidence the AI "
+LISTED_ARGUMENT = (
+    "on the host list, but named only by the run's host argument: confirm it yourself"
+)
+LISTED_FILE_NAME = (
+    "on the host list, but named only by a file name: confirm it yourself"
+)
+LISTED_UNREGISTERED = (
+    "on the host list, but named only by an unregistered file: confirm it yourself"
+)
+LISTED_FOLDER_ARGUMENT = (
+    "on the host list, but named only by a folder name and the run's host "
+    "argument: confirm it yourself"
+)
+LISTED_FILE_NAME_AI = (
+    "on the host list, but named only by a file name and evidence the AI "
+    "registered: confirm it yourself"
+)
+LISTED_ALL = (
+    "on the host list, but named only by a folder name and the run's host "
+    "argument and a file name and an unregistered file and evidence the AI "
     "registered: confirm it yourself"
 )
 
@@ -402,7 +420,12 @@ LISTED_BOTH = (
     [
         ("DEV01", LISTED_AI),  # only evidence the AI registered
         ("dc", LISTED_FOLDER),  # only a folder name
-        ("RD01", LISTED_BOTH),  # a folder name and an AI-given argument
+        ("ARG01", LISTED_ARGUMENT),  # only the run's host argument
+        ("FN01", LISTED_FILE_NAME),  # only a file name
+        ("UR01", LISTED_UNREGISTERED),  # only an unregistered file
+        ("RD01", LISTED_FOLDER_ARGUMENT),  # a folder name and the argument
+        ("MX01", LISTED_FILE_NAME_AI),  # a file name and AI-registered evidence
+        ("ALL01", LISTED_ALL),  # every origin, in the text's order
         ("SRV09", NOT_LISTED),  # no name on the list at all
     ],
 )
@@ -410,16 +433,30 @@ def test_a_name_on_the_list_says_why_it_did_not_confirm(case, raw, flag):
     folder(case, "WKS01", "WKS01")  # the examiner's evidence
     unit(case, "evidence/dev01.raw", [("DEV01", "SYSTEM ComputerName", "ai")])
     folder(case, "dc", "WIN-7Q2")  # the folder name only
+    unit(case, "evidence/arg01", [("ARG01", "hostname argument", "argument")])
+    unit(case, "evidence/fn01.raw", [("FN01", "file name", "file-name")])
+    unit(case, "evidence/ur01.raw", [("UR01", "unregistered file", "unregistered")])
     unit(case, "evidence/rd01", [("RD01", "folder name", "folder"),
                                  ("RD01", "hostname argument", "argument")])  # fmt: skip
+    unit(case, "evidence/mx01.raw", [("MX01", "SYSTEM ComputerName", "ai"),
+                                     ("MX01", "file name", "file-name")])  # fmt: skip
+    unit(case, "evidence/all01", [("ALL01", "SYSTEM ComputerName", "ai"),
+                                  ("ALL01", "unregistered file", "unregistered"),
+                                  ("ALL01", "file name", "file-name"),
+                                  ("ALL01", "hostname argument", "argument"),
+                                  ("ALL01", "folder name", "folder")])  # fmt: skip
     unit(case, "evidence/srv09.raw", [("SRV09", "SYSTEM ComputerName", "ai")])
-    hp.upload_host_list(case, "WKS01\nDEV01\ndc\nRD01\n", "ex1")
+    hp.upload_host_list(
+        case, "WKS01\nDEV01\ndc\nARG01\nFN01\nUR01\nRD01\nMX01\nALL01\n", "ex1"
+    )
     state = hi.load(case)
     m = state.machine_of_pair(hi.unit_key("evidence/WKS01"), "WKS01")
     assert m is not None and m.state == hi.CONFIRMED  # auto-confirms as before
     g = group_of(hp.propose(state), raw)
-    on_list = {NOT_LISTED, LISTED_AI, LISTED_FOLDER, LISTED_BOTH}
-    assert [f for f in g.flags if f in on_list] == [flag]
+    on_list = [
+        f for f in g.flags if f == NOT_LISTED or f.startswith("on the host list")
+    ]
+    assert on_list == [flag]
     assert not g.list_entry and not g.auto_confirm  # it never confirms
     assert all(p not in state.bindings for p in g.pairs)
 
