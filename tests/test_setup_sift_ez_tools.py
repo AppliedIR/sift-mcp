@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from setup_sift_script import apt_helpers
 
 SCRIPT = (Path(__file__).parent.parent / "setup-sift.sh").read_text()
 _start = SCRIPT.index("# Phase 5c: Eric Zimmerman's Tools")
@@ -55,6 +56,8 @@ exec "$@"
 """,
     "apt-get": """#!/bin/bash
 echo "apt-get $*" >> "$STATE/calls"
+[[ -e "$STATE/apt-says" ]] && { cat "$STATE/apt-says" >&2; exit 100; }
+[[ -e "$STATE/apt-no-net10" ]] && exit 0
 [[ -e "$STATE/apt-ok" ]] || { echo "E: Unable to locate package dotnet-runtime-10.0"; exit 100; }
 touch "$STATE/net10"
 """,
@@ -147,6 +150,7 @@ class Box:
                 f'prompt_yn(){{ echo "[ASK] $1"; [[ {answer} == y ]]; }}',
                 f"PLATFORM={platform}; INSTALL_EZ={str(install).lower()}",
                 "INSTALL_ERRORS=0",
+                apt_helpers(),
                 phase,
                 SUMMARY,
                 'echo "failed=$EZ_FAILED"; echo "errors=$INSTALL_ERRORS"',
@@ -359,7 +363,10 @@ def test_without_dotnet_10_the_runtime_is_installed_from_apt(box):
     (box.state / "net10").unlink()
     (box.state / "apt-ok").touch()
     lines = box.run()
-    assert "apt-get install -y dotnet-runtime-10.0" in box.calls()
+    assert (
+        "apt-get -o DPkg::Lock::Timeout=600 install -y dotnet-runtime-10.0"
+        in box.calls()
+    )
     assert lines[-2:] == ["failed=", "errors=0"]
 
 
@@ -369,9 +376,43 @@ def test_when_dotnet_10_wont_install_nothing_is_downloaded(box):
     assert "E: Unable to locate package dotnet-runtime-10.0" in lines
     errs = [ln for ln in lines if "dotnet-runtime-10.0 didn't install" in ln]
     assert len(errs) == 1 and errs[0].startswith("[ERROR] ")
+    assert errs[0].endswith(": E: Unable to locate package dotnet-runtime-10.0")
     assert lines[-2:] == ["failed= " + " ".join(TOOLS), "errors=1"]
     assert not [c for c in box.calls() if c.startswith("curl")]
     assert _tree(box.opt, box.bin) == {}
+
+
+LOCK_LINE = (
+    "E: Could not get lock /var/lib/dpkg/lock-frontend. "
+    "It is held by process 4566 (unattended-upgr)"
+)
+
+
+def test_a_held_lock_is_an_install_error_with_apts_reason_not_the_ppa_text(box):
+    (box.state / "net10").unlink()
+    (box.state / "apt-says").write_text(
+        "Waiting for cache lock: Could not get lock ... 598s\n" + LOCK_LINE + "\n"
+    )
+    lines = box.run()
+    assert LOCK_LINE in lines  # apt's last lines, as apt said them
+    errs = [ln for ln in lines if ln.startswith("[ERROR] ")]
+    assert errs[0] == (
+        "[ERROR] Eric Zimmerman's tools need .NET 10, and dotnet-runtime-10.0 "
+        f"didn't install: {LOCK_LINE}"
+    )
+    assert not [ln for ln in lines if "PPA" in ln]
+    assert lines[-2:] == ["failed= " + " ".join(TOOLS), "errors=1"]
+    assert not [c for c in box.calls() if c.startswith("curl")]
+
+
+def test_apt_that_succeeds_without_dotnet_10_still_points_at_the_ppa(box):
+    (box.state / "net10").unlink()
+    (box.state / "apt-no-net10").touch()
+    lines = box.run()
+    errs = [ln for ln in lines if ln.startswith("[ERROR] ")]
+    assert len(errs) == 2, lines  # the step, then the summary
+    assert "the dotnet/backports PPA" in errs[0]
+    assert lines[-2:] == ["failed= " + " ".join(TOOLS), "errors=1"]
 
 
 @pytest.mark.parametrize(

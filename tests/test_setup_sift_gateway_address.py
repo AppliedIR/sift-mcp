@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from setup_sift_script import address_helpers, fake_box, make_cert
+from setup_sift_script import address_helpers, apt_helpers, fake_box, make_cert
 
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 PHASE8 = TEXT[
@@ -86,6 +86,7 @@ def _box(tmp_path, *, gw_host=None, listed="sift", **box):
         # as Network Configuration leaves it with no network.yaml (no static IP)
         + 'STATIC_IP=""\n'
         + address_helpers()
+        + apt_helpers()
     )
     return home, bin_, head
 

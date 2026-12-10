@@ -56,6 +56,8 @@ def _summary(tmp_path: Path, remote: bool) -> subprocess.CompletedProcess:
             "GW_SERVICE_ENABLED=true; TIER_DISPLAY=x; EXAMINER_NAME=x; CASE_DIR=x",
             f'GATEWAY_PORT=4508; GATEWAY_CONFIG="{tmp_path}/.vhir/gateway.yaml"',
             "OPENSEARCH_SETUP_FAILED=; OPENSEARCH_SNAPSHOTS_FAILED=; EZ_FAILED=",
+            "BWRAP_FAILED=; SOCAT_FAILED=; JOIN_FAILED=; WIN_JOIN_FAILED=",
+            "PLATFORM=Linux",
             top_level("OPENSEARCH_KEPT_DATA"),
             _slice(SCRIPT.read_text(), "\n# Summary\n", "# Data Maintenance"),
         ]

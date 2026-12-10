@@ -50,6 +50,8 @@ def _install(
             "USER=examiner; INSTALL_OPENSEARCH_FLAG=true; INSTALL_ERRORS=0; LOCKED=()",
             "REMOTE_MODE=false; GW_SERVICE_ENABLED=true; TIER_DISPLAY=x; EXAMINER_NAME=x",
             "CASE_DIR=x; GATEWAY_PORT=4508; GATEWAY_CONFIG=x; EZ_FAILED=",
+            "BWRAP_FAILED=; SOCAT_FAILED=; JOIN_FAILED=; WIN_JOIN_FAILED=",
+            "PLATFORM=Linux",
             # the summary reads gateway.yaml again with the installer's own GW_READ
             top_level("GW_READ"),
             _slice(text, "# --- OpenSearch MCP", "# --- OpenCTI (optional)"),

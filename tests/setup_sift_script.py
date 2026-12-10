@@ -38,6 +38,20 @@ def address_helpers() -> str:
     return text[start : text.index("\n# ====", start) + 1]
 
 
+APT_MARK = "# Every package install goes through apt_install"
+
+
+def apt_helpers() -> str:
+    """The installer's apt block (APT_LOCK_WAIT, apt_install, failure_reason), as
+    written: top level, before any block that installs a package. An installer
+    without it gives none, so its blocks run as that installer has them."""
+    text = SCRIPT.read_text()
+    if APT_MARK not in text:
+        return ""
+    start = text.index(APT_MARK)
+    return text[start : text.index("\n\n", start) + 1]
+
+
 # the sift_gateway package of the tree these tests are in
 TREE_SRC = SCRIPT.parent / "packages" / "sift-gateway" / "src"
 

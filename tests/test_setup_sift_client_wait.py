@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 import pytest
-from setup_sift_script import address_helpers, fake_box, make_cert
+from setup_sift_script import address_helpers, apt_helpers, fake_box, make_cert
 
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 START = "# Phase 13b"
@@ -186,6 +186,7 @@ def _run(
         PROLOGUE
         + f'VENV_PYTHON="{box_python}"\n'
         + address_helpers()
+        + apt_helpers()
         + f"REMOTE_MODE={'true' if remote else 'false'}\n"
         # gateway.yaml's TLS as the installer read it: a fresh --remote install's
         # has it; tls=False is a --remote re-run that kept a local config

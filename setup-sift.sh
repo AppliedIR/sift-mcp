@@ -133,6 +133,37 @@ warn()   { echo -e "${YELLOW}[WARN]${NC} $*"; }
 err()    { echo -e "${RED}[ERROR]${NC} $*"; }
 header() { echo -e "\n${BOLD}=== $* ===${NC}\n"; }
 
+# Every package install goes through apt_install: apt waits up to APT_LOCK_WAIT seconds
+# for another package manager (Ubuntu's own daily upgrade holds dpkg's lock for minutes
+# on a fresh or just-booted machine), says so first, stays quiet on success and on a
+# failure prints apt's last lines. APT_OUT keeps apt's output, APT_RC its exit status.
+APT_LOCK_WAIT=600
+APT_OUT=""
+APT_RC=0
+apt_install() {
+    info "apt-get install $*: waiting up to $((APT_LOCK_WAIT / 60)) min if another package manager is running"
+    APT_RC=0
+    APT_OUT=$(sudo apt-get -o "DPkg::Lock::Timeout=$APT_LOCK_WAIT" install -y "$@" 2>&1) || APT_RC=$?
+    if [[ $APT_RC -ne 0 ]]; then tail -5 <<<"$APT_OUT"; fi
+    return "$APT_RC"
+}
+# A failed step's reason, from its output ($1): apt's last "E:" line, else the step's
+# last "Error:" line (without "Error: "), else its last line; with no output, $2.
+failure_reason() {
+    local said=""
+    said=$(grep -E '^[[:space:]]*E: ' <<<"$1" | tail -1) || true
+    [[ -n "$said" ]] || { said=$(grep -E '^[[:space:]]*Error: ' <<<"$1" | tail -1) || true; }
+    [[ -n "$said" ]] || { said=$(grep -vE '^[[:space:]]*$' <<<"$1" | tail -1) || true; }
+    said=$(sed -E 's/^[[:space:]]+//; s/^Error: //' <<<"$said")
+    echo "${said:-${2:-}}"
+}
+
+# Steps that didn't install, named again in the end summary with their reason
+BWRAP_FAILED=""
+SOCAT_FAILED=""
+JOIN_FAILED=""
+WIN_JOIN_FAILED=""
+
 # When running via curl | bash, stdin is the pipe. Read from /dev/tty instead.
 if [[ -t 0 ]]; then
     READ_FROM="/dev/stdin"
@@ -552,9 +583,10 @@ if command -v bwrap &>/dev/null; then
     ok "bubblewrap (bwrap) available"
 else
     info "Installing bubblewrap (kernel sandbox for Claude Code and Codex)..."
-    if sudo apt-get install -y bubblewrap &>/dev/null; then
+    if apt_install bubblewrap; then
         ok "bubblewrap installed"
     else
+        BWRAP_FAILED=$(failure_reason "$APT_OUT" "apt exited $APT_RC")
         warn "Could not install bubblewrap. Claude Code sandbox (L9) will not function."
         echo "  Install manually: sudo apt install bubblewrap"
     fi
@@ -564,9 +596,10 @@ if command -v socat &>/dev/null; then
     ok "socat available"
 else
     info "Installing socat (required for sandbox network proxy)..."
-    if sudo apt-get install -y socat &>/dev/null; then
+    if apt_install socat; then
         ok "socat installed"
     else
+        SOCAT_FAILED=$(failure_reason "$APT_OUT" "apt exited $APT_RC")
         warn "Could not install socat. Sandbox network proxy may not function."
         echo "  Install manually: sudo apt install socat"
     fi
@@ -829,6 +862,8 @@ APPARMOR
         echo "  Run manually to diagnose: bwrap --ro-bind / / --unshare-net -- /bin/true"
         echo "  The kernel sandbox (L9) may not function correctly."
     fi
+else
+    warn "Sandbox test skipped: bubblewrap (bwrap) isn't installed, so the kernel sandbox (L9) is off."
 fi
 
 # =============================================================================
@@ -1633,11 +1668,15 @@ if [[ "$PLATFORM" == "Linux" && -n "$EZ_MISSING" ]]; then
     elif ! prompt_yn "Install Eric Zimmerman's tools that are missing:$EZ_MISSING (up to 45 MB, and .NET 10; requires sudo)?" "y"; then
         info "Skipped. sift-mcp can't run:$EZ_MISSING. Re-run setup-sift.sh to install them."
     else
+        EZ_APT_FAILED=""
         if ! ez_net10; then
             info "Installing dotnet-runtime-10.0 (requires sudo)..."
-            EZ_OUT=$(sudo apt-get install -y dotnet-runtime-10.0 2>&1) || tail -5 <<<"$EZ_OUT"
+            apt_install dotnet-runtime-10.0 || EZ_APT_FAILED=$(failure_reason "$APT_OUT" "apt exited $APT_RC")
         fi
-        if ! ez_net10; then
+        if [[ -n "$EZ_APT_FAILED" ]]; then
+            EZ_FAILED=$EZ_MISSING
+            err "Eric Zimmerman's tools need .NET 10, and dotnet-runtime-10.0 didn't install: $EZ_APT_FAILED"
+        elif ! ez_net10; then
             EZ_FAILED=$EZ_MISSING
             err "Eric Zimmerman's tools need .NET 10, and dotnet-runtime-10.0 didn't install (SIFT's apt sources carry it: the dotnet/backports PPA)"
         else
@@ -2504,6 +2543,10 @@ if $REMOTE_MODE; then
     elif $GATEWAY_READY; then
         # Generate join code for the remote LLM client machine. Network
         # Configuration already asked about the static IP: join-code doesn't ask again.
+        # join-code's output is captured, so its own wait line ("Installing <pkg>:
+        # waiting up to ...") isn't seen while it waits: the installer says it first
+        JOIN_WAIT_LINE='/^Installing .*: waiting up to [0-9]* min/d'
+        info "Making a join code: its file share's install waits up to $((APT_LOCK_WAIT / 60)) min if another package manager is running..."
         JOIN_OUTPUT=$(VHIR_ASSUME_DEFAULTS=$AUTO_YES VHIR_STATIC_IP_SETTLED=1 "$VENV_DIR/bin/vhir" setup join-code 2>&1) || true
         JOIN_CODE=$(echo "$JOIN_OUTPUT" | grep "Join code:" | awk '{print $3}') || true  # no code: grep fails, and set -e would stop the install
 
@@ -2539,6 +2582,7 @@ if $REMOTE_MODE; then
                 echo ""
                 echo "  Windows forensic workstations join a gateway reachable at an IPv4 address."
             elif prompt_yn "Will you connect a Windows forensic workstation?" "n"; then
+                info "Making a join code: its file share's install waits up to $((APT_LOCK_WAIT / 60)) min if another package manager is running..."
                 WIN_OUTPUT=$(VHIR_STATIC_IP_SETTLED=1 "$VENV_DIR/bin/vhir" setup join-code 2>&1) || true
                 WIN_CODE=$(echo "$WIN_OUTPUT" | grep "Join code:" | awk '{print $3}') || true  # no code: grep fails, and set -e would stop the install
                 if [[ -n "$WIN_CODE" ]]; then
@@ -2548,7 +2592,9 @@ if $REMOTE_MODE; then
                     printf '%s\n' "$WIN_OUTPUT" | sed -n '/^Join code:/,$p'
                     echo ""
                 else
-                    if [[ -n "$WIN_OUTPUT" ]]; then printf '%s\n' "$WIN_OUTPUT" | sed 's/^/    /'; fi
+                    # join-code's own wait line repeats the one above: show the rest
+                    if [[ -n "$WIN_OUTPUT" ]]; then printf '%s\n' "$WIN_OUTPUT" | sed -e "$JOIN_WAIT_LINE" -e 's/^/    /'; fi
+                    WIN_JOIN_FAILED=$(failure_reason "$WIN_OUTPUT" "vhir setup join-code gave no code")
                     warn "Could not generate the Windows join code. Generate one later with:"
                     echo "    vhir setup join-code"
                 fi
@@ -2558,8 +2604,10 @@ if $REMOTE_MODE; then
             echo "  Join codes expire in 2 hours. Generate new codes with:"
             echo "    vhir setup join-code"
         else
-            # join-code says why it stopped and what to fix: show it
-            if [[ -n "$JOIN_OUTPUT" ]]; then printf '%s\n' "$JOIN_OUTPUT" | sed 's/^/    /'; fi
+            # join-code says why it stopped and what to fix: show it, all but its own
+            # wait line, which repeats the one above
+            if [[ -n "$JOIN_OUTPUT" ]]; then printf '%s\n' "$JOIN_OUTPUT" | sed -e "$JOIN_WAIT_LINE" -e 's/^/    /'; fi
+            JOIN_FAILED=$(failure_reason "$JOIN_OUTPUT" "vhir setup join-code gave no code")
             warn "Could not generate join code. Generate one later with:"
             echo "    vhir setup join-code"
         fi
@@ -2747,6 +2795,29 @@ fi
 if [[ -n "$EZ_FAILED" ]]; then
     echo ""
     err "Eric Zimmerman's tools not installed:$EZ_FAILED (the errors above say why), so sift-mcp can't run them. Re-run setup-sift.sh to install them."
+    INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
+fi
+# A package or a join code that didn't install: named, with apt's or the step's reason.
+# On macOS, which this installer lets through with a warning, bubblewrap and socat
+# stay the warnings their steps gave.
+if [[ "$PLATFORM" == "Linux" && -n "$BWRAP_FAILED" ]]; then
+    echo ""
+    err "bubblewrap didn't install, so the kernel sandbox (L9) is off: $BWRAP_FAILED. Install it with 'sudo apt install bubblewrap', then re-run setup-sift.sh."
+    INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
+fi
+if [[ "$PLATFORM" == "Linux" && -n "$SOCAT_FAILED" ]]; then
+    echo ""
+    err "socat didn't install, so the sandbox's network proxy may not work: $SOCAT_FAILED. Install it with 'sudo apt install socat', then re-run setup-sift.sh."
+    INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
+fi
+if [[ -n "$JOIN_FAILED" ]]; then
+    echo ""
+    err "No join code was made for a remote LLM client: $JOIN_FAILED. When that is fixed, run: vhir setup join-code"
+    INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
+fi
+if [[ -n "$WIN_JOIN_FAILED" ]]; then
+    echo ""
+    err "No join code was made for the Windows workstation: $WIN_JOIN_FAILED. When that is fixed, run: vhir setup join-code"
     INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
 fi
 

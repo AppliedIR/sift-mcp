@@ -17,7 +17,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from setup_sift_script import TREE_SRC, address_helpers, fake_box, inet6, make_cert
+from setup_sift_script import (
+    TREE_SRC,
+    address_helpers,
+    apt_helpers,
+    fake_box,
+    inet6,
+    make_cert,
+)
 
 TEXT = (Path(__file__).resolve().parents[1] / "setup-sift.sh").read_text()
 DETECT = "    # Detect host IP for join instructions"
@@ -83,11 +90,11 @@ def _run(
     script = tmp_path / "block.sh"
     script.write_text(
         "set -euo pipefail\nBOLD=; NC=\n"
-        'warn() { echo "[WARN] $*"; }\n'
+        'info() { echo "[INFO] $*"; }; warn() { echo "[WARN] $*"; }\n'
         f'prompt_yn() {{ echo "$1" >> "{tmp_path}/asked"; }}\n'
         f'GATEWAY_PORT=4508; VENV_DIR="{stub}"; AUTO_YES=false; VENV_PYTHON="{python}"\n'
         "GATEWAY_CONFIG=/nonexistent/gateway.yaml; GW_TLS=yes; GATEWAY_READY=true\n"
-        f"GW_HOST='{bind}'\n" + address_helpers() + TEXT[start:end]
+        f"GW_HOST='{bind}'\n" + address_helpers() + apt_helpers() + TEXT[start:end]
     )
     p = subprocess.run(
         ["/bin/bash", str(script)],
