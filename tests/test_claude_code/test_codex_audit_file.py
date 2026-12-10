@@ -1,5 +1,7 @@
 """Codex's hooks write the case's audit to claude-code.jsonl only, so their
-ids grade HOOK: a hook that wrote another file would grade SHELL there. The
+ids grade HOOK: a hook that wrote another file would grade SHELL there.
+Outside a case, the audit hook writes ~/.vhir/logs/lookups.jsonl and
+~/.vhir/logs/no-case-audit.jsonl, and the scan sees those too. The
 scan reads every hook script codex/requirements.toml runs and counts each
 .jsonl a script writes (a > or >> redirection, a tee, an open(..., "a"/"w"),
 through the script's own assignments) or names in a *_FILE or *_LOG
@@ -46,17 +48,27 @@ def _scripts():
     return found
 
 
-def test_every_codex_hook_writes_only_claude_code_jsonl():
+OUTSIDE = {"lookups.jsonl", "no-case-audit.jsonl"}  # ~/.vhir/logs, never a case
+
+
+def test_every_codex_hook_writes_only_claude_code_jsonl_in_a_case():
     written = {n: _written(p.read_text()) for n, p in _scripts().items()}
-    assert {n for w in written.values() for n in w} == {"claude-code.jsonl"}, written
+    assert {n for w in written.values() for n in w} == {"claude-code.jsonl"} | OUTSIDE
+    text = (HOOKS / "forensic-audit.sh").read_text()
+    assert 'LOGS = os.path.expanduser("~/.vhir/logs")' in text
+    for name in ("LOOKUPS_LOG", "NO_CASE_LOG"):  # written under ~/.vhir/logs only
+        dirs = set(re.findall(rf"os\.path\.join\((\w+), {name}\)", text))
+        assert dirs == {"LOGS"}, name
+    joins = re.findall(r"os\.path\.join\((\w+), AUDIT_FILE\)", text)
+    assert joins == ["audit_dir"], joins
 
 
 def test_the_scan_reports_a_hook_that_writes_another_file(tmp_path):
     copy = tmp_path / "forensic-audit.sh"
     text = (HOOKS / "forensic-audit.sh").read_text()
-    old = 'AUDIT_FILE="$AUDIT_DIR/claude-code.jsonl"'
+    old = 'AUDIT_FILE = "claude-code.jsonl"'
     assert old in text
-    copy.write_text(text.replace(old, 'AUDIT_FILE="$AUDIT_DIR/codex.jsonl"'))
+    copy.write_text(text.replace(old, 'AUDIT_FILE = "codex.jsonl"'))
     assert "codex.jsonl" in _written(copy.read_text())
 
 

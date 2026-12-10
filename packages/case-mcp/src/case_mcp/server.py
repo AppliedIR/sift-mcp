@@ -17,10 +17,17 @@ from sift_common import file_identity as fi
 from sift_common import host_proposal as hp
 from sift_common import show_tool_replies
 from sift_common.approvals import mark_approvals
-from sift_common.audit import AuditWriter, resolve_examiner
+from sift_common.audit import (
+    AuditWriter,
+    CaseResolution,
+    every_call_leaves_a_line,
+    failed_resolution,
+    named_case,
+    resolve_examiner,
+)
 from sift_common.host_identity import HostLogError, ensure_case_uuid
 from sift_common.instructions import CASE_MCP as _INSTRUCTIONS
-from sift_common.oplog import setup_logging
+from sift_common.oplog import log_lookup, setup_logging
 from sift_common.urls import url_host
 from vhir_cli.case_io import (
     bundle_too_deep as _bundle_too_deep,
@@ -261,12 +268,20 @@ def _resolve_case_dir(case_id: str = "") -> Path:
     raise ValueError("No active case. Use case_init or case_activate first.")
 
 
-def _audit_case_dir() -> Path | None:
-    """The case this server's tools act on, for its audit entries; None if none."""
+def _cases_root() -> str:
+    """The folder a case id names a case in."""
+    return os.environ.get("VHIR_CASES_DIR", _DEFAULT_CASES_DIR)
+
+
+def _audit_case_dir() -> Path | CaseResolution | None:
+    """The case this server's tools act on, for its audit entries. When it
+    fails on the pointer, the pointer's own kind (case gone, write failed):
+    the line goes to the no-case log, never to VHIR_CASE_DIR's case. None
+    when there is simply no case."""
     try:
         return _resolve_case_dir()
     except (ValueError, OSError):
-        return None
+        return failed_resolution(_ACTIVE_CASE_FILE)
 
 
 def create_server() -> FastMCP:
@@ -275,6 +290,12 @@ def create_server() -> FastMCP:
     audit = AuditWriter(mcp_name="case-mcp", case_dir_resolver=_audit_case_dir)
 
     server._audit = audit
+
+    def _lookup(name: str, args: dict | None = None, case_read: bool = True) -> None:
+        """A read with no case audit entry, naming the case this server's
+        audit would go to (sift-common's log_lookup: a read of a case's data,
+        `case_read`, with no case goes to the no-case log)."""
+        log_lookup("case-mcp", name, args, _audit_case_dir, case_read=case_read)
 
     # ------------------------------------------------------------------
     # Tool 1: case_init (CONFIRM)
@@ -442,6 +463,7 @@ def create_server() -> FastMCP:
     def case_list() -> dict:
         """List all cases in the cases directory with their status
         (open/closed) and whether each is the active case."""
+        _lookup("case_list", case_read=False)  # a reference: the cases there are
         try:
             result = _case_list_data()
             return result
@@ -464,6 +486,9 @@ def create_server() -> FastMCP:
         can't be read."""
         from sift_common.host_gate import host_list_status
 
+        named = named_case({"case_id": case_id}, _cases_root())
+        if named is None or named.outcome == "case":  # else the no-case log's line
+            _lookup("case_status", {"case_id": case_id})
         try:
             case_dir = _resolve_case_dir(case_id)
             result = _case_status_data(case_dir)
@@ -534,6 +559,7 @@ def create_server() -> FastMCP:
     def evidence_list() -> dict:
         """List all registered evidence files in the active case with
         their SHA-256 hashes, registration dates, and descriptions."""
+        _lookup("evidence_list")
         try:
             case_dir = _resolve_case_dir()
             result = list_evidence_data(case_dir)
@@ -550,6 +576,7 @@ def create_server() -> FastMCP:
         current SHA-256 hashes against the registry. Reports OK, MODIFIED,
         MISSING, or ERROR for each file (a folder root's, file by file), or
         PENDING with a job_id while a large file hashes: call again later."""
+        _lookup("evidence_verify")
         try:
             case_dir = _resolve_case_dir()
             result = verify_evidence_data(case_dir, folder_hasher=_folder_hashes)
@@ -648,6 +675,7 @@ def create_server() -> FastMCP:
     def audit_summary() -> dict:
         """Get audit trail statistics for the active case including
         total entries, evidence IDs, and breakdowns by MCP and tool."""
+        _lookup("audit_summary")
         try:
             case_dir = _resolve_case_dir()
             result = audit_summary_data(case_dir)
@@ -817,7 +845,9 @@ def create_server() -> FastMCP:
         from sift_common import file_place
 
         case_dir = _audit_case_dir()
-        if case_dir is not None:
+        if case_dir is None or isinstance(case_dir, CaseResolution):
+            case_dir = None  # no case to place files in
+        else:
             # Absolute once, against this cwd; never through symlinks
             case_dir = case_dir.absolute()
 
@@ -1167,6 +1197,7 @@ def create_server() -> FastMCP:
         return result
 
     show_tool_replies(server, exact=("export_bundle",))  # its records are hashed
+    every_call_leaves_a_line(server, audit, _cases_root)
     return server
 
 

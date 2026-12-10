@@ -1,8 +1,9 @@
-"""A skill load is a lookup, not an evidence action: Claude Code's PostToolUse
-hook with matcher "Skill" (measured to fire on 2.1.296, tool_input {"skill"})
-runs forensic-audit.sh, which appends one line to ~/.vhir/logs/lookups.jsonl,
-with or without an active case, and writes nothing to the case's audit. The
-line has exactly the keys every lookups-log writer uses: ts (UTC,
+"""A skill load is a lookup: Claude Code's PostToolUse hook (matcher "*";
+measured to fire for Skill on 2.1.296 and 2.1.339, tool_input {"skill"}) runs
+forensic-audit.sh, which appends one line to ~/.vhir/logs/lookups.jsonl,
+with or without an active case, and, like every tool call, one line to the
+case's audit: tool "Skill" and the skill's name, with its own audit id. The
+lookups line has exactly the keys every lookups-log writer uses: ts (UTC,
 Z), source, lookup, case (the active case's name, or null) and args (each
 string cut to 120). A Bash call is audited as before. The hook runs under
 /bin/sh, as Claude Code runs it. Values are synthetic."""
@@ -49,7 +50,7 @@ def _lookups(home):
     return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
 
 
-def test_a_skill_load_is_one_lookup_line_and_no_audit_entry(tmp_path):
+def test_a_skill_load_is_one_lookup_line_and_one_audit_entry(tmp_path):
     case = _case(tmp_path)
     r = _hook(tmp_path, _skill("vhir-playbooks", tmp_path))
     assert (r.returncode, r.stderr) == (0, "")
@@ -62,7 +63,13 @@ def test_a_skill_load_is_one_lookup_line_and_no_audit_entry(tmp_path):
         "INC-7",
     )
     assert line["args"] == {"skill": "vhir-playbooks"}
-    assert list((case / "audit").iterdir()) == []
+    assert [p.name for p in (case / "audit").iterdir()] == ["claude-code.jsonl"]
+    (entry,) = [
+        json.loads(x)
+        for x in (case / "audit" / "claude-code.jsonl").read_text().splitlines()
+    ]
+    assert (entry["tool"], entry["skill"]) == ("Skill", "vhir-playbooks")
+    assert entry["audit_id"].startswith("hook-tester-") and "command" not in entry
 
 
 def test_with_no_active_case_the_line_says_none(tmp_path):
@@ -116,7 +123,7 @@ def test_an_unwritable_log_never_blocks_a_skill(tmp_path):
 
 def test_the_full_settings_run_the_hook_for_skill_loads():
     settings = json.loads((ROOT / "claude-code" / "full" / "settings.json").read_text())
-    skill = [e for e in settings["hooks"]["PostToolUse"] if e["matcher"] == "Skill"]
+    skill = [e for e in settings["hooks"]["PostToolUse"] if e["matcher"] == "*"]
     assert [h["command"] for e in skill for h in e["hooks"]] == [
         '"$CLAUDE_PROJECT_DIR"/.claude/hooks/forensic-audit.sh'
     ]

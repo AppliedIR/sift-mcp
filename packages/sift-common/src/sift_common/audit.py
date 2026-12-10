@@ -6,6 +6,7 @@ Canonical implementation shared by all SIFT-platform MCPs via sift-common.
 
 from __future__ import annotations
 
+import functools
 import getpass
 import json
 import logging
@@ -14,6 +15,7 @@ import re
 import stat
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -137,7 +139,30 @@ def resolve_active_case(test: Callable[[str], bool] = is_case) -> CaseResolution
     case_dir = os.environ.get("VHIR_CASE_DIR", "").strip()
     if case_dir and test(case_dir):
         return CaseResolution("case", case_dir)
-    pointer = Path.home() / ".vhir" / "active_case"
+    return pointer_case(test)
+
+
+def failed_resolution(pointer: Path | None = None) -> CaseResolution | None:
+    """For a server whose own case resolver found no case: the pointer's own
+    failure (case gone or write failed), final, never VHIR_CASE_DIR.
+    `pointer`: the file the server read (its own path for it), so both read
+    the same one. A pointer that names a case here is still one the server
+    refused (case_gone): the call never acts on it. None when there is no
+    pointer (or it is empty): nothing failed, and the writer falls through
+    as it does for any resolver's None."""
+    res = pointer_case(pointer=pointer)
+    if res.outcome == "no_case":
+        return None
+    return replace(res, outcome="case_gone") if res.outcome == "case" else res
+
+
+def pointer_case(
+    test: Callable[[str], bool] = is_case, pointer: Path | None = None
+) -> CaseResolution:
+    """The active case pointer alone (`pointer`, else ~/.vhir/active_case):
+    its case, no case (missing or empty), case gone (not a case) or write
+    failed (unreadable or undecodable)."""
+    pointer = pointer or Path.home() / ".vhir" / "active_case"
     try:
         if pointer.is_fifo() or pointer.is_char_device():  # its read could block
             raise OSError(f"{pointer} is not a regular file")
@@ -192,12 +217,19 @@ class AuditWriter:
     ) -> CaseResolution:
         """This call's case, taken once (a caller may take it at the start and
         pass it back): `case_dir` ("" for none) > the server's own case
-        resolver > VHIR_CASE_DIR > the active case pointer. An explicit
-        audit_dir, else VHIR_AUDIT_DIR, is where its entries go instead."""
+        resolver > VHIR_CASE_DIR > the active case pointer. The resolver's
+        answer is final when it is a path, "" (no case) or a CaseResolution
+        (its own failure: failed_resolution()); its None falls through. An
+        explicit audit_dir, else VHIR_AUDIT_DIR, is where its entries go
+        instead."""
         if isinstance(case_dir, CaseResolution):
             return case_dir
         if case_dir is None and self._case_dir_resolver:
-            case_dir = self._case_dir_resolver() or None
+            found = self._case_dir_resolver()
+            if isinstance(found, CaseResolution):
+                folder = self._explicit_audit_dir or os.environ.get("VHIR_AUDIT_DIR")
+                return replace(found, audit_dir=folder) if folder else found
+            case_dir = None if found is None else found
         if case_dir is None:
             res = resolve_active_case()
         else:
@@ -271,7 +303,7 @@ class AuditWriter:
         res = self.resolve(case_dir)
         audit_dir = self._make_audit_dir(res)
         if isinstance(audit_dir, AuditOutcome):
-            return audit_dir
+            return self._not_recorded(audit_dir, tool, params)
         into = _written_into(res, audit_dir)
         into_id = _case_id_of(into) if into else ""
         if audit_id is None:
@@ -306,8 +338,30 @@ class AuditWriter:
         if (error := self._append(entry, audit_dir)) is None:
             return AuditOutcome(audit_id=audit_id)
         if not res.audit_dir and res.outcome == "case" and not is_case(res.path):
-            return AuditOutcome("case_gone", detail=res.path)
-        return AuditOutcome("write_failed", detail=str(error))
+            failed = AuditOutcome("case_gone", detail=res.path)
+        else:
+            failed = AuditOutcome("write_failed", detail=str(error))
+        return self._not_recorded(failed, tool, params)
+
+    def _not_recorded(
+        self, outcome: AuditOutcome, tool: str, params: dict[str, Any]
+    ) -> AuditOutcome:
+        """An entry not written (no case, case gone, write failed, in a case
+        too): for a server that resolves its own case, the call's line goes
+        to the no-case log with that kind, never to another case."""
+        if self._case_dir_resolver:
+            from sift_common.oplog import log_lookup
+
+            gone = outcome.detail if outcome.kind == "case_gone" else ""  # its folder
+            kind = CaseResolution(outcome.kind, gone, reason=outcome.detail)
+            active = self.active_case_name()
+            log_lookup(self.mcp_name, tool, params, lambda: kind, active_case=active)
+        return outcome
+
+    def active_case_name(self) -> str:
+        """The name of the case this server's calls go to now ("" for none)."""
+        res = self.resolve()
+        return Path(res.path).name if res.outcome == "case" else ""
 
     def log(
         self,
@@ -367,6 +421,7 @@ class AuditWriter:
                 f.write(json.dumps(entry, default=str) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
+            line_written()
             return None
         except OSError as e:
             logger.warning(
@@ -411,6 +466,120 @@ class AuditWriter:
 
     def reset_counter(self) -> None:
         """Kept for callers' tests: ids no longer use a counter."""
+
+
+# The lines the tool call under way has written (every_call_leaves_a_line):
+# a list, so a write in a thread started with the call's context counts too
+_CALL_LINES: ContextVar[list | None] = ContextVar("_CALL_LINES", default=None)
+
+
+def line_written() -> None:
+    """Count a line (a case entry or a lookups line) for the call under way."""
+    lines = _CALL_LINES.get()
+    if lines is not None:
+        lines.append(1)
+
+
+def named_case(args: dict[str, Any], root: str | Path) -> CaseResolution | None:
+    """The case a call names by its case_id argument, under its cases_dir
+    argument, else `root` (the server's cases folder): "case", or
+    "case_gone", the kind a resolver gives a path that is no case (a case id
+    that can't be one, too). None when the call names no case."""
+    case_id = args.get("case_id")
+    if not isinstance(case_id, str) or not case_id:
+        return None
+    if {"/", "\\"} & set(case_id) or ".." in case_id:
+        return CaseResolution("case_gone", case_id, reason="not a case id")
+    folder = args.get("cases_dir")
+    path = Path(folder if isinstance(folder, str) and folder else root) / case_id
+    return _as_case(str(path))
+
+
+def every_call_leaves_a_line(
+    server, audit: AuditWriter, cases_root: Callable[[], str | Path] | None = None
+) -> None:
+    """Make each call to a tool of the FastMCP *server* leave a line. A call
+    that wrote none gets one in the no-case log (case null, the kind in
+    "not_recorded", the reason it was refused, and the case active then)
+    when it names a case (case_id, under the server's `cases_root()`) that
+    is no case, whether or not one is active; or else when its server
+    resolves no case (refused before it reached its case, or with no case to
+    write to). Call it once, after the last tool registers; this reads
+    FastMCP internals (mcp<2), as close_tool_arguments."""
+    for tool in server._tool_manager.list_tools():
+        tool.fn = _leaves_a_line(tool.fn, tool.name, tool.is_async, audit, cases_root)
+
+
+def _refusal(reply: Any) -> str:
+    """The error a tool's reply gives, if any."""
+    if isinstance(reply, list):
+        reply = next((x for x in reply if isinstance(x, dict) and "error" in x), {})
+    return str(reply["error"]) if isinstance(reply, dict) and "error" in reply else ""
+
+
+def _leaves_a_line(
+    fn: Callable,
+    name: str,
+    is_async: bool,
+    audit: AuditWriter,
+    cases_root: Callable[[], str | Path] | None,
+):
+    def after(lines: list, kwargs: dict, reply: Any = None, error: Any = None):
+        if lines:
+            return
+        try:
+            res = audit.resolve()
+            named = named_case(kwargs, cases_root()) if cases_root else None
+            if named is not None and named.outcome != "case":
+                kind = named  # the case it names is no case: never the active one
+            elif res.outcome == "case":
+                return
+            else:
+                kind = res
+            from sift_common.oplog import log_lookup
+
+            why = f"{type(error).__name__}: {error}" if error else _refusal(reply)
+            active = Path(res.path).name if res.outcome == "case" else ""
+            log_lookup(
+                audit.mcp_name, name, kwargs, lambda: kind,
+                refused=why, active_case=active,
+            )  # fmt: skip
+        except Exception as e:  # the call's reply is never lost to its line
+            logger.warning("no-case line not written for %s: %s", name, e)
+
+    if is_async:
+
+        @functools.wraps(fn)
+        async def run_async(*args, **kwargs):
+            lines: list = []
+            token = _CALL_LINES.set(lines)
+            try:
+                reply = await fn(*args, **kwargs)
+            except Exception as e:
+                after(lines, kwargs, error=e)
+                raise
+            finally:
+                _CALL_LINES.reset(token)
+            after(lines, kwargs, reply)
+            return reply
+
+        return run_async
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        lines: list = []
+        token = _CALL_LINES.set(lines)
+        try:
+            reply = fn(*args, **kwargs)
+        except Exception as e:
+            after(lines, kwargs, error=e)
+            raise
+        finally:
+            _CALL_LINES.reset(token)
+        after(lines, kwargs, reply)
+        return reply
+
+    return run
 
 
 _ULID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"  # Crockford base32, lowercase

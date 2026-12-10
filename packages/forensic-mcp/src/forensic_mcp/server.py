@@ -11,6 +11,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BeforeValidator, Field
 from sift_common import ioc_types, show_tool_replies
 from sift_common.approvals import mark_approvals
+from sift_common.audit import every_call_leaves_a_line
 from sift_common.instructions import FORENSIC_MCP as _INSTRUCTIONS
 from sift_common.oplog import log_lookup
 
@@ -236,10 +237,12 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
     server._manager = manager
     server._audit = audit
 
-    def _lookup(name: str, args: dict | None = None) -> None:
-        """A lookup with no case audit entry, in ~/.vhir/logs/lookups.jsonl,
-        naming the case this server's audit would go to."""
-        log_lookup("forensic-mcp", name, args, manager.audit_case_dir)
+    def _lookup(name: str, args: dict | None = None, case_read: bool = False) -> None:
+        """A lookup with no case audit entry, naming the case this server's
+        audit would go to (sift-common's log_lookup: a read of a case's data,
+        `case_read`, with no case goes to the no-case log)."""
+        log_lookup("forensic-mcp", name, args, manager.audit_case_dir,
+                   case_read=case_read)  # fmt: skip
 
     # --- Procedures, for a client without skills ---
 
@@ -529,6 +532,8 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
         or why its approval doesn't verify (e.g. ALTERED_AFTER_APPROVAL):
         then treat it as not approved; `warning` names each such finding.
         """
+        _lookup("get_findings", {"status": status, "limit": limit, "offset": offset,
+                                 "finding_id": finding_id}, case_read=True)  # fmt: skip
         try:
             case_dir = manager._require_active_case()  # one case for both reads
             records, note = _records(manager.get_findings(None, case_dir))
@@ -606,6 +611,10 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
         Pages aren't a snapshot: an event recorded between two calls can repeat
         one on the next page, so page again from offset 0 if total changes.
         """
+        _lookup("get_timeline", {"status": status, "source": source, "examiner": examiner,
+                                 "start_date": start_date, "end_date": end_date,
+                                 "event_type": event_type, "limit": limit,
+                                 "offset": offset}, case_read=True)  # fmt: skip
         try:
             case_dir = manager._require_active_case()  # one case for both reads
             all_events = manager.get_timeline(
@@ -643,6 +652,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
     @server.tool()
     def get_actions(limit: int = 50):
         """Return recent actions from the case actions log."""
+        _lookup("get_actions", {"limit": limit}, case_read=True)
         try:
             return manager.get_actions(limit)
         except Exception as e:
@@ -685,6 +695,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
     @server.tool()
     def list_todos(status: str = "open", assignee: str = ""):
         """List TODO items. Status: open/completed/all."""
+        _lookup("list_todos", {"status": status, "assignee": assignee}, case_read=True)
         try:
             return manager.list_todos(status, assignee)
         except Exception as e:
@@ -748,6 +759,7 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
         )
 
     show_tool_replies(server)
+    every_call_leaves_a_line(server, audit, lambda: manager.cases_dir)
     return server
 
 

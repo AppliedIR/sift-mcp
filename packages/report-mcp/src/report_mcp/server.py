@@ -20,11 +20,16 @@ from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 from sift_common import file_identity, ioc_types, show_tool_replies, visible_surrogates
-from sift_common.audit import AuditWriter
+from sift_common.audit import (
+    AuditWriter,
+    CaseResolution,
+    every_call_leaves_a_line,
+    failed_resolution,
+)
 from sift_common.defang import refang
 from sift_common.host_identity import HostLogError, update_case_meta
 from sift_common.instructions import REPORT_MCP as _INSTRUCTIONS
-from sift_common.oplog import setup_logging
+from sift_common.oplog import log_lookup, setup_logging
 from vhir_cli import case_io as _case_io
 from vhir_cli import defang as _defang
 from vhir_cli.case_io import display_instant, load_case_meta
@@ -274,6 +279,19 @@ def _resolve_case_dir(case_id: str = "") -> Path:
         return p
 
     raise ValueError("No active case. Use case_init or case_activate first.")
+
+
+def _audit_case_dir() -> Path | CaseResolution | None:
+    """The case this server's tools act on (_resolve_case_dir: the pointer,
+    then VHIR_CASE_DIR), for its audit and lookup lines. When it fails on
+    the pointer (one it refuses, or unreadable), the pointer's own kind
+    (case gone, write failed): the line goes to the no-case log, never to
+    the case another resolver would find (sift-common's VHIR_CASE_DIR
+    first). None when there is simply no case."""
+    try:
+        return _resolve_case_dir()
+    except (ValueError, OSError):
+        return failed_resolution(_ACTIVE_CASE_FILE)
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -1271,9 +1289,16 @@ def _validate_iso8601(value: str) -> bool:
 def create_server() -> FastMCP:
     """Create and configure the report generation MCP server."""
     server = FastMCP("report-mcp", instructions=_INSTRUCTIONS)
-    audit = AuditWriter(mcp_name="report-mcp")
+    # one resolver for a tool's case and its audit line (the tools' own)
+    audit = AuditWriter(mcp_name="report-mcp", case_dir_resolver=_audit_case_dir)
 
     server._audit = audit
+
+    def _lookup(name: str, args: dict | None = None, case_read: bool = True) -> None:
+        """A read with no case audit entry, naming the case the tools act on
+        and this server's audit goes to (sift-common's log_lookup: a read of
+        a case's data, `case_read`, with no case goes to the no-case log)."""
+        log_lookup("report-mcp", name, args, _audit_case_dir, case_read=case_read)
 
     # ------------------------------------------------------------------
     # Tool 1: generate_report
@@ -1314,6 +1339,7 @@ def create_server() -> FastMCP:
             outcome = audit.record(
                 tool="generate_report",
                 params={
+                    "case_id": case_id,
                     "profile": profile,
                     "finding_ids": finding_ids,
                     "start_date": start_date,
@@ -1323,7 +1349,8 @@ def create_server() -> FastMCP:
                     "profile": profile,
                     "findings": len(result.get("report_data", {}).get("findings", [])),
                 },
-            )
+                case_dir=case_dir,  # the case the report was made from
+            )  # no entry written (e.g. no CASE.yaml): its line is in the no-case log
             outcome.note(result)
             return result
         except (ValueError, OSError) as e:
@@ -1406,6 +1433,7 @@ def create_server() -> FastMCP:
                 tool="set_case_metadata",
                 params={"field": field, "value": value},
                 result_summary={"status": "set", "field": field},
+                case_dir=case_dir,
             )
             result = {"status": "set", "field": field, "value": value}
             outcome.note(result)
@@ -1423,6 +1451,7 @@ def create_server() -> FastMCP:
         If field is empty, returns all metadata. If field is specified,
         returns that field's value (or null if not set).
         """
+        _lookup("get_case_metadata", {"field": field})
         try:
             case_dir = _resolve_case_dir()
             meta = load_case_meta(case_dir)
@@ -1441,6 +1470,7 @@ def create_server() -> FastMCP:
     def list_profiles() -> dict:
         """List available report profiles with descriptions and
         Zeltser tool mappings."""
+        _lookup("list_profiles", case_read=False)  # a reference: the profiles
         profiles = []
         for name, profile in PROFILES.items():
             profiles.append(
@@ -1617,6 +1647,7 @@ def create_server() -> FastMCP:
                     "characters": len(content),
                 },
                 result_summary=_cli_report.save_record(case_dir, report_path),
+                case_dir=case_dir,
             )
             result = {
                 "status": "saved",
@@ -1644,6 +1675,7 @@ def create_server() -> FastMCP:
         or no save record. A file whose size is no recorded size is changed
         and isn't read. A link under a recorded name is never unchanged: the
         saved file was the file itself."""
+        _lookup("list_reports")
         try:
             case_dir = _resolve_case_dir()
             reports_dir = case_dir / "reports"
@@ -1672,6 +1704,9 @@ def create_server() -> FastMCP:
             return {"error": "not enough memory to hash the saved reports; try again"}
 
     show_tool_replies(server)
+    every_call_leaves_a_line(
+        server, audit, lambda: os.environ.get("VHIR_CASES_DIR", _DEFAULT_CASES_DIR)
+    )
     return server
 
 

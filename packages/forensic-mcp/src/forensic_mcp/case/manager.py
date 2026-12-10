@@ -25,6 +25,7 @@ import yaml
 from sift_common import file_identity as fi
 from sift_common import ioc_types
 from sift_common import provenance as pv
+from sift_common.audit import CaseResolution, failed_resolution
 
 from forensic_mcp.audit import resolve_examiner
 from forensic_mcp.discipline.validation import (
@@ -610,10 +611,21 @@ def _audit_entries(case_dir: Path) -> dict[str, dict]:
     return out
 
 
+# What a client hook's line for a non-shell call names (it has no params)
+_HOOK_TARGETS = ("path", "pattern", "glob", "url", "query", "skill", "description",
+                 "mcp_server", "args_sha256", "content_sha256", "prompt_sha256")  # fmt: skip
+
+
 def _what_ran(entry: dict) -> str:
     """What an audit entry ran: its command, whitespace-normalised, or its
-    tool and parameters. A re-run of the same thing has a new id, not a new
-    key."""
+    tool and parameters (a client hook's line: its tool and what it acted
+    on). A re-run of the same thing has a new id, not a new key."""
+    if entry.get("source") == "claude-code-hook":
+        cmd = entry.get("command")
+        if isinstance(cmd, str) and cmd.strip():
+            return " ".join(cmd.split())
+        on = {k: entry[k] for k in _HOOK_TARGETS if entry.get(k)}
+        return f"{entry.get('tool', '')} {json.dumps(on, sort_keys=True, default=str)}"
     params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
     cmd = params.get("command")
     if isinstance(cmd, list):
@@ -995,22 +1007,25 @@ class CaseManager:
     def examiner(self) -> str:
         return resolve_examiner()
 
-    def audit_case_dir(self) -> Path | None:
+    def audit_case_dir(self) -> Path | CaseResolution | None:
         """The active case directory for audit entries, read from the pointer as
         _require_active_case reads it, but with no side effects: no cached state
-        changes and no closed-case check. None when there's no valid case."""
+        changes and no closed-case check. A pointer that names no valid case
+        gives its own kind (case gone, write failed): the line goes to the
+        no-case log, never to VHIR_CASE_DIR's case. None with no pointer."""
         try:
             content = _ACTIVE_CASE_FILE.read_text().strip()
-            if not content:
-                return None
-            if os.path.isabs(content):
-                case_dir = Path(content)
-            else:
-                _validate_case_id(content)
-                case_dir = self.cases_dir / content
-            return case_dir if (case_dir / "CASE.yaml").exists() else None
+            if content:
+                if os.path.isabs(content):
+                    case_dir = Path(content)
+                else:
+                    _validate_case_id(content)
+                    case_dir = self.cases_dir / content
+                if (case_dir / "CASE.yaml").exists():
+                    return case_dir
         except (OSError, ValueError):
-            return None
+            pass
+        return failed_resolution(_ACTIVE_CASE_FILE)
 
     def _require_active_case(self) -> Path:
         # Re-read active_case file on every call to detect case switches

@@ -10,6 +10,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parent.parent.parent
 HOOKS = ROOT / "claude-code" / "shared" / "hooks"
 
@@ -114,15 +116,21 @@ def test_an_allowed_command_writes_nothing_from_the_guard(tmp_path):
     assert r.returncode == 0 and not (case / "audit" / "claude-code.jsonl").exists()
 
 
-def test_the_template_registers_the_audit_hook_for_both_events():
-    hooks = json.loads((ROOT / "claude-code" / "full" / "settings.json").read_text())[
-        "hooks"
-    ]
-    for event in ("PostToolUseFailure", "PermissionDenied"):
-        cmds = [
-            h["command"]
-            for e in hooks[event]
-            if e["matcher"] == "Bash"
-            for h in e["hooks"]
-        ]
-        assert any(c.endswith("/forensic-audit.sh") for c in cmds), event
+@pytest.mark.parametrize("template", ["full", "lite"])
+def test_the_template_registers_the_audit_hook_for_every_tool_and_event(template):
+    settings = ROOT / "claude-code" / template / "settings.json"
+    hooks = json.loads(settings.read_text())["hooks"]
+    for event in (
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionDenied",
+        "PermissionRequest",
+    ):
+        entries = hooks[event]
+        cmds = [h["command"] for e in entries if e["matcher"] == "*" for h in e["hooks"]]  # fmt: skip
+        # the script, then Lite's --lite (its notice names Lite's /case command)
+        ours = r"/forensic-audit\.sh(\s--lite)?$"
+        assert any(re.search(ours, c) for c in cmds), event
+        # one entry per event: a second matcher would run the hook twice for a call
+        audit = [h for e in entries for h in e["hooks"] if "audit" in h["command"]]
+        assert len(audit) == 1, (event, audit)

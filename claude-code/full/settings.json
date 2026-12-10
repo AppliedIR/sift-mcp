@@ -35,16 +35,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/forensic-audit.sh"
-          }
-        ]
-      },
-      {
-        "matcher": "Skill",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",
@@ -55,7 +46,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "Bash",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",
@@ -66,7 +57,18 @@
     ],
     "PermissionDenied": [
       {
-        "matcher": "Bash",
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/forensic-audit.sh"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",

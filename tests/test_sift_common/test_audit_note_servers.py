@@ -201,8 +201,20 @@ def test_no_case_over_stdio_says_so_and_warns_nothing(module, tool, args, stdio)
 
 
 def test_no_case_in_process_says_so_and_warns_nothing(home, tmp_path):
-    _case(tmp_path, "case-x")  # named by the call, not active
-    _no_case(_call(rms.create_server(), "generate_report", case_id="case-x"))
+    # report-mcp: a report from a named, existing case is recorded in that
+    # case, with no note, though no case is active
+    case_x = _case(tmp_path, "case-x")
+    reply = _call(rms.create_server(), "generate_report", case_id="case-x")
+    assert "audit" not in reply and "warning" not in reply, reply
+    tools = [json.loads(x)["tool"] for x in
+             (case_x / "audit" / "report-mcp.jsonl").read_text().splitlines()]  # fmt: skip
+    assert tools == ["generate_report"]
+    # with no case named and none active it answers nothing: its refusal names
+    # the cause
+    reply = _call(rms.create_server(), "generate_report")
+    assert reply == {
+        "error": "No active case. Use case_init or case_activate first."
+    }, reply
     _no_case(_wrapped("windows_triage.server", "WindowsTriageServer",
                       "windows-triage-mcp", {"verdict": "UNKNOWN"}))  # fmt: skip
     _no_case(_wrapped("opencti_mcp.server", "OpenCTIMCPServer", "opencti-mcp",

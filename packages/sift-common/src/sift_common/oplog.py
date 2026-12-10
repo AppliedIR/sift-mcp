@@ -15,7 +15,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+LOOKUPS_LOG = "lookups.jsonl"  # in ~/.vhir/logs: reference lookups, and reads in a case
+NO_CASE_LOG = "no-case-audit.jsonl"  # in ~/.vhir/logs: every other line with no case
 _ARG_CHARS = 120  # each string argument in lookups.jsonl
+_REFUSED_CHARS = 400  # a refused call's reason in lookups.jsonl
 
 
 class _StructuredFormatter(logging.Formatter):
@@ -123,34 +126,75 @@ def log_lookup(
     source: str,
     lookup: str,
     args: dict | None = None,
-    case_dir_resolver: Callable[[], Path | str | None] | None = None,
+    case_dir_resolver: Callable[[], Any] | None = None,
+    refused: str = "",
+    active_case: str = "",
+    case_read: bool = False,
 ) -> None:
-    """One line in ~/.vhir/logs/lookups.jsonl for a reference lookup that
-    has no case audit entry: the time, the writer, the tool, the active case's
-    name and the scalar arguments (each string cut). Outside every case, so
-    never exported. Never raises: a failure is an oplog warning.
+    """One line for a call with no case audit entry: the time, the writer,
+    the tool, the active case's name and the scalar arguments (each string
+    cut). Outside every case, so never exported. Never raises: a failure is
+    an oplog warning.
+
+    Where: ~/.vhir/logs/lookups.jsonl for a reference lookup (no case entry
+    by design), naming its case, or null with none; and for a read of a
+    case's data (`case_read`) that names its case. Every other line with no
+    case (a read of a case's data, a failure or a refusal: one with a kind
+    in "not_recorded") goes to ~/.vhir/logs/no-case-audit.jsonl, where the
+    audit hook writes its own lines with no case. Each file 0600. The tool
+    is "lookup" in lookups.jsonl, and "tool" in no-case-audit.jsonl (the
+    hook's key there).
 
     The case is chosen as the writer's AuditWriter chooses it: its own case
     resolver first (the one it passes here), then VHIR_CASE_DIR, then the
-    active case pointer."""
+    active case pointer. The resolver's answer is final when it is a path,
+    "" (no case: the line's case is null) or a CaseResolution: a failure
+    (no case, case gone, write failed) gives case null and the kind in
+    "not_recorded", never another case; for case_gone, "not_a_case" names
+    the folder (or case id) that is no case. Its None falls through. `refused`:
+    why the call was refused, kept on the line (cut). `active_case`: for a
+    line in no case, the case active when the call was made (the case the AI
+    client's own line of it is in), so vhir's summary of that case can count
+    the call as one its server refused or couldn't write, not client-side
+    only."""
     try:
         from sift_common import resolve_case_dir
+        from sift_common.audit import CaseResolution, line_written
 
-        case_dir = (case_dir_resolver and case_dir_resolver()) or resolve_case_dir()
+        line_written()  # the call's line, written or tried
+
+        found = case_dir_resolver() if case_dir_resolver else None
+        failed = gone = ""
+        if isinstance(found, CaseResolution):
+            failed = "" if found.outcome == "case" else found.outcome
+            gone = found.path if found.outcome == "case_gone" else ""
+            found = found.path if found.outcome == "case" else ""
+        case_dir = resolve_case_dir() if found is None else found
         case = Path(case_dir).name or None
         kept = {
             k: v[:_ARG_CHARS] if isinstance(v, str) else v
             for k, v in (args or {}).items()
             if isinstance(v, (str, int, bool))
         }
+        no_case = case is None and bool(failed or case_read)
         line = {
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": source,
-            "lookup": lookup,
+            # the tool: "tool" in the no-case log, as the hook's lines there
+            ("tool" if no_case else "lookup"): lookup,
             "case": case,
             "args": kept,
         }
-        path = Path.home() / ".vhir" / "logs" / "lookups.jsonl"
+        if failed:
+            line["not_recorded"] = failed
+        if gone:  # the case the call named or resolved, which is no case
+            line["not_a_case"] = gone
+        if refused:
+            line["refused"] = refused[:_REFUSED_CHARS]
+        if active_case and failed:
+            line["active_case"] = active_case
+        name = NO_CASE_LOG if no_case else LOOKUPS_LOG
+        path = Path.home() / ".vhir" / "logs" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
