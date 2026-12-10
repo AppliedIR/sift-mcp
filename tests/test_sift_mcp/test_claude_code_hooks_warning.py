@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -183,16 +184,73 @@ def test_unchanged_files_are_not_read_again(box, monkeypatch):
     box()
     assert "controls_warning" not in _reply()
     reads = []
-    real = Path.read_text
+    real = os.open
 
-    def counted(self, *a, **kw):
-        reads.append(self)
-        return real(self, *a, **kw)
+    def counted(path, *a, **kw):
+        reads.append(Path(path))
+        return real(path, *a, **kw)
 
-    monkeypatch.setattr(Path, "read_text", counted)
+    monkeypatch.setattr(os, "open", counted)
     for _ in range(3):
         _reply()
     assert not [p for p in reads if p.name.startswith("settings")], reads
+
+
+def _within(seconds: float) -> dict:
+    """The reply, which must come back within `seconds`."""
+    got: list[dict] = []
+    t = threading.Thread(target=lambda: got.append(_reply()), daemon=True)
+    t.start()
+    t.join(seconds)
+    assert got, f"no reply within {seconds} s"
+    return got[0]
+
+
+@pytest.fixture
+def fifo_at():
+    made: list[Path] = []
+
+    def make(path: Path) -> Path:
+        if path.exists():
+            path.unlink()
+        os.mkfifo(path)
+        made.append(path)
+        return path
+
+    yield make
+    for path in made:  # lets any reader still waiting on it go
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+
+
+@pytest.mark.parametrize("where", ["case", "user"])
+def test_a_settings_file_that_is_not_a_plain_file_is_named(box, fifo_at, where):
+    box()
+    path = box.case / ".claude" / "settings.json" if where == "case" else box.user
+    fifo_at(path)
+    reply = _within(5)
+    assert reply["controls_warning"] == _warned_for(path)
+    assert reply["success"] is True
+
+
+@pytest.mark.parametrize("where", ["case", "user"])
+def test_a_settings_file_over_1_mib_is_named(box, where):
+    box()
+    path = box.case / ".claude" / "settings.json" if where == "case" else box.user
+    big = {**_hooked(Path.home()), "pad": "x" * (1 << 20)}
+    box.write(path, big)
+    assert _within(5)["controls_warning"] == _warned_for(path)
+
+
+def test_a_settings_file_of_1_mib_is_read(box):
+    box()
+    path = box.case / ".claude" / "settings.json"
+    pad = "x" * ((1 << 20) - len(json.dumps({"pad": ""})))
+    box.write(path, {"pad": pad})
+    assert path.stat().st_size == 1 << 20
+    assert "controls_warning" not in _within(5)
 
 
 def test_the_events_checked_are_the_ones_setup_writes():

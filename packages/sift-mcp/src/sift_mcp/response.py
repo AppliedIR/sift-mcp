@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import stat
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -191,10 +192,37 @@ def _cc_files() -> list[Path] | None:
     return files
 
 
-def _settings(path: Path) -> dict | None:
+_SETTINGS_MAX = 1 << 20
+_UNREADABLE = "unreadable"
+
+
+def _settings(path: Path) -> dict | str | None:
+    """The file's JSON object; None when it is absent or holds no JSON object;
+    _UNREADABLE when it can't be read, isn't a regular file or is over
+    _SETTINGS_MAX bytes."""
     try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _UNREADABLE
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _SETTINGS_MAX:
+            return _UNREADABLE
+        chunks, size = [], 0
+        while chunk := os.read(fd, 65536):
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > _SETTINGS_MAX:
+                return _UNREADABLE
+    except OSError:
+        return _UNREADABLE
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(b"".join(chunks))
+    except ValueError:
         return None
     return data if isinstance(data, dict) else None
 
@@ -219,11 +247,13 @@ def _audited(settings: dict) -> bool:
 def _cc_line(files: list[Path]) -> str | None:
     user, *case = files
     found = _settings(user)
-    on = found is not None and found.get(_HOOKS_OFF) is not True and _audited(found)
-    off = [] if on else [user]
+    on = isinstance(found, dict) and found.get(_HOOKS_OFF) is not True
+    off = [] if on and _audited(found) else [user]
     for path in case:
         found = _settings(path)
-        if found and found.get(_HOOKS_OFF) is True:
+        if found == _UNREADABLE or (
+            isinstance(found, dict) and found.get(_HOOKS_OFF) is True
+        ):
             off.append(path)
     return CC_WARNING.format(", ".join(str(p) for p in off)) if off else None
 
