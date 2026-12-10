@@ -26,10 +26,11 @@ _MAX_TITLE = 500
 _MAX_TEXT = 10_000
 _MAX_SHORT = 200
 
-# get_actions' description, and its reply when the case has no action notes
-_NO_ACTION_NOTES = (
-    "Return the action notes recorded with record_action. Tool calls are in the "
-    "audit trail: see case-mcp audit_summary."
+# get_actions' description: what an empty list means, and where the tool calls are
+_ACTIONS_DESCRIPTION = (
+    "Return the action notes recorded with record_action. An empty list means no "
+    "action notes are recorded yet. Tool calls are in the audit trail: see "
+    "case-mcp audit_summary."
 )
 
 
@@ -655,12 +656,11 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
                 "offset": offset,
             }
 
-    @server.tool(description=_NO_ACTION_NOTES)
+    @server.tool(description=_ACTIONS_DESCRIPTION)
     def get_actions(limit: int = 50):
         _lookup("get_actions", {"limit": limit}, case_read=True)
         try:
-            # no notes: say where the tool calls are, never a bare []
-            return manager.get_actions(limit) or _NO_ACTION_NOTES
+            return manager.get_actions(limit)
         except Exception as e:
             logger.error("get_actions failed: %s", e)
             return [{"error": str(e)}]

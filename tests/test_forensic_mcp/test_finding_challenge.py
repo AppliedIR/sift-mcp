@@ -925,29 +925,40 @@ def test_a_check_citing_an_evidence_backend_id_is_still_graded(case):
 
 # --- get_actions returns the record_action notes ----------------------------
 
-NO_NOTES = (
-    "Return the action notes recorded with record_action. Tool calls are in "
-    "the audit trail: see case-mcp audit_summary."
+ACTIONS_DESCRIPTION = (
+    "Return the action notes recorded with record_action. An empty list means "
+    "no action notes are recorded yet. Tool calls are in the audit trail: see "
+    "case-mcp audit_summary."
 )
 
 
-def _get_actions() -> str:
+def _get_actions():
+    """get_actions' reply, as the tool returns it."""
+    return create_server()._tool_manager.get_tool("get_actions").fn()
+
+
+def _served() -> str:
+    """get_actions' reply as an MCP client receives it."""
     r = asyncio.run(create_server().call_tool("get_actions", {}))
     r = r[0] if isinstance(r, tuple) else r
     return "\n".join(c.text for c in r)
 
 
-def test_get_actions_says_where_the_tool_calls_are():
+def test_get_actions_description_says_what_an_empty_list_means():
     tool = create_server()._tool_manager.get_tool("get_actions")
-    assert " ".join(tool.description.split()) == NO_NOTES
+    assert " ".join(tool.description.split()) == ACTIONS_DESCRIPTION
 
 
-def test_get_actions_with_no_notes_says_so_instead_of_an_empty_list(case):
-    assert _get_actions() == NO_NOTES
+def test_get_actions_on_a_case_with_no_notes_returns_an_empty_list(case):
+    reply = _get_actions()
+    assert isinstance(reply, list)
+    assert reply == []
 
 
-def test_get_actions_returns_a_recorded_note(case):
+def test_get_actions_with_a_recorded_note_returns_a_list(case):
     fmanager.CaseManager().record_action("pulled the USB timeline by hand")
-    text = _get_actions()
-    assert "pulled the USB timeline by hand" in text
-    assert NO_NOTES not in text
+    reply = _get_actions()
+    assert isinstance(reply, list)
+    assert len(reply) == 1
+    assert "pulled the USB timeline by hand" in json.dumps(reply)
+    assert "pulled the USB timeline by hand" in _served()
