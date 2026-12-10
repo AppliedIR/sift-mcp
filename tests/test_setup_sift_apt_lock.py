@@ -197,6 +197,7 @@ def test_a_step_that_said_nothing_gives_the_callers_reason(tmp_path):
 def _bwrap_socat(tmp_path, rc, say=""):
     body = "\n".join(
         [
+            "PLATFORM=Linux",
             *(top_level(f"{v}_FAILED") for v in ("BWRAP", "SOCAT", "JOIN", "WIN_JOIN")),
             BWRAP_SOCAT,
             FAILED_SUMMARY,
@@ -269,6 +270,7 @@ def test_without_bwrap_the_sandbox_test_says_it_was_skipped_and_l9_is_off(tmp_pa
 def test_a_join_code_that_wasnt_made_is_a_named_install_error(tmp_path, which):
     body = "\n".join(
         [
+            "PLATFORM=Linux",
             *(top_level(f"{v}_FAILED") for v in ("BWRAP", "SOCAT", "JOIN", "WIN_JOIN")),
             f'{which}_FAILED="{LOCK_LINE}"',
             FAILED_SUMMARY,

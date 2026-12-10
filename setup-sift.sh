@@ -2798,12 +2798,14 @@ if [[ -n "$EZ_FAILED" ]]; then
     INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
 fi
 # A package or a join code that didn't install: named, with apt's or the step's reason.
-if [[ -n "$BWRAP_FAILED" ]]; then
+# On macOS, which this installer lets through with a warning, bubblewrap and socat
+# stay the warnings their steps gave.
+if [[ "$PLATFORM" == "Linux" && -n "$BWRAP_FAILED" ]]; then
     echo ""
     err "bubblewrap didn't install, so the kernel sandbox (L9) is off: $BWRAP_FAILED. Install it with 'sudo apt install bubblewrap', then re-run setup-sift.sh."
     INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
 fi
-if [[ -n "$SOCAT_FAILED" ]]; then
+if [[ "$PLATFORM" == "Linux" && -n "$SOCAT_FAILED" ]]; then
     echo ""
     err "socat didn't install, so the sandbox's network proxy may not work: $SOCAT_FAILED. Install it with 'sudo apt install socat', then re-run setup-sift.sh."
     INSTALL_ERRORS=$((INSTALL_ERRORS + 1))
