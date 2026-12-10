@@ -12,7 +12,7 @@ call once every check has passed.
 import os
 import subprocess
 import sys
-import time
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -46,6 +46,37 @@ def judge(command: list[str], case: str | None = None, cwd: str | None = None) -
         except Reached:
             return "allowed"
     raise AssertionError("run_command returned without running or refusing")
+
+
+class Seen:
+    """What a call's checks did: the tails they drew from its one-dash words
+    (attached_paths) and the paths they checked as reads, in order."""
+
+    def __init__(self):
+        self.tails = 0
+        self.reads: list[str] = []
+
+
+@contextmanager
+def watched():
+    """A Seen for the checks run inside; each check still runs as it would."""
+    seen = Seen()
+    draw, check = generic.attached_paths, generic.validate_input_path
+
+    def counted(arg):
+        for tail in draw(arg):
+            seen.tails += 1
+            yield tail
+
+    def recorded(path, *args, **kwargs):
+        seen.reads.append(path)
+        return check(path, *args, **kwargs)
+
+    with (
+        patch("sift_mcp.tools.generic.attached_paths", counted),
+        patch("sift_mcp.tools.generic.validate_input_path", recorded),
+    ):
+        yield seen
 
 
 @pytest.fixture
@@ -584,19 +615,34 @@ def test_red_an_attached_home_tail_is_checked_as_written_too(link, word, where):
 
 
 # tshark <word> judged in a child under a 1 GiB data limit: the seconds the
-# checks took, then the verdict (its first 300 characters)
+# checks took, the tails they drew and the paths they checked as reads, then
+# the verdict (its first 300 characters)
 _JUDGE_IN_A_CHILD = """
 import resource, sys, time
 from unittest.mock import patch
+from sift_mcp.tools import generic
 from sift_mcp.tools.generic import run_command
 class Reached(Exception):
     pass
 def stop(_timeout=None):
     raise Reached
+tails, reads = [0], [0]
+draw, check = generic.attached_paths, generic.validate_input_path
+def counted(arg):
+    for tail in draw(arg):
+        tails[0] += 1
+        yield tail
+def recorded(*args, **kwargs):
+    reads[0] += 1
+    return check(*args, **kwargs)
 resource.setrlimit(resource.RLIMIT_DATA, (1 << 30, 1 << 30))
 case, word = sys.argv[1], sys.argv[2]
 start = time.monotonic()
-with patch("sift_mcp.tools.generic.find_binary", return_value="/usr/bin/true"):
+with (
+    patch("sift_mcp.tools.generic.find_binary", return_value="/usr/bin/true"),
+    patch("sift_mcp.tools.generic.attached_paths", counted),
+    patch("sift_mcp.tools.generic.validate_input_path", recorded),
+):
     try:
         run_command(["tshark", word], case_dir=case, cwd=case, before_run=stop)
         got = "returned"
@@ -604,13 +650,14 @@ with patch("sift_mcp.tools.generic.find_binary", return_value="/usr/bin/true"):
         got = "allowed"
     except ValueError as e:
         got = f"refused: {e}"
-print(f"{time.monotonic() - start:.3f}")
+print(f"{time.monotonic() - start:.3f} {tails[0]} {reads[0]}")
 print(got[:300])
 """
 
 
-def judge_in_a_child(case, word: str) -> tuple[float, str] | None:
-    """(seconds, verdict) for tshark <word>; None when it ran past 60 s."""
+def judge_in_a_child(case, word: str) -> tuple[float, int, int, str] | None:
+    """(seconds, tails drawn, paths checked as reads, verdict) for tshark
+    <word>; None when it ran past 60 s."""
     try:
         done = subprocess.run(
             [sys.executable, "-c", _JUDGE_IN_A_CHILD, str(case), word],
@@ -621,12 +668,13 @@ def judge_in_a_child(case, word: str) -> tuple[float, str] | None:
     except subprocess.TimeoutExpired:
         return None
     assert done.returncode == 0, done.stderr[-2000:]
-    took, got = done.stdout.split("\n", 1)
-    return float(took), got.strip()
+    counts, got = done.stdout.split("\n", 1)
+    took, tails, reads = counts.split()
+    return float(took), int(tails), int(reads), got.strip()
 
 
 # a one-dash word over 8 KiB, for a tool with no input options listed, is
-# refused before its tails are read: none held at once, and no time per tail
+# refused before its tails are read: none drawn, none checked, none held
 @pytest.mark.parametrize(
     "word", ["-r" + "/" * 65536, "-r" + "../" * 21845], ids=["slashes", "dot-dots"]
 )
@@ -634,9 +682,10 @@ def test_red_a_long_attached_word_is_refused_at_once(word, where):
     case, _ = where
     done = judge_in_a_child(case, word)
     assert done is not None, "the checks ran past 60 s"
-    took, got = done
+    took, tails, reads, got = done
+    print(f"{len(word)} chars: took {took:.3f}s")  # recorded on a pass too (-rP)
     assert got.startswith("refused:") and "too long to check" in got, got
-    assert took < 2, took
+    assert (tails, reads) == (0, 0), (tails, reads)
 
 
 # the bound is 8,192 bytes of the word as the tool gets it: a word of that
@@ -694,14 +743,17 @@ def test_the_attached_tails_are_budgeted(words, held, where):
 
 
 def test_a_word_of_4095_tails_under_the_byte_bound_is_refused_at_once(where):
+    """Refused inside its word's budget: of its 4,095 tails, one past the
+    budget is drawn and at most the budget is checked."""
     case, _ = where
     word = "-r" + "/a" * 4095  # 8,192 bytes: under the byte bound
-    start = time.monotonic()
-    got = judge(["tshark", word], case, cwd=case)
-    took = time.monotonic() - start
-    print(f"4095 tails: took {took:.3f}s")  # recorded on a pass too (-rP)
+    per_word = generic._ATTACHED_TAILS_PER_WORD
+    with watched() as seen:
+        got = judge(["tshark", word], case, cwd=case)
+    assert got.startswith("refused:"), got[:300]
     assert "too many path parts to check" in got, got[:300]
-    assert took < 1, took
+    assert seen.tails <= per_word + 1, seen.tails
+    assert len(seen.reads) <= per_word, len(seen.reads)
 
 
 # the call's budget is one across its wrappers' words and the tool's, and
@@ -728,11 +780,12 @@ def test_the_tail_budget_spans_the_call(command, where):
 def test_a_two_dash_value_is_one_path_and_spends_no_tails(where):
     """--opt=<value> is checked as its value, one path, however many "/"."""
     case, _ = where
-    start = time.monotonic()
-    got = judge(["tshark", "--opt=" + "/a" * 4095], case, cwd=case)
-    took = time.monotonic() - start
+    value = "/a" * 4095
+    with watched() as seen:
+        got = judge(["tshark", "--opt=" + value], case, cwd=case)
     assert got == "allowed", got[:300]
-    assert took < 1, took
+    assert seen.tails == 0, seen.tails
+    assert seen.reads == [value], [len(p) for p in seen.reads]
 
 
 def test_each_call_has_its_own_tail_budget(where):
