@@ -396,6 +396,54 @@ def _break_the_note(know: Path) -> None:
     path.write_bytes(raw[:10] + b"\xff" + raw[10:])
 
 
+# how a note that couldn't be opened is named, word for word
+NOT_OPENED = "{}: not indexed: [Errno 13] Permission denied: '{}'. " + KEPT
+
+
+def _unopenable(path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.fail("runs as root, which reads an unreadable file: run as a user")
+    path.chmod(0)
+    if os.access(path, os.R_OK):
+        path.chmod(0o644)
+        pytest.fail(f"{path} is still readable after chmod 0")
+
+
+def test_a_check_over_an_unopenable_known_note_names_it_and_completes(rig):
+    """A check hashes each known file to find the modified ones; a note it
+    can't open is named as a refresh names it, and the check completes."""
+    _legacy_install(rig)
+    assert _refresh(rig).status == "success"
+    path = rig.know / "notes" / "probe-note.md"
+    _unopenable(path)
+    try:
+        result = _refresh(rig, check_only=True)
+    finally:
+        path.chmod(0o644)
+    assert result.status != "error", result.errors
+    said = NOT_OPENED.format("notes/probe-note.md", path)
+    assert said in result.warnings, result.warnings
+    assert result.documents_modified == 0, result
+
+
+def test_a_build_names_an_unopenable_note_in_its_warnings(rig):
+    """A build syncs the examiner store as a refresh does, and names a note it
+    can't open in its warnings as a refresh does; the note's records stay."""
+    _legacy_install(rig)
+    assert _refresh(rig).status == "success"
+    path = rig.know / "notes" / "probe-note.md"
+    _unopenable(path)
+    _new_process()
+    try:
+        result = rig.build.build(skip_online=True, data_dir=rig.data)
+    finally:
+        path.chmod(0o644)
+    assert result.status == "success", result.errors
+    said = NOT_OPENED.format("notes/probe-note.md", path)
+    assert said in result.warnings, result.warnings
+    assert _user(rig).get("user_probe-note_0") == NOTE
+
+
 def test_the_same_folder_spelled_another_way_keeps_the_legacy_records(rig, monkeypatch):
     """The legacy records name the folder absolutely; this refresh is given
     it relatively (--knowledge-dir knowledge). One folder: still held."""
