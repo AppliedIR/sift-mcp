@@ -400,7 +400,9 @@ loading is the biggest performance lever for LibreChat.
 **Why this matters:** Without deferred loading, every backend's tool
 definitions load into every request, and they take a large share of the
 context window (see the [tool counts per backend](../README.md)). With
-deferred loading, only the core tools load and the rest are discovered on
+every Valhuntir server selected, the tool definitions take about 25,000
+tokens: use a model with a context window well above that (the documented
+setup uses 200k). With deferred loading, only the core tools load and the rest are discovered on
 demand via Tool Search. With `promptCache`, all system content is cached at
 a 90% discount after turn 1.
 
