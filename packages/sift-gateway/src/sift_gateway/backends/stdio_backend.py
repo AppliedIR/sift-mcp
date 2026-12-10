@@ -7,6 +7,7 @@ import os
 import sys
 import weakref
 from contextlib import AsyncExitStack
+from urllib.request import getproxies_environment
 
 import anyio
 import sift_common
@@ -135,6 +136,72 @@ _FINISH = 1  # after the connection is lost, a call may still be answered this l
 # noticed. 30s is generous for healthy backends, fail-fast for hung.
 _INITIALIZE_TIMEOUT = 30
 
+# What a backend inherits from the gateway's own env, beside the SDK's
+# default set: the case identity (VHIR_*, with a config env) and the user's
+# proxy settings (always), as the gateway's own urllib reads them, under the
+# two usual names of each (HTTPS_PROXY and https_proxy), as clients differ on
+# which case they read. No other variable of the gateway's reaches it.
+_SCHEMES = ("http", "https", "all", "no")
+_PROXY_NAMES = tuple(f"{scheme}_proxy" for scheme in _SCHEMES)
+_LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+def _read(items: list[tuple[str, str]]) -> dict:
+    """Each scheme's value in these proxy (name, value) pairs, as urllib reads
+    an env: the name in any case, then the name ending in "_proxy" over it,
+    the last in order of each; an empty one of those unsets its scheme."""
+    proxies = {}
+    for name, value in items:
+        if value:
+            proxies[name[:-6].lower()] = value
+    for name, value in items:
+        if name.endswith("_proxy"):
+            if value:
+                proxies[name[:-6].lower()] = value
+            else:
+                proxies.pop(name[:-6].lower(), None)
+    return proxies
+
+
+def _bypass(value: str) -> str:
+    """A bypass list with loopback in it, where backends reach the gateway and
+    OpenSearch. A "*" beside other hosts stays as written: urllib bypasses
+    every host only for a list that is exactly "*"."""
+    hosts = {host.strip() for host in value.split(",")}
+    missing = [host for host in _LOOPBACK if host not in hosts]
+    return ",".join(filter(None, [value, *missing]))
+
+
+def _backend_env(config_env: dict | None) -> dict | None:
+    """The env a backend starts with, built fresh: the stored config is never
+    changed. A config value wins; an empty one (an unset ${VAR}) is dropped.
+    With no proxy in the gateway's env, that is all. Otherwise each scheme
+    goes as the gateway's own urllib reads its env, unless the config sets it,
+    in any case of its name: then as urllib reads the config's names. Every
+    host of every bypass list the config sets is kept; with none set there,
+    the gateway's list. A list that is exactly "*" bypasses every host and is
+    passed alone. Each value is passed under its two usual names alone."""
+    env = None
+    if config_env:
+        vhir = {k: v for k, v in os.environ.items() if k.startswith("VHIR_")}
+        env = {k: v for k, v in {**vhir, **config_env}.items() if v}
+    if not any(v for k, v in os.environ.items() if k.lower() in _PROXY_NAMES):
+        return env
+    env = dict(env or {})
+    configured = [(k, env.pop(k)) for k in list(env) if k.lower() in _PROXY_NAMES]
+    proxies = {k: v for k, v in getproxies_environment().items() if k in _SCHEMES}
+    proxies.update(_read(configured))
+    lists = [value for name, value in configured if name.lower() == "no_proxy"]
+    if lists:
+        hosts = (host.strip() for value in lists for host in value.split(","))
+        proxies["no"] = ",".join(dict.fromkeys(filter(None, hosts)))
+    else:
+        lists = [proxies.get("no", "")]
+    proxies["no"] = "*" if "*" in lists else _bypass(proxies.get("no", ""))
+    for scheme, value in proxies.items():
+        env[f"{scheme.upper()}_PROXY"] = env[f"{scheme}_proxy"] = value
+    return env
+
 
 class StdioMCPBackend(MCPBackend):
     """Backend that manages a subprocess MCP server via stdio transport."""
@@ -213,24 +280,15 @@ class StdioMCPBackend(MCPBackend):
 
         command = self.config.get("command", "python")
         args = self.config.get("args", [])
-        env = self.config.get("env") or None
         # Python backends run isolated: the gateway's cwd is never on sys.path.
         # Not one whose env sets PYTHONPATH, which -I would ignore.
         if (
             args[:1] == ["-m"]
             and os.path.basename(command).startswith("python")
-            and "PYTHONPATH" not in (env or {})
+            and "PYTHONPATH" not in (self.config.get("env") or {})
         ):
             args = ["-I", *args]
-
-        # When config provides explicit env vars, merge VHIR_* from parent
-        # so examiner identity and case dir propagate to backend subprocesses.
-        if env is not None:
-            for key, val in os.environ.items():
-                if key.startswith("VHIR_") and key not in env:
-                    env[key] = val
-            # Remove empty values (from unset ${VAR} interpolation)
-            env = {k: v for k, v in env.items() if v}
+        env = _backend_env(self.config.get("env"))
 
         server_params = StdioServerParameters(
             command=command,
