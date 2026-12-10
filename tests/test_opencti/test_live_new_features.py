@@ -16,11 +16,21 @@ from opencti_mcp.client import CircuitState, OpenCTIClient
 from opencti_mcp.config import Config
 from opencti_mcp.feature_flags import FeatureFlags, reset_feature_flags
 
+LIVE = os.environ.get("RUN_LIVE_TESTS", "false").lower() == "true"
+
 # Skip unless explicitly opted in (live tests hit a real OpenCTI instance)
 pytestmark = pytest.mark.skipif(
-    os.environ.get("RUN_LIVE_TESTS", "false").lower() != "true",
+    not LIVE,
     reason="Live tests require RUN_LIVE_TESTS=true",
 )
+
+if LIVE:
+
+    @pytest.fixture(autouse=True)
+    def no_provider_network():
+        """Live tests query the real OpenCTI, so this module replaces
+        conftest's no-network fixture. Without RUN_LIVE_TESTS that fixture
+        applies here as everywhere else."""
 
 
 @pytest.fixture(scope="module")
