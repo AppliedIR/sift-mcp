@@ -762,11 +762,13 @@ def test_running_the_printed_command_leaves_the_next_check_passing(
 DEPS = Path(__file__).parent.parent / "deps"
 
 
-# Each lock as 0.6.6's refresh made it (sha256), and the one change since: the
-# hold, which brings back 2.9.0.post0 and drops tzdata (only 3.0.0 needs it).
+# Each lock as the 2026-12-11 refresh would make it without the hold (sha256):
+# filelock, oauthlib, opentelemetry-api, opentelemetry-sdk and
+# opentelemetry-semantic-conventions moved to their 2026-11-22 releases. The
+# hold brings back 2.9.0.post0 and drops tzdata (only 3.0.0 needs it).
 REFRESHED = {
-    "vhir.lock": "35dd09328e2dfc603f517930232913e37602516ede3bf382b290d734e9a5b224",
-    "vhir-cpu.lock": "b6d3441913c17e9cf9267ed2daf156e65677b78b6dadfe2630214cd8d0f15425",
+    "vhir.lock": "c93c4fbfe5f5bb6913cac150565c2a79b5508515cc299aaa4825aca4f8af88d6",
+    "vhir-cpu.lock": "df9fb897b7c55d1548534c1f64bea631d6e733bcd6e2b29f1671a89ee0936e0f",
 }
 HELD = "# held            python-dateutil<3\n"
 DATEUTIL = """\
