@@ -36,7 +36,6 @@ ALLOWED = {
     ("skills/vhir-welcome/SKILL.md", "Claude Code: /exit or Ctrl+C"): "client",
     ("skills/vhir-welcome/SKILL.md", "your most recent session; claude"): "client",
     ("skills/vhir-welcome/SKILL.md", "Codex: codex -p valhuntir"): "client",
-    ("skills/vhir-welcome/SKILL.md", "bwrap --ro-bind / / --unshare-net"): "check",
     ("skills/vhir-welcome/SKILL.md", "Valhuntir MCP servers (it was started"): "client",
     ("skills/vhir-welcome/SKILL.md", 'If not: "Start Codex with'): "client",
     ("skills/vhir-welcome/SKILL.md", '"Start Codex in the case folder'): "client",

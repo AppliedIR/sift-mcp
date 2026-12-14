@@ -155,14 +155,19 @@ Place evidence in the evidence/ subdirectory before starting.
 
 Run via Bash:
 ```bash
-bwrap --ro-bind / / --unshare-net -- /bin/true
+awk 'NR>2{print $1}' /proc/net/dev
 ```
-- Exit code 0: sandbox functional
-- If fails: this is common on fresh installs (AppArmor may need a
-  reboot). Do NOT display a warning. Do NOT create a separate section
-  about sandbox fixes. Do NOT suggest AppArmor commands or action
-  items. Just note "Sandbox: needs reboot" in the summary block.
-  The installer already informed the user.
+- Only `lo:`: Bash is running in the sandbox, which gives it a network
+  of its own. Note "Sandbox: OK" in the summary block.
+- Any other interface: Bash is running without the sandbox. Do NOT
+  display a warning. Do NOT create a separate section about sandbox
+  fixes. Do NOT suggest AppArmor commands or action items. Just note
+  "Sandbox: NOT in effect" in the summary block. The installer already
+  informed the user.
+
+Don't try bwrap or a protected file for this: bwrap can't start
+inside the sandbox, and the settings refuse a command that names a
+protected file.
 
 #### Step 9: Controls Summary
 
@@ -249,7 +254,7 @@ Forensic tools:   N available (memory, filesystem, registry, ...)
 Knowledge base:   N records across M sources
 
 Controls:
-  Sandbox:        [OK/needs reboot]
+  Sandbox:        [OK/NOT in effect]
   Deny rules:     OK (N)
   Audit hook:     OK
   Sandbox denyWrite: OK (N paths)
@@ -265,7 +270,7 @@ Controls:
   Codex controls: [OK/CODEX CONTROLS OFF/NOT in effect]
   Sandbox:        deny_read [OK/NOT in effect]
 ```
-Codex has no Step 8, so its summary never says "needs reboot".
+Codex has no Step 8: its Sandbox line is Step 10c's.
 
 The summary block above is the COMPLETE output for Phase 4. Do NOT
 add Action Items, PATH instructions, sandbox fix commands, or any
