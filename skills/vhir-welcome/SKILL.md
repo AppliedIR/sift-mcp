@@ -13,10 +13,7 @@ Follow these phases in order. Report results as you go. Stop on failure.
 
 ### Step 1: Backend Inventory
 
-When this session is Codex, skip the rest of this step and do this
-instead. Don't run `vhir setup test`: Codex's shell has no network,
-and a remote Codex client has no vhir CLI. Make one MCP call for each
-backend this session has:
+Make one MCP call for each backend this session has:
 - case-mcp `case_status`
 - forensic-mcp `get_investigation_framework`
 - opensearch-mcp `idx_status`
@@ -31,18 +28,15 @@ answered. Name each backend whose call fails, and go on with the
 others. Stop with "Gateway not reachable" only when every call fails.
 The summary says "Backends: N of M answered".
 
-Run `vhir setup test` via Bash. If `vhir` is not in PATH (common on
-fresh installs before shell restart), use `~/.vhir/venv/bin/vhir`
-instead. Do NOT warn about PATH — the installer already told the user
-to restart their shell.
+Don't run `vhir setup test` or `vhir service status` for this: the
+client's shell can't reach the gateway, so a running gateway reads as
+offline there. Codex's shell has no network, Claude Code's sandbox has
+a network of its own and can't read the gateway's token, and a remote
+client has no vhir CLI.
 
-It hits the gateway `/health` endpoint and returns per-backend status
-with tool counts. Report the results. A backend it shows as still
-starting is in the gateway's own start: report it as starting, not as
-a failure.
-
-If the gateway is not responding, stop immediately:
-"Gateway not reachable. Check: `vhir service status`"
+When every call fails, stop:
+"Gateway not reachable. In a terminal of your own, outside this
+client, check: `vhir service status`"
 
 ### Step 2: Forensic Capabilities
 
@@ -244,7 +238,7 @@ Produce:
 ```
 Valhuntir Full — Installation Verified
 ===================================
-Gateway:          OK (X tools, Y backends)
+Backends:         N of M answered
   forensic-mcp:   OK    case-mcp:       OK
   sift-mcp:       OK    report-mcp:     OK
   forensic-rag:   OK (N records)
@@ -264,9 +258,8 @@ To start: ask the AI to create a case, then exit, cd into the
 case directory, and restart your client there.
 ```
 
-Under Codex, the Gateway lines are "Backends: N of M answered", then
-each backend with OK or the failure its call returned. The Controls
-lines are Step 9c's and Step 10c's results:
+Each backend's line says OK or the failure its call returned. Under
+Codex, the Controls lines are Step 9c's and Step 10c's results:
 ```
 Controls:
   Codex controls: [OK/CODEX CONTROLS OFF/NOT in effect]
