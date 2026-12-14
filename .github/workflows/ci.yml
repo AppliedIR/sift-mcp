@@ -35,8 +35,16 @@ jobs:
           pip install -e packages/sift-common
           pip install -e packages/forensic-knowledge
 
+      # Sibling repos: the public ones, or, where the repository variable SIBLING_SUFFIX is set, the
+      # repos named with that suffix, read with the secret SIBLINGS_TOKEN
+      - name: Read access to the sibling repos
+        if: vars.SIBLING_SUFFIX != ''
+        env:
+          SIBLINGS_TOKEN: ${{ secrets.SIBLINGS_TOKEN }}
+        run: git config --global url."https://x-access-token:${SIBLINGS_TOKEN}@github.com/AppliedIR/".insteadOf "https://github.com/AppliedIR/"
+
       - name: Install vhir-cli (case-mcp dependency)
-        run: pip install "vhir-cli @ git+https://github.com/AppliedIR/valhuntir.git"
+        run: pip install "vhir-cli @ git+https://github.com/AppliedIR/valhuntir${{ vars.SIBLING_SUFFIX }}.git"
 
       - name: Install remaining packages
         run: |
