@@ -345,14 +345,16 @@ def test_the_saved_output_cap_stop_is_named_and_keeps_what_was_saved(
 ):
     # in a case the output is kept whole up to SIFT_MAX_SAVED, then the run
     # stops; the file holds exactly the cap's bytes, hashed. The tool writes
-    # 1 MB, not forever, so no build without the cap writes more.
+    # 3 MB, not forever, so no build without the cap writes more; and more
+    # than a pipe can hold past the cap (uutils' head grows its pipe to the
+    # 1 MiB limit), so it is still writing when it is stopped.
     monkeypatch.setenv("SIFT_MAX_OUTPUT", "100000")
     monkeypatch.setenv("SIFT_MAX_SAVED", "300000")
-    _tool(tools["bin"], "megabyte", "head -c 1000000 /dev/zero")
-    r = _call("run_command", command=["megabyte"], purpose="t")
+    _tool(tools["bin"], "megabytes", "head -c 3000000 /dev/zero")
+    r = _call("run_command", command=["megabytes"], purpose="t")
     assert r["success"] is False and r["stopped"] == "saved limit"
     assert (
-        "megabyte was stopped by sift-mcp at its saved-output cap: 300000 bytes "
+        "megabytes was stopped by sift-mcp at its saved-output cap: 300000 bytes "
         "were kept, the cap is 300000 bytes (raise it with SIFT_MAX_SAVED)"
     ) in r["error"]
     kept = Path(r["full_output_path"]).read_bytes()
@@ -378,8 +380,9 @@ def test_the_disk_floor_stop_is_named_and_keeps_what_was_saved(
     # a floor above the filesystem's free space: the kept output stops at once
     free = shutil.disk_usage(case).free
     monkeypatch.setenv("SIFT_DISK_FLOOR", str(free + (1 << 40)))
-    _tool(tools["bin"], "megabyte", "head -c 1000000 /dev/zero")
-    r = _call("run_command", command=["megabyte"], purpose="t")
+    # more than a pipe can hold, so the tool is still writing when it is stopped
+    _tool(tools["bin"], "megabytes", "head -c 3000000 /dev/zero")
+    r = _call("run_command", command=["megabytes"], purpose="t")
     assert r["success"] is False and r["stopped"] == "disk floor"
     assert "fell below the floor" in r["error"]
     (e,) = _entries(case, "run_command")

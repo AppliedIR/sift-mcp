@@ -100,7 +100,10 @@ def test_no_stdout_leaves_no_file(case):
 
 def test_a_floor_above_the_free_space_stops_with_the_prefix_kept(case, monkeypatch):
     monkeypatch.setenv("SIFT_DISK_FLOOR", str(1 << 62))  # above any free space
-    r, data = _run(case, CAP // 2)  # below the cap: only the floor can stop it
+    # Only the floor can stop it: in a case the memory cap stops nothing. More
+    # than a pipe can hold (a cat that grows its pipe to the 1 MiB limit, as
+    # uutils' does, would otherwise end on its own before it is stopped).
+    r, data = _run(case, 3 * CAP)
     assert r.get("stopped") == "disk floor", (r.get("stopped"), r.get("truncated"))
     assert r.get("output_sha256_scope") == "prefix"
     assert r.get("stdout_total_bytes", 0) < len(data)
@@ -115,7 +118,8 @@ def test_a_floor_above_the_free_space_stops_with_the_prefix_kept(case, monkeypat
 
 def test_the_saved_cap_stops_with_exactly_the_cap_kept_and_hashed(case, monkeypatch):
     monkeypatch.setenv("SIFT_MAX_SAVED", str(2 * CAP + 12345))
-    r, data = _run(case, 3 * CAP)
+    # past the cap by more than a pipe can hold, so cat is still writing
+    r, data = _run(case, 5 * CAP)
     assert r.get("stopped") == "saved limit", (r.get("stopped"), r.get("truncated"))
     assert r.get("saved_limit") == 2 * CAP + 12345
     kept = Path(r["output_file"]).read_bytes()
