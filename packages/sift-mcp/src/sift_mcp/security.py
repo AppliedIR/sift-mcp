@@ -629,6 +629,121 @@ def _harms_under(real: str, root: str, lead: list[str], new_ok: bool) -> bool:
     return False
 
 
+# --- rsync, zip and git clean ------------------------------------------------
+# The same function (public names) is in claude-code/shared/hooks/case-data-guard.sh;
+# a test holds the two to the same verdicts.
+_RSYNC_VALUE = {"--rsh", "--filter", "--exclude", "--include", "--exclude-from", "--include-from",
+               "--files-from", "--backup-dir", "--suffix", "--log-file", "--log-file-format",
+               "--partial-dir", "--temp-dir", "--compare-dest", "--copy-dest", "--link-dest",
+               "--chmod", "--chown", "--usermap", "--groupmap", "--rsync-path", "--password-file",
+               "--out-format", "--max-size", "--min-size", "--bwlimit", "--timeout", "--contimeout",
+               "--port", "--sockopts", "--iconv", "--remote-option", "--modify-window", "--block-size",
+               "--max-delete", "--checksum-choice", "--compress-choice", "--compress-level",
+               "--skip-compress", "--info", "--debug", "--stop-after", "--stop-at", "--outbuf",
+               "--max-alloc", "--write-batch", "--only-write-batch", "--read-batch", "--address",
+               "--protocol", "--copy-as", "--early-input", "--zc", "--zl"}
+_ZIP_VALUE = {"-b", "-n", "-t", "-tt", "-P", "-O", "-Z", "-s", "-sp", "--temp-path", "--suffixes",
+             "--from-date", "--before-date", "--password", "--output-file", "--compression-method",
+             "--split-size", "--logfile-path"}
+_GIT_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+
+
+def _more_targets(name, words, isdir):
+    """(path, new_ok, what) for each path rsync, zip or git clean would delete
+    (new_ok False) or overwrite (new_ok True): rsync's destination with any
+    --del* option, each source with --remove-source-files, and what it copies
+    onto; the archive zip changes (or its -O file) and, with -m, its sources;
+    the folder git clean runs in, or its pathspecs (unless -n). A word with a
+    colon before any slash, or rsync://, is a remote rsync path, not checked."""
+    out = []
+    if name == "rsync":
+        pos, opts, it, dd = [], set(), iter(words), False
+        for a in it:
+            if dd or a == "-" or not a.startswith("-"):
+                pos.append(a)
+            elif a == "--":
+                dd = True
+            elif a.startswith("--"):
+                k = a.split("=", 1)[0]
+                opts.add(k)
+                if "=" not in a and k in _RSYNC_VALUE:
+                    next(it, None)
+            else:
+                for i, c in enumerate(a[1:]):
+                    if c in "efTMB":  # takes a value: the rest of the word, or the next one
+                        if i == len(a) - 2:
+                            next(it, None)
+                        break
+        local = [p for p in pos if not (p.startswith("rsync://") or re.match(r"[^/]*:", p))]
+        if len(pos) >= 2 and pos[-1] in local:
+            *srcs, dst = pos
+            if any(o.startswith("--del") for o in opts):
+                out.append((dst, False, "rsync --delete in"))
+            into = isdir(dst)
+            for s in srcs:  # src/ copies its contents into dst itself
+                base_name = "" if s.endswith("/") else os.path.basename(s)
+                out.append((os.path.join(dst, base_name) if into else dst, True, "rsync onto"))
+        if "--remove-source-files" in opts:
+            out += [(s, False, "rsync --remove-source-files on") for s in local[:-1] if len(pos) >= 2]
+    elif name == "zip":
+        pos, it, move, other = [], iter(words), False, None
+        for a in it:
+            if a in _ZIP_VALUE:
+                v = next(it, None)
+                if a in ("-O", "--output-file"):
+                    other = v
+            elif a.startswith("--output-file="):
+                other = a.split("=", 1)[1]
+            elif a == "--move" or (a[:1] == "-" and a[:2] != "--" and "m" in a[1:]):
+                move = True
+            elif a == "-" or not a.startswith("-"):
+                pos.append(a)
+        if pos and pos[0] != "-":
+            archive = other or pos[0]
+            out.append((archive, True, "zip changes"))
+            if "." not in os.path.basename(archive):  # zip adds .zip to a name without one
+                out.append((archive + ".zip", True, "zip changes"))
+            if move:
+                out += [(s, False, "zip -m removes") for s in pos[1:]]
+    elif name == "git":
+        cur, tree, it, sub = ".", None, iter(words), None
+        for a in it:
+            if a in _GIT_VALUE:
+                v = next(it, None) or ""
+                if a == "-C":
+                    cur = os.path.join(cur, v)
+                elif a == "--work-tree":
+                    tree = v
+            elif a.startswith("--work-tree="):
+                tree = a.split("=", 1)[1]
+            elif not a.startswith("-"):
+                sub = a
+                break
+        if sub == "clean":
+            dry, specs, dd = False, [], False
+            for a in it:
+                if dd or not a.startswith("-"):
+                    specs.append(a)
+                elif a == "--":
+                    dd = True
+                elif a == "--dry-run":
+                    dry = True
+                elif a == "--exclude":
+                    next(it, None)
+                elif not a.startswith("--"):
+                    for i, c in enumerate(a[1:]):
+                        if c == "e":
+                            if i == len(a) - 2:
+                                next(it, None)
+                            break
+                        dry = dry or c == "n"
+            if not dry:
+                top = os.path.join(cur, tree) if tree else cur
+                out += [(os.path.join(top, "" if s.startswith(":") else s), False, "git clean in")
+                        for s in specs] or [(top, False, "git clean in")]
+    return out
+
+
 def validate_case_data_targets(
     command: list[str], base: str | None = None, case_dir: str | None = None
 ) -> None:
@@ -640,8 +755,9 @@ def validate_case_data_targets(
     as the command or behind the wrappers unwrap reads: rm, shred, unlink and
     truncate on a path, tee onto one, mv from or onto one, and cp, install
     and ln onto one (a folder given as -t DIR or --target-directory
-    included), when that path resolves to case records, audit/, evidence
-    files or a folder that holds them.
+    included); rsync, zip and git clean as _more_targets reads them; when
+    that path resolves to case records, audit/, evidence files or a folder
+    that holds them.
     """
     cmd = unwrap(command)
     if not cmd:
@@ -678,6 +794,11 @@ def validate_case_data_targets(
             tgt = os.path.join(dst, os.path.basename(s)) if into else dst
             if _harms_case_data(tgt, roots, new_ok=True):
                 bad.append(tgt)
+    elif name in ("rsync", "zip", "git"):
+        isdir = lambda p: os.path.isdir(_at(p, base))  # noqa: E731
+        for p, new_ok, _what in _more_targets(name, cmd[1:], isdir):
+            if _harms_case_data(_at(p, base), roots, new_ok=new_ok):
+                bad.append(p)
     if bad:
         raise ValueError(
             f"Blocked: {name} would delete or overwrite case data at '{bad[0]}'. "

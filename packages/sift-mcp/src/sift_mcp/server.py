@@ -287,9 +287,10 @@ def create_server() -> FastMCP:
         Give parallel runs distinct output folders: files new in a folder two
         runs share are recorded as both runs' outputs, and trace as ambiguous.
         rm, shred, unlink and truncate on a path, tee onto one, mv from or
-        onto one, and cp, install and ln onto one are refused when that path
-        resolves to case records, audit/, evidence files or a folder that
-        holds them.
+        onto one, cp, install, ln and rsync onto one, rsync --delete into one
+        or --remove-source-files from one, zip changing an archive at one, and
+        git clean in one are refused when that path resolves to case records,
+        audit/, evidence files or a folder that holds them.
         A run still going when this call's wait ends returns {state: running,
         run_id} (or {state: queued, run_id}); collect its result with
         get_sift_run(run_id). Don't start the command again.
