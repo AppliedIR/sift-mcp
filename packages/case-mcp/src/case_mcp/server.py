@@ -514,10 +514,14 @@ def create_server() -> FastMCP:
     @server.tool()
     def evidence_register(path: str, description: str = "") -> dict:
         """Register an evidence file with the active case. Computes
-        SHA-256 hash and adds to evidence registry. A folder (a KAPE
-        collection) registers as one root with a manifest of its files; while
-        its large files hash in the background it answers {"status":
-        "hashing", "job_id"} and registers nothing: call again later.
+        SHA-256 hash and adds to evidence registry. A large file hashes in
+        the background: the call answers {"status": "hashing", "job_id"} and
+        the entry is recorded with no hash yet. `evidence_verify` writes the
+        hash into the registry once the job has finished (it answers PENDING
+        while the job runs: call it again later); `evidence_list` never
+        does. A folder (a KAPE collection) registers as one root with a
+        manifest of its files; while its large files hash in the background
+        it answers the same and registers nothing: call again later.
 
         You may register original evidence; the entry is marked as registered
         by the AI, and the examiner sees that root when approving a finding.
@@ -558,7 +562,10 @@ def create_server() -> FastMCP:
     @server.tool()
     def evidence_list() -> dict:
         """List all registered evidence files in the active case with
-        their SHA-256 hashes, registration dates, and descriptions."""
+        their SHA-256 hashes, registration dates, and descriptions. A file
+        with hash_status PENDING has no hash in the registry yet: listing
+        never adds it, so call `evidence_verify`, which records the hash
+        once the file's job has finished."""
         _lookup("evidence_list")
         try:
             case_dir = _resolve_case_dir()
