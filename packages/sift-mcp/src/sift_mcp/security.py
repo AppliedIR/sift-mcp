@@ -632,20 +632,91 @@ def _harms_under(real: str, root: str, lead: list[str], new_ok: bool) -> bool:
 # --- rsync, zip and git clean ------------------------------------------------
 # The same function (public names) is in claude-code/shared/hooks/case-data-guard.sh;
 # a test holds the two to the same verdicts.
-_RSYNC_VALUE = {"--rsh", "--filter", "--exclude", "--include", "--exclude-from", "--include-from",
-               "--files-from", "--backup-dir", "--suffix", "--log-file", "--log-file-format",
-               "--partial-dir", "--temp-dir", "--compare-dest", "--copy-dest", "--link-dest",
-               "--chmod", "--chown", "--usermap", "--groupmap", "--rsync-path", "--password-file",
-               "--out-format", "--max-size", "--min-size", "--bwlimit", "--timeout", "--contimeout",
-               "--port", "--sockopts", "--iconv", "--remote-option", "--modify-window", "--block-size",
-               "--max-delete", "--checksum-choice", "--compress-choice", "--compress-level",
-               "--skip-compress", "--info", "--debug", "--stop-after", "--stop-at", "--outbuf",
-               "--max-alloc", "--write-batch", "--only-write-batch", "--read-batch", "--address",
-               "--protocol", "--copy-as", "--early-input", "--zc", "--zl"}
-_ZIP_VALUE = {"-b", "-n", "-t", "-tt", "-P", "-O", "-Z", "-s", "-sp", "--temp-path", "--suffixes",
-             "--from-date", "--before-date", "--password", "--output-file", "--compression-method",
-             "--split-size", "--logfile-path"}
-_GIT_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+_RSYNC_VALUE = {
+    "--rsh",
+    "--filter",
+    "--exclude",
+    "--include",
+    "--exclude-from",
+    "--include-from",
+    "--files-from",
+    "--backup-dir",
+    "--suffix",
+    "--log-file",
+    "--log-file-format",
+    "--partial-dir",
+    "--temp-dir",
+    "--compare-dest",
+    "--copy-dest",
+    "--link-dest",
+    "--chmod",
+    "--chown",
+    "--usermap",
+    "--groupmap",
+    "--rsync-path",
+    "--password-file",
+    "--out-format",
+    "--max-size",
+    "--min-size",
+    "--bwlimit",
+    "--timeout",
+    "--contimeout",
+    "--port",
+    "--sockopts",
+    "--iconv",
+    "--remote-option",
+    "--modify-window",
+    "--block-size",
+    "--max-delete",
+    "--checksum-choice",
+    "--compress-choice",
+    "--compress-level",
+    "--skip-compress",
+    "--info",
+    "--debug",
+    "--stop-after",
+    "--stop-at",
+    "--outbuf",
+    "--max-alloc",
+    "--write-batch",
+    "--only-write-batch",
+    "--read-batch",
+    "--address",
+    "--protocol",
+    "--copy-as",
+    "--early-input",
+    "--zc",
+    "--zl",
+}
+_ZIP_VALUE = {
+    "-b",
+    "-n",
+    "-t",
+    "-tt",
+    "-P",
+    "-O",
+    "-Z",
+    "-s",
+    "-sp",
+    "--temp-path",
+    "--suffixes",
+    "--from-date",
+    "--before-date",
+    "--password",
+    "--output-file",
+    "--compression-method",
+    "--split-size",
+    "--logfile-path",
+}
+_GIT_VALUE = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--super-prefix",
+    "--config-env",
+}
 
 
 def _more_targets(name, words, isdir):
@@ -670,11 +741,14 @@ def _more_targets(name, words, isdir):
                     next(it, None)
             else:
                 for i, c in enumerate(a[1:]):
-                    if c in "efTMB":  # takes a value: the rest of the word, or the next one
+                    # takes a value: the rest of the word, or the next one
+                    if c in "efTMB":
                         if i == len(a) - 2:
                             next(it, None)
                         break
-        local = [p for p in pos if not (p.startswith("rsync://") or re.match(r"[^/]*:", p))]
+        local = [
+            p for p in pos if not (p.startswith("rsync://") or re.match(r"[^/]*:", p))
+        ]
         if len(pos) >= 2 and pos[-1] in local:
             *srcs, dst = pos
             if any(o.startswith("--del") for o in opts):
@@ -682,9 +756,15 @@ def _more_targets(name, words, isdir):
             into = isdir(dst)
             for s in srcs:  # src/ copies its contents into dst itself
                 base_name = "" if s.endswith("/") else os.path.basename(s)
-                out.append((os.path.join(dst, base_name) if into else dst, True, "rsync onto"))
+                out.append(
+                    (os.path.join(dst, base_name) if into else dst, True, "rsync onto")
+                )
         if "--remove-source-files" in opts:
-            out += [(s, False, "rsync --remove-source-files on") for s in local[:-1] if len(pos) >= 2]
+            out += [
+                (s, False, "rsync --remove-source-files on")
+                for s in local[:-1]
+                if len(pos) >= 2
+            ]
     elif name == "zip":
         pos, it, move, other = [], iter(words), False, None
         for a in it:
@@ -701,7 +781,8 @@ def _more_targets(name, words, isdir):
         if pos and pos[0] != "-":
             archive = other or pos[0]
             out.append((archive, True, "zip changes"))
-            if "." not in os.path.basename(archive):  # zip adds .zip to a name without one
+            # zip adds .zip to a name without one
+            if "." not in os.path.basename(archive):
                 out.append((archive + ".zip", True, "zip changes"))
             if move:
                 out += [(s, False, "zip -m removes") for s in pos[1:]]
@@ -739,8 +820,14 @@ def _more_targets(name, words, isdir):
                         dry = dry or c == "n"
             if not dry:
                 top = os.path.join(cur, tree) if tree else cur
-                out += [(os.path.join(top, "" if s.startswith(":") else s), False, "git clean in")
-                        for s in specs] or [(top, False, "git clean in")]
+                out += [
+                    (
+                        os.path.join(top, "" if s.startswith(":") else s),
+                        False,
+                        "git clean in",
+                    )
+                    for s in specs
+                ] or [(top, False, "git clean in")]
     return out
 
 

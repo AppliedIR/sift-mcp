@@ -275,11 +275,14 @@ def more_targets(name, words, isdir):
                     next(it, None)
             else:
                 for i, c in enumerate(a[1:]):
-                    if c in "efTMB":  # takes a value: the rest of the word, or the next one
+                    # takes a value: the rest of the word, or the next one
+                    if c in "efTMB":
                         if i == len(a) - 2:
                             next(it, None)
                         break
-        local = [p for p in pos if not (p.startswith("rsync://") or re.match(r"[^/]*:", p))]
+        local = [
+            p for p in pos if not (p.startswith("rsync://") or re.match(r"[^/]*:", p))
+        ]
         if len(pos) >= 2 and pos[-1] in local:
             *srcs, dst = pos
             if any(o.startswith("--del") for o in opts):
@@ -287,9 +290,15 @@ def more_targets(name, words, isdir):
             into = isdir(dst)
             for s in srcs:  # src/ copies its contents into dst itself
                 base_name = "" if s.endswith("/") else os.path.basename(s)
-                out.append((os.path.join(dst, base_name) if into else dst, True, "rsync onto"))
+                out.append(
+                    (os.path.join(dst, base_name) if into else dst, True, "rsync onto")
+                )
         if "--remove-source-files" in opts:
-            out += [(s, False, "rsync --remove-source-files on") for s in local[:-1] if len(pos) >= 2]
+            out += [
+                (s, False, "rsync --remove-source-files on")
+                for s in local[:-1]
+                if len(pos) >= 2
+            ]
     elif name == "zip":
         pos, it, move, other = [], iter(words), False, None
         for a in it:
@@ -306,7 +315,8 @@ def more_targets(name, words, isdir):
         if pos and pos[0] != "-":
             archive = other or pos[0]
             out.append((archive, True, "zip changes"))
-            if "." not in os.path.basename(archive):  # zip adds .zip to a name without one
+            # zip adds .zip to a name without one
+            if "." not in os.path.basename(archive):
                 out.append((archive + ".zip", True, "zip changes"))
             if move:
                 out += [(s, False, "zip -m removes") for s in pos[1:]]
@@ -344,8 +354,14 @@ def more_targets(name, words, isdir):
                         dry = dry or c == "n"
             if not dry:
                 top = os.path.join(cur, tree) if tree else cur
-                out += [(os.path.join(top, "" if s.startswith(":") else s), False, "git clean in")
-                        for s in specs] or [(top, False, "git clean in")]
+                out += [
+                    (
+                        os.path.join(top, "" if s.startswith(":") else s),
+                        False,
+                        "git clean in",
+                    )
+                    for s in specs
+                ] or [(top, False, "git clean in")]
     return out
 
 

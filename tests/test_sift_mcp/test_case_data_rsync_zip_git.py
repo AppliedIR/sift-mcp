@@ -38,7 +38,14 @@ def box(monkeypatch):
     root = Path(tempfile.mkdtemp(dir="/var/tmp", prefix="guard-"))
     cases, out = root / "cases", root / "out"
     case = cases / "INC-1"
-    for d in ("audit", "evidence", "work", "DELETE", "../../out/empty", "../../out/sub"):
+    for d in (
+        "audit",
+        "evidence",
+        "work",
+        "DELETE",
+        "../../out/empty",
+        "../../out/sub",
+    ):
         (case / d).mkdir(parents=True, exist_ok=True)
     for f in ("findings.json", "CASE.yaml", "audit/forensic-mcp.jsonl",
               "evidence/disk.E01", "evidence/arch.zip", "work/scratch.txt"):  # fmt: skip
@@ -73,7 +80,11 @@ def check(box, cwd, cmd):
 
 # (label, cwd key, command): {C} case, {CS} cases root, {O} outside, {R} home (above the cases root)
 BLOCK = [
-    ("rsync --delete into evidence/", "O", "rsync -a --delete {O}/empty/ {C}/evidence/"),
+    (
+        "rsync --delete into evidence/",
+        "O",
+        "rsync -a --delete {O}/empty/ {C}/evidence/",
+    ),
     ("rsync --delete into a case", "O", "rsync -a --delete {O}/empty/ {C}/"),
     ("rsync --delete into the cases root", "O", "rsync -a --delete {O}/empty/ {CS}"),
     ("rsync --delete into /", "O", "rsync -a --delete {O}/empty/ /"),
@@ -86,8 +97,11 @@ BLOCK = [
     ("rsync onto a record", "O", "rsync -a {O}/x {C}/findings.json"),
     ("rsync a same-named file into a case", "O", "rsync -a {O}/sub/../x {C}/CASE.yaml"),
     ("rsync contents into evidence/", "O", "rsync -a {O}/sub/ {C}/evidence/"),
-    ("rsync --remove-source-files from evidence", "O",
-     "rsync -a --remove-source-files {C}/evidence/disk.E01 {O}/"),  # fmt: skip
+    (
+        "rsync --remove-source-files from evidence",
+        "O",
+        "rsync -a --remove-source-files {C}/evidence/disk.E01 {O}/",
+    ),  # fmt: skip
     ("zip -d an evidence archive", "O", "zip -d {C}/evidence/arch.zip member"),
     ("zip -d without .zip", "O", "zip -d {C}/evidence/arch member"),
     ("zip adds to an evidence archive", "O", "zip {C}/evidence/arch.zip {O}/x"),
@@ -106,8 +120,11 @@ ALLOW = [
     ("rsync a new file into evidence/", "O", "rsync -a {O}/new.E01 {C}/evidence/"),
     ("rsync evidence out", "O", "rsync -a {C}/evidence/disk.E01 {O}/"),
     ("rsync --delete to a remote", "O", "rsync -a --delete {C}/ backup:/srv/cases/"),
-    ("rsync --remove-source-files from outside", "O",
-     "rsync -a --remove-source-files {O}/x {C}/work/"),  # fmt: skip
+    (
+        "rsync --remove-source-files from outside",
+        "O",
+        "rsync -a --remove-source-files {O}/x {C}/work/",
+    ),  # fmt: skip
     ("rsync --exclude value", "O", "rsync -a --exclude evidence {O}/sub/ {C}/work/"),
     ("zip a case into an archive outside", "O", "zip -r {O}/case.zip {C}"),
     ("zip a new archive into evidence/", "O", "zip {C}/evidence/new.zip {O}/x"),
@@ -141,6 +158,10 @@ def test_the_two_copies_of_more_targets_are_the_same():
     ours = inspect.getsource(security._more_targets)
     text = HOOK.read_text()
     theirs = text[text.index("def more_targets(") :].split("\n\n\ndef ", 1)[0]
-    norm = lambda s: s.replace("_more_targets", "more_targets").replace("_RSYNC_VALUE", "RSYNC_VALUE")  # noqa: E731
-    norm2 = lambda s: norm(s).replace("_ZIP_VALUE", "ZIP_VALUE").replace("_GIT_VALUE", "GIT_VALUE")  # noqa: E731
-    assert norm2(ours).strip() == norm2(theirs).strip()
+
+    def public(source):
+        for name in ("_more_targets", "_RSYNC_VALUE", "_ZIP_VALUE", "_GIT_VALUE"):
+            source = source.replace(name, name[1:])
+        return source.strip()
+
+    assert public(ours) == public(theirs)
