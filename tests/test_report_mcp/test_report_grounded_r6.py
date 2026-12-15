@@ -198,21 +198,34 @@ def test_q1_a_quote_inside_a_path_is_read_on(make, o, c):  # noqa: F811
 
 
 # A 2 MiB paragraph of one recorded path repeated saves
-# within a bound. The masking took, at the base, 16.6 s at 1.12 MB and
-# 45.7 s at 2.24 MB; one pass reads it in well under BOUND
-BOUND = 10.0
+# in time that grows with its size, not faster. The masking took, at the
+# base, 16.6 s at 1.12 MB and 45.7 s at 2.24 MB (time growing as about the
+# 1.5th power of size); one pass reads it in linear time. The bound is on
+# growth, so the runner's load cancels out: 2 MiB against 128 KiB, 16 times
+# the size, takes about 16 times as long when linear and about 60 times at
+# the base; GROWTH (16 to the power 1.25) sits between. CEILING catches a
+# save grown slower as a whole: the 2 MiB save takes 3 s to 10 s on the
+# machines measured (a laptop, CI runners under load), so about 3 times that
+GROWTH = 32.0
+CEILING = 30.0
 
 
 def test_t1_a_2mib_paragraph_of_repeated_paths_saves_in_bounded_time(make):  # noqa: F811
     rs, case, tool = _one(make, PLAIN[0])
     line = f"{EXE} ran. "
-    body = "# Report\n\nF-tester-001: " + line * (2 * 1024 * 1024 // len(line) + 1)
-    t0 = time.monotonic()
-    got = _save(tool, body + "\n")
-    took = time.monotonic() - t0
-    print(f"t1: {len(body)} bytes, {took:.2f} s, bound {BOUND} s")
-    _saved(got, case)
-    assert took < BOUND, took
+    took = {}
+    for kib in (128, 2048):
+        body = "# Report\n\nF-tester-001: " + line * (kib * 1024 // len(line) + 1)
+        t0 = time.monotonic()
+        got = _save(tool, body + "\n")
+        took[kib] = time.monotonic() - t0
+        _saved(got, case)
+    growth = took[2048] / took[128]
+    print(
+        f"t1: 128 KiB {took[128]:.2f} s, 2 MiB {took[2048]:.2f} s, growth {growth:.1f}, bound {GROWTH}"
+    )
+    assert growth < GROWTH, took
+    assert took[2048] < CEILING, took
 
 
 CMDLINE = r"C:\Windows\System32\cmd.exe /c whoami"
