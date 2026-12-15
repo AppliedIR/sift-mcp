@@ -47,4 +47,4 @@ rules:
     description: "Findings from a single source should be corroborated before escalation or action"
     enforcement: "advisory"
     when_to_apply: "Before recommending any operational action (containment, notification, escalation) based on investigation findings"
-    how_to_apply: "Use the corroboration field in tool responses (the artifacts that can corroborate this one), or call get_corroboration_suggestions with the finding type. If corroboration is not possible, state this limitation explicitly and lower the confidence level."
+    how_to_apply: "Use the corroboration field in tool responses (the artifacts that can corroborate this one), or call get_corroboration_suggestions with the kind of activity the finding shows, such as persistence or lateral_movement (not the finding's type). If corroboration is not possible, state this limitation explicitly and lower the confidence level."

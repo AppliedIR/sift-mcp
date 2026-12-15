@@ -286,6 +286,36 @@ class TestFramework:
             assert "when" in s, f"workflow step missing when: {s['step']}"
             assert "how" in s, f"workflow step missing how: {s['step']}"
 
+    def test_framework_record_step_names_the_required_fields(self):
+        fw = loader.get_investigation_framework()
+        how = next(s["how"] for s in fw["workflow"] if s["step"] == "Record")
+        for field in (
+            "title",
+            "type",
+            "observation",
+            "interpretation",
+            "confidence_justification",
+            "audit_ids",
+            "event_timestamp",
+            "challenged",
+        ):
+            assert field in how, f"Record step omits {field}"
+
+    def test_corroboration_guidance_names_keys_the_tool_knows(self):
+        fw = loader.get_investigation_framework()
+        corroborate = next(
+            s["how"] for s in fw["workflow"] if s["step"] == "Corroborate"
+        )
+        fd007 = next(
+            r["how_to_apply"] for r in loader.get_rules() if r["id"] == "FD-007"
+        )
+        for finding_type in ("finding", "attribution", "conclusion", "exclusion"):
+            assert loader.get_corroboration(finding_type) is None
+        for how in (corroborate, fd007):
+            for key in ("persistence", "lateral_movement"):
+                assert key in how
+                assert loader.get_corroboration(key) is not None
+
     def test_framework_golden_rules(self):
         fw = loader.get_investigation_framework()
         assert len(fw["golden_rules"]) == 5
