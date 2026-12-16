@@ -547,6 +547,7 @@ def create_server() -> FastMCP:
                 tool="evidence_register",
                 params={"path": path, "description": description},
                 result_summary=result,
+                case_dir=case_dir,  # the case the evidence was registered in
             )
             outcome.note(result)
             hint = _host_list_hint(Path(case_dir))
