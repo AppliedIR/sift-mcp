@@ -278,6 +278,41 @@ def test_a_report_made_from_a_named_case_is_recorded_in_that_case(cases):
     assert _audit_lines(seven, "report-mcp") == []
 
 
+def _registered(case: Path) -> bool:
+    reg = case / "evidence.json"
+    return reg.exists() and "probe-7.raw" in reg.read_text()
+
+
+@pytest.mark.parametrize("how", ["one case", "switched mid-call"])
+def test_evidence_register_records_in_the_case_it_registered_in(
+    cases, monkeypatch, how
+):
+    """The evidence goes to the pointer's case (INC-7) and so does the audit
+    line, also when the pointer names INC-8 once the registration is written."""
+    import case_mcp.server as cs
+
+    seven, eight = cases
+    evidence = seven / "evidence" / "probe-7.raw"
+    evidence.parent.mkdir(exist_ok=True)
+    evidence.write_bytes(b"probe-7\n")
+    if how == "switched mid-call":
+        real = cs.register_evidence_data
+
+        def then_switch(*a, **k):
+            out = real(*a, **k)
+            (Path.home() / ".vhir" / "active_case").write_text(str(eight) + "\n")
+            return out
+
+        monkeypatch.setattr(cs, "register_evidence_data", then_switch)
+    s = _servers()["case-mcp"]
+    tool = {t.name: t for t in s._tool_manager.list_tools()}["evidence_register"]
+    reply = tool.fn(path=str(evidence))
+    assert not _errored(reply), reply
+    assert _registered(seven) and not _registered(eight)
+    assert [e["tool"] for e in _audit_lines(seven, "case-mcp")] == ["evidence_register"]
+    assert _audit_lines(eight, "case-mcp") == []
+
+
 def test_a_report_from_a_folder_that_is_no_case_leaves_a_no_case_line(cases):
     """generate_report(case_id=X), X a folder with no CASE.yaml: refused as
     case_status refuses it, and its line is in the no-case log
