@@ -1242,11 +1242,11 @@ def _layer(c, aid, cmd, inputs, image, point, dev, ts):
 
 
 def _bitlocker_chain(c):
-    e01 = c.file("evidence/Chad_LT/Chad_LT.E01", "E01 bytes")
-    key = c.file("evidence/Chad_LT/Chad_LT Bitlocker Key.txt", "254111-...")
+    e01 = c.file("evidence/HOST1/HOST1.E01", "E01 bytes")
+    key = c.file("evidence/HOST1/HOST1 BitLocker Key.txt", "(a recovery key file)")
     c.register(e01)
     c.register(key)
-    ewf, bde, ntfs = (str(c.d / "mnt" / n) for n in ("chad_ewf", "chad_bde", "chad_c"))
+    ewf, bde, ntfs = (str(c.d / "mnt" / n) for n in ("h1_ewf", "h1_bde", "h1_c"))
     _layer(c, "sift-tester-20261009-001", ["ewfmount", e01, ewf],
            [_rec(e01, HOME_DEV, 33), _rec(ewf, HOME_DEV, 33)], e01, ewf, 57,
            "2026-10-09T01:00:00Z")  # fmt: skip
@@ -1285,7 +1285,7 @@ def test_another_entrys_mount_point_named_as_an_input_still_breaks(c):
 def test_a_nested_mount_tools_target_folder_is_not_an_input(c):
     """vhir-mount-image makes its points inside the folder it's given."""
     e01 = c.file("evidence/H/H.E01", "E01 bytes")
-    key = c.file("evidence/H/H BitLocker Key.txt", "254111-...")
+    key = c.file("evidence/H/H BitLocker Key.txt", "(a recovery key file)")
     c.register(e01)
     c.register(key)
     top = str(c.d / "mnt")
@@ -1299,3 +1299,97 @@ def test_a_nested_mount_tools_target_folder_is_not_an_input(c):
     case = pv.load_case(c.d)
     t = pv.trace_file(case, point + "/Windows/x", st_dev=63, mnt_id=63)
     assert t.grade == "FULL", t
+
+
+# --- A nested tool's unmount ends each mount it lists; only exact points drop ---
+
+
+def _nested_mount(
+    c, top, points, ts="2026-10-09T01:00:00Z", aid="sift-tester-20261009-001"
+):
+    e01 = c.file("evidence/H/H.E01", "E01 bytes")
+    c.register(e01)
+    c.op("sift-mcp", aid, tool="run_command", ts=ts,
+         params={"command": ["vhir-mount-image", e01, top]},
+         result_summary={"exit_code": 0}, input_files=[e01, top],
+         input_sha256s=["", ""], input_detection_method="parsed",
+         inputs=[_rec(e01, HOME_DEV, 33), _rec(top, HOME_DEV, 33)],
+         mount={"image": e01, "points": points})  # fmt: skip
+    return e01
+
+
+def _nested_unmount(c, top, points, ts, aid="sift-tester-20261009-002"):
+    c.op("sift-mcp", aid, tool="run_command", ts=ts,
+         params={"command": ["vhir-mount-image", "--unmount", top]},
+         result_summary={"exit_code": 0}, input_files=[], input_sha256s=[],
+         umount={"realpath": os.path.realpath(top), "mnt_id": None, "points": points})  # fmt: skip
+
+
+def test_a_read_after_a_nested_unmount_is_not_traced_to_the_mount(c):
+    top = str(c.d / "mnt")
+    point = top + "/p2"
+    _nested_mount(c, top, [_rec(top + "/ewf", 61, 61), _rec(point, 63, 63)])
+    _nested_unmount(c, top, [_rec(point, 63, 63), _rec(top + "/ewf", 61, 61)],
+                    "2026-10-09T01:30:00Z")  # fmt: skip
+    case = pv.load_case(c.d)
+    during = pv.trace_file(case, point + "/x", st_dev=63, mnt_id=63,
+                           _at=pv._when(case, {"ts": "2026-10-09T01:10:00Z"}))  # fmt: skip
+    assert during.grade == "FULL", during
+    after = pv.trace_file(case, point + "/x", st_dev=63, mnt_id=63,
+                          _at=pv._when(case, {"ts": "2026-10-09T02:00:00Z"}))  # fmt: skip
+    assert after.grade != "FULL", after
+
+
+def test_a_second_mount_in_the_same_folder_after_an_unmount_is_full(c):
+    """Linux gives the next mount the same id and device: the unmount
+    between them keeps the two apart."""
+    top = str(c.d / "mnt")
+    point = top + "/p2"
+    _nested_mount(c, top, [_rec(point, 63, 63)])
+    _nested_unmount(c, top, [_rec(point, 63, 63)], "2026-10-09T01:30:00Z")
+    _nested_mount(c, top, [_rec(point, 63, 63)], ts="2026-10-09T02:00:00Z",
+                  aid="sift-tester-20261009-003")  # fmt: skip
+    case = pv.load_case(c.d)
+    t = pv.trace_file(case, point + "/x", st_dev=63, mnt_id=63,
+                      _at=pv._when(case, {"ts": "2026-10-09T02:30:00Z"}))  # fmt: skip
+    assert t.grade == "FULL", t
+
+
+def test_a_folder_holding_a_bind_mounts_point_is_still_an_input(c):
+    """Only exact points are dropped: an untraced folder bind-mounted onto a
+    folder inside itself, with a registered file named too, is not FULL."""
+    e01 = c.file("evidence/H/H.E01", "E01 bytes")
+    c.register(e01)
+    src = str(c.d / "loose")
+    os.makedirs(src + "/inner", exist_ok=True)
+    point = src + "/inner"
+    c.op("sift-mcp", "sift-tester-20261009-001", tool="run_command",
+         ts="2026-10-09T01:00:00Z",
+         params={"command": ["mount", "--bind", "-o", f"x={e01}", src, point]},
+         result_summary={"exit_code": 0}, input_files=[e01, src, point],
+         input_sha256s=["", "", ""], input_detection_method="parsed",
+         inputs=[_rec(e01, HOME_DEV, 33), _rec(src, HOME_DEV, 33),
+                 _rec(point, HOME_DEV, 33)],
+         mount={"image": e01, "points": [_rec(point, 64, 64)]})  # fmt: skip
+    case = pv.load_case(c.d)
+    t = pv.trace_file(case, point + "/x", st_dev=64, mnt_id=64)
+    assert t.grade != "FULL", t
+
+
+def test_an_overlay_mount_traces_through_its_lower_folders(c):
+    e01 = c.file("evidence/H/H.E01", "E01 bytes")
+    c.register(e01)
+    lower = str(c.d / "untraced")
+    os.makedirs(lower, exist_ok=True)
+    point = str(c.d / "ov")
+    c.op("sift-mcp", "sift-tester-20261009-001", tool="run_command",
+         ts="2026-10-09T01:00:00Z",
+         params={"command": ["mount", "-t", "overlay", e01, "-o",
+                             f"lowerdir={lower}", point]},
+         result_summary={"exit_code": 0}, input_files=[e01, point],
+         input_sha256s=["", ""], input_detection_method="parsed",
+         inputs=[_rec(e01, HOME_DEV, 33), _rec(point, HOME_DEV, 33)],
+         mount={"image": e01, "points": [_rec(point, 65, 65)]})  # fmt: skip
+    case = pv.load_case(c.d)
+    t = pv.trace_file(case, point + "/x", st_dev=65, mnt_id=65)
+    assert t.grade != "FULL", t

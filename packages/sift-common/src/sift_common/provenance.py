@@ -566,8 +566,8 @@ def _mount_link(case, real, sha, st_dev, mnt_id, at, seen) -> Trace | None:
     for e, line, p in under:
         start = _when(case, e)
         # this mount's unmounts: its point's realpath and mount id, not before it
-        ends = [u for u, _ in entries if u["umount"].get("realpath") == p["realpath"]
-                and u["umount"].get("mnt_id") == p.get("mnt_id")
+        # (or a nested tool's unmount that lists this point among those it took down)
+        ends = [u for u, _ in entries if _ends(u["umount"], p)
                 and not _before(case, u, start)]  # fmt: skip
         # live at the read: its mount call done not after it, and no unmount
         # (dated by its start) before it (a tie across logs counts as neither);
@@ -872,24 +872,89 @@ def _inputs(case: Case, e: dict) -> list[dict]:
     names the folder it mounts on (or, for a nested tool such as
     vhir-mount-image, the folder its points are made inside), but reads nothing
     there; the folder was stat'ed on the filesystem below, before the mount
-    covered it, so traced as a read it would break on the mount itself."""
+    covered it, so traced as a read it would break on the mount itself. Only
+    the exact points (and a nested tool's folder) are dropped. An overlay
+    mount's lower, upper and work folders are added as inputs: they are what it
+    shows, though only its -o options name them."""
     own = _own_points(e)
-    return [i for i in _recorded_inputs(case, e)
-            if not _holds_point(i["realpath"] or os.path.realpath(i["path"]), own)]  # fmt: skip
+    inputs = [i for i in _recorded_inputs(case, e)
+              if (i["realpath"] or os.path.realpath(i["path"])) not in own]  # fmt: skip
+    # An overlay's folders are what it shows: each is an input, traced like
+    # any other (one with no recorded origin breaks the mount)
+    named = {i["realpath"] or i["path"] for i in inputs}
+    for d in _overlay_dirs(e):
+        if d not in named and os.path.realpath(d) not in named:
+            inputs.append({"path": d, "sha256": "", "realpath": None, "st_dev": None,
+                           "mnt_id": None, "folder": None, "linked": [],
+                           "declared": False, "program": None})  # fmt: skip
+    return inputs
 
 
-def _holds_point(real: str, points: set[str]) -> bool:
-    """Whether a path is one of the mount points, or a folder holding one."""
-    return any(p == real or p.startswith(real.rstrip(os.sep) + os.sep) for p in points)
+def _ends(umount: dict, p: dict) -> bool:
+    """Whether an umount record takes down mount point ``p``: its own realpath
+    and mount id, or one of the points a nested tool's unmount lists."""
+
+    def same(x) -> bool:
+        return (isinstance(x, dict) and x.get("realpath") == p["realpath"]
+                and x.get("mnt_id") == p.get("mnt_id"))  # fmt: skip
+
+    return same(umount) or any(same(x) for x in umount.get("points") or [])
 
 
 def _own_points(e: dict) -> set[str]:
-    """The realpaths an entry's own mount record mounted on."""
+    """The paths a mount entry's own target names: each point its mount
+    record made, and, for a nested tool (vhir-mount-image), the folder it
+    makes them in. Only these, exactly: a folder that merely holds a point
+    (bind-mounted onto a folder inside itself) is still read, and traced."""
     m = e.get("mount")
     if not isinstance(m, dict):
         return set()
-    return {p["realpath"] for p in m.get("points") or []
-            if isinstance(p, dict) and isinstance(p.get("realpath"), str)}  # fmt: skip
+    points = {p["realpath"] for p in m.get("points") or []
+              if isinstance(p, dict) and isinstance(p.get("realpath"), str)}  # fmt: skip
+    if _command_tool(e) == "vhir-mount-image":
+        points |= {os.path.dirname(p) for p in points}
+    return points
+
+
+_WRAPPERS = {"sudo", "timeout", "nice", "ionice", "env", "stdbuf"}
+
+
+def _command_tool(e: dict) -> str:
+    """The program an entry's command runs, past sudo and similar wrappers."""
+    command = (e.get("params") or {}).get("command")
+    if not isinstance(command, list):
+        return ""
+    for t in command:
+        name = os.path.basename(str(t))
+        if (
+            name
+            and name not in _WRAPPERS
+            and not str(t).startswith("-")
+            and "=" not in name
+        ):
+            return name
+    return ""
+
+
+def _overlay_dirs(e: dict) -> list[str]:
+    """An overlay mount's lower, upper and work folders, from its -o options:
+    the files it shows come from them, though no positional names them."""
+    command = (e.get("params") or {}).get("command")
+    if not isinstance(command, list) or _command_tool(e) != "mount":
+        return []
+    args = [str(t) for t in command]
+    joined = " ".join(args)
+    if not re.search(r"(?:^|\s)(?:-t\s*|--types[=\s])overlay(?:\s|$)", joined):
+        return []
+    dirs: list[str] = []
+    for n, a in enumerate(args):
+        opts = args[n + 1] if a == "-o" and n + 1 < len(args) else (
+            a[2:] if a.startswith("-o") and len(a) > 2 else "")  # fmt: skip
+        for o in opts.split(","):
+            k, _, v = o.partition("=")
+            if k in ("lowerdir", "upperdir", "workdir") and v:
+                dirs += [d for d in v.split(":") if d]
+    return dirs
 
 
 def _recorded_inputs(case: Case, e: dict) -> list[dict]:
