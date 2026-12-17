@@ -24,8 +24,10 @@ TOOLS = {
     + 'key=; p=\nfor a; do [ "$p" = -r ] && key=$a; p=$a; last=$a; done\n'
     + '[ "$key" = "$GOOD_KEY" ] || exit 1\ncp "$NTFS_BOOT" "$last/bde1"\n',
     "ntfs-3g": LOG + 'exit "${NTFS3G_RC:-0}"\n',
-    # sudo runs ntfs-3g as root, where root's mount works; anything else it only logs
-    "sudo": LOG + 'if [ "$2" = ntfs-3g ]; then shift; NTFS3G_RC=0 exec "$@"; fi\n',
+    # sudo runs ntfs-3g and ewfmount as root, where root's mount works;
+    # anything else it only logs
+    "sudo": LOG
+    + 'case "$2" in ntfs-3g|ewfmount) shift; NTFS3G_RC=0 exec "$@";; esac\n',
     "fusermount": LOG + 'exit "${FUSERMOUNT_RC:-0}"\n',
     # the filesystem at -O OFFSET is $FS_<OFFSET>; none (exit 2) when unset
     "blkid": 'o=; p=\nfor a; do [ "$p" = -O ] && o=$a; p=$a; done\n'
@@ -68,6 +70,7 @@ def env(tmp_path, monkeypatch):
     )  # inside the unlocked BitLocker, and a bare volume
     # what is mounted now, for --unmount: every point the manifest lists
     monkeypatch.setattr(mount_image, "_live_points", lambda: _manifest_points(tmp_path))
+    monkeypatch.setattr(mount_image, "allow_other_ok", lambda: True)
     keys = tmp_path / "evidence" / "HOST BitLocker Key.txt"
     keys.write_bytes(f"Recovery keys:\r\n{BAD}\r\n{GOOD}\r\n".encode("utf-16"))
     return {"img": img, "keys": keys, "mnt": tmp_path / "case" / "mnt",
@@ -328,3 +331,33 @@ def test_unmount_skips_a_point_that_is_not_mounted(env, capsys, monkeypatch):
     monkeypatch.setattr(mount_image, "_live_points", lambda: set())
     assert mount_image.main(["--unmount", str(mnt)]) == 0
     assert _calls(env) == []
+
+
+def test_without_user_allow_other_ewfmount_uses_sudo_and_bitlocker_says_why(
+    env, capsys, monkeypatch
+):
+    monkeypatch.setattr(mount_image, "allow_other_ok", lambda: False)
+    mnt = env["mnt"]
+    assert mount_image.main([str(env["img"]), str(mnt),
+                             "--recovery-key-file", str(env["keys"])]) == 0  # fmt: skip
+    calls = _calls(env)
+    assert calls[0] == f"sudo -n ewfmount -X allow_other {env['img']} {mnt / 'ewf'}"
+    assert not any(c.startswith(("bdemount", "sudo -n bdemount")) for c in calls)
+    out = capsys.readouterr().out
+    assert "partition 3 (offset 3072): BitLocker, not unlocked" in out
+    assert "user_allow_other" in out
+    layers = json.loads((mnt / mount_image.MANIFEST).read_text())["layers"]
+    assert (layers[0]["kind"], layers[0]["by"]) == ("ewf", "sudo")
+    env["calls"].unlink()
+    assert mount_image.main(["--unmount", str(mnt)]) == 0
+    assert _calls(env)[-1] == f"sudo -n umount -- {mnt / 'ewf'}"
+
+
+def test_allow_other_is_read_from_fuse_conf(tmp_path, monkeypatch):
+    conf = tmp_path / "fuse.conf"
+    monkeypatch.setattr(mount_image, "FUSE_CONF", str(conf))
+    monkeypatch.setattr(mount_image.os, "geteuid", lambda: 1000)
+    conf.write_text("# mount_max = 1000\n#user_allow_other\n")
+    assert not mount_image.allow_other_ok()
+    conf.write_text("user_allow_other\n")
+    assert mount_image.allow_other_ok()

@@ -242,6 +242,26 @@ def _drop_point(point: Path) -> None:
         pass
 
 
+FUSE_CONF = "/etc/fuse.conf"
+NEEDS_ALLOW_OTHER = (
+    "FUSE lets a user mount with allow_other only when /etc/fuse.conf has the "
+    "line user_allow_other (stock SIFT doesn't). The examiner adds it once, as "
+    "root: echo user_allow_other | sudo tee -a /etc/fuse.conf"
+)
+
+
+def allow_other_ok() -> bool:
+    """Whether this user may mount FUSE with allow_other: root, or
+    user_allow_other set in /etc/fuse.conf."""
+    if os.geteuid() == 0:
+        return True
+    try:
+        lines = Path(FUSE_CONF).read_text().splitlines()
+    except OSError:
+        return False
+    return any(ln.strip() == "user_allow_other" for ln in lines)
+
+
 def mount(image: str, mount_dir: Path, key_files: list[str]) -> int:
     image = os.path.realpath(image)
     if not os.path.isfile(image):
@@ -252,10 +272,17 @@ def mount(image: str, mount_dir: Path, key_files: list[str]) -> int:
                      f"(vhir-mount-image --unmount {mount_dir})")  # fmt: skip
     keys = recovery_keys(key_files)
     layers: list[dict] = []
+    # allow_other lets root's loop mounts and ntfs-3g read a FUSE layer. Without
+    # user_allow_other, ewfmount runs with sudo, as the ingest's does; bdemount
+    # never does (sudo logs its command line, recovery key and all)
+    allow_other = allow_other_ok()
     if image.lower().endswith(E01_SUFFIXES):
-        raw = _fuse(layers, mount_dir,
-                    ["ewfmount", "-X", "allow_other", image, str(mount_dir / "ewf")],
+        argv = ["ewfmount", "-X", "allow_other", image, str(mount_dir / "ewf")]
+        raw = _fuse(layers, mount_dir, argv if allow_other else ["sudo", "-n", *argv],
                     mount_dir / "ewf", "ewf", "ewf1")  # fmt: skip
+        if not allow_other:
+            layers[-1]["by"] = "sudo"
+            _save(mount_dir, layers)
         _say(f"E01 exposed as a raw disk: {raw}")
     else:
         raw = image
@@ -281,6 +308,10 @@ def mount(image: str, mount_dir: Path, key_files: list[str]) -> int:
                 if not keys:
                     _say(f"{where} (offset {off}): BitLocker, locked. Give its "
                          "recovery key with --recovery-key-file")  # fmt: skip
+                    continue
+                if not allow_other:
+                    _say(f"{where} (offset {off}): BitLocker, not unlocked: "
+                         f"{NEEDS_ALLOW_OTHER}")  # fmt: skip
                     continue
                 bde = None
                 for key in keys:
