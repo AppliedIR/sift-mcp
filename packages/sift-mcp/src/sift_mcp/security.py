@@ -831,6 +831,54 @@ def _more_targets(name, words, isdir):
     return out
 
 
+# A BitLocker recovery password: eight groups of six digits
+_RECOVERY_KEY = re.compile(r"(?<!\d)\d{6}(?:-\d{6}){7}(?!\d)")
+# libyal's FUSE tools that take a secret as an option: the letters that take
+# one (recovery password, password, keys) and every letter that takes a value
+_SECRET_OPTIONS = {
+    "bdemount": ("kpr", "koprsX"),
+    "fvdemount": ("kpr", "kopreX"),
+    "luksdemount": ("kp", "kopX"),
+}
+_KEY_GUIDANCE = (
+    " A secret on a command line lands in the case audit. To open a BitLocker "
+    "disk, register the image and its recovery key file and run vhir-mount-image "
+    "IMAGE MOUNT_DIR --recovery-key-file KEYFILE: it reads the key from the file."
+)
+
+
+def validate_no_secret_on_command_line(command: list[str]) -> None:
+    """Refuse a command that holds a BitLocker recovery password anywhere in
+    its words, or gives bdemount (and its kin) a key, password or recovery
+    password as an option, however clustered (-r KEY, -rKEY, -Xallow_other -r)."""
+    if any(_RECOVERY_KEY.search(str(w)) for w in command):
+        raise ValueError(
+            "Blocked: a BitLocker recovery password in the command." + _KEY_GUIDANCE
+        )
+    cmd = unwrap(command)
+    if not cmd:
+        return
+    name = os.path.basename(cmd[0])
+    if name not in _SECRET_OPTIONS:
+        return
+    secret, takes_value = _SECRET_OPTIONS[name]
+    words = iter(cmd[1:])
+    for w in words:
+        if w == "--":
+            break
+        if not w.startswith("-") or w.startswith("--") or w == "-":
+            continue
+        for i, ch in enumerate(w[1:]):
+            if ch in secret:
+                raise ValueError(
+                    f"Blocked: {name} -{ch} takes a secret." + _KEY_GUIDANCE
+                )
+            if ch in takes_value:
+                if i == len(w) - 2:  # its value is the next word
+                    next(words, None)
+                break
+
+
 def validate_case_data_targets(
     command: list[str], base: str | None = None, case_dir: str | None = None
 ) -> None:

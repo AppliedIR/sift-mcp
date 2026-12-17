@@ -38,6 +38,7 @@ from sift_mcp.security import (
     validate_case_data_targets,
     validate_input_path,
     validate_named_file,
+    validate_no_secret_on_command_line,
     validate_output_path,
     validate_rm_targets,
     value_may_follow,
@@ -298,6 +299,7 @@ def run_command(
     if target == "rm":
         validate_rm_targets(inner[1:], base=cwd, case_dir=case)
     validate_case_data_targets(command, base=cwd, case_dir=case)
+    validate_no_secret_on_command_line(command)
 
     # Validate any arguments that look like file paths, each with the output
     # flags of the wrapper or tool whose word it is
