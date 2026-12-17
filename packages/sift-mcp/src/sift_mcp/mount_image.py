@@ -242,6 +242,16 @@ def _drop_point(point: Path) -> None:
         pass
 
 
+# A known limit (bdemount takes the key only on its command line): said
+# whenever a BitLocker volume is left unlocked
+KEY_IN_PS = (
+    "WARNING: while a BitLocker volume stays unlocked, its recovery key is on "
+    "bdemount's command line: any user or program on this machine can read it "
+    "from the process list, and a host that records process command lines "
+    "(EDR, auditd, Sysmon for Linux) logs it. Valhuntir hides it in what its "
+    "own runs output. Unmount as soon as you are done."
+)
+
 FUSE_CONF = "/etc/fuse.conf"
 NEEDS_ALLOW_OTHER = (
     "FUSE lets a user mount with allow_other only when /etc/fuse.conf has the "
@@ -346,6 +356,8 @@ def mount(image: str, mount_dir: Path, key_files: list[str]) -> int:
             _manifest(mount_dir).unlink()
         except OSError:
             pass
+    if any(layer.get("kind") == "bitlocker" for layer in layers):
+        _say(KEY_IN_PS)
     _say(f"Unmount with: vhir-mount-image --unmount {mount_dir}")
     return 0 if mounted else 1
 

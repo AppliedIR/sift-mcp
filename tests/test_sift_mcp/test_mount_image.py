@@ -361,3 +361,18 @@ def test_allow_other_is_read_from_fuse_conf(tmp_path, monkeypatch):
     assert not mount_image.allow_other_ok()
     conf.write_text("user_allow_other\n")
     assert mount_image.allow_other_ok()
+
+
+def test_an_unlocked_bitlocker_volume_warns_that_its_key_is_in_the_process_list(
+    env, capsys
+):
+    assert mount_image.main([str(env["img"]), str(env["mnt"]),
+                             "--recovery-key-file", str(env["keys"])]) == 0  # fmt: skip
+    out = capsys.readouterr().out
+    assert mount_image.KEY_IN_PS in out
+    assert out.index(mount_image.KEY_IN_PS) < out.index("Unmount with:")
+
+
+def test_no_key_warning_when_nothing_was_unlocked(env, capsys):
+    assert mount_image.main([str(env["img"]), str(env["mnt"])]) in (0, 1)
+    assert "WARNING" not in capsys.readouterr().out
