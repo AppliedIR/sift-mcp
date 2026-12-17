@@ -6,6 +6,7 @@ platform_notes: "FUSE-based mount. Linux only."
 artifacts_parsed: []
 
 caveats:
+  - "To mount a disk image's volumes (an E01 or raw disk, with BitLocker or not), use vhir-mount-image instead: it runs ewfmount, bdemount and ntfs-3g in one step, takes the BitLocker recovery key from the registered key file (never a recovery password on the command line), and records each mount so an ingest of the mounted volume traces to the image and the key file. Use ewfmount alone only to read the raw disk (mmls, and fls at the partition's offset)"
   - "Requires FUSE support and libewf installed on the system"
   - "Mounted image appears as a raw device file (ewf1) inside the mount point directory"
   - "The mount is read-only by default — the original evidence is not modified"

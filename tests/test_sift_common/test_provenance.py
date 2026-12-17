@@ -1217,3 +1217,85 @@ def test_an_input_the_ai_declared_while_its_hash_was_pending_shows_the_jobs_hash
     assert t.grade == "DECLARED", t.as_dict()
     assert "declared" in [link["method"] for link in t.links]
     assert "pending" not in str(t.as_dict())
+
+
+# --- A mount's own target is never one of its inputs --------------------------
+# run_command records the folders a mount command names as inputs, stat'ed on the
+# filesystem below before the mount covers them (seen on the TechHive E01: ewfmount,
+# bdemount, ntfs-3g). Traced as reads, each would break on the very mount its own
+# entry made.
+
+HOME_DEV = 2051
+
+
+def _rec(path, st_dev, mnt_id, **extra):
+    return {"path": path, "realpath": os.path.realpath(path), "st_dev": st_dev,
+            "mnt_id": mnt_id, **extra}  # fmt: skip
+
+
+def _layer(c, aid, cmd, inputs, image, point, dev, ts):
+    c.op("sift-mcp", aid, tool="run_command", ts=ts,
+         params={"command": cmd, "purpose": "p"}, result_summary={"exit_code": 0},
+         input_files=[i["path"] for i in inputs], input_sha256s=["" for _ in inputs],
+         input_detection_method="parsed", inputs=inputs,
+         mount={"image": image, "points": [_rec(point, dev, dev)]})  # fmt: skip
+
+
+def _bitlocker_chain(c):
+    e01 = c.file("evidence/Chad_LT/Chad_LT.E01", "E01 bytes")
+    key = c.file("evidence/Chad_LT/Chad_LT Bitlocker Key.txt", "254111-...")
+    c.register(e01)
+    c.register(key)
+    ewf, bde, ntfs = (str(c.d / "mnt" / n) for n in ("chad_ewf", "chad_bde", "chad_c"))
+    _layer(c, "sift-tester-20261009-001", ["ewfmount", e01, ewf],
+           [_rec(e01, HOME_DEV, 33), _rec(ewf, HOME_DEV, 33)], e01, ewf, 57,
+           "2026-10-09T01:00:00Z")  # fmt: skip
+    _layer(c, "sift-tester-20261009-002", ["bdemount", "-k", key, ewf + "/ewf1", bde],
+           [_rec(ewf + "/ewf1", 57, 57, image_layer={"mount_point": ewf, "size": 9}),
+            _rec(bde, HOME_DEV, 33), _rec(key, HOME_DEV, 33)], ewf + "/ewf1", bde, 58,
+           "2026-10-09T01:01:00Z")  # fmt: skip
+    _layer(c, "sift-tester-20261009-003", ["ntfs-3g", "-o", "ro", bde + "/bde1", ntfs],
+           [_rec(bde + "/bde1", 58, 58, image_layer={"mount_point": bde, "size": 9}),
+            _rec(ntfs, HOME_DEV, 33)], bde + "/bde1", ntfs, 59,
+           "2026-10-09T01:02:00Z")  # fmt: skip
+    return e01, key, ntfs
+
+
+def test_a_mount_chain_whose_commands_name_their_targets_traces_full(c):
+    e01, key, ntfs = _bitlocker_chain(c)
+    t = pv.trace_file(pv.load_case(c.d), ntfs + "/$AttrDef", st_dev=59, mnt_id=59,
+                      _at=pv._when(pv.load_case(c.d), {"ts": "2026-10-09T02:00:00Z"}))  # fmt: skip
+    assert t.grade == "FULL", t
+    assert {r["path"] for r in t.roots} == {
+        os.path.realpath(e01),
+        os.path.realpath(key),
+    }
+
+
+def test_another_entrys_mount_point_named_as_an_input_still_breaks(c):
+    """Only an entry's own points are dropped: a folder under someone else's
+    mount, read from another filesystem, is still the named break."""
+    e01, _, ntfs = _bitlocker_chain(c)
+    c.run("sift-tester-20261009-004", ["ls", ntfs], [ntfs], "x\n",
+          input_realpaths=[ntfs], input_st_devs=[HOME_DEV], ts="2026-10-09T02:00:00Z")  # fmt: skip
+    t = pv.trace_op(pv.load_case(c.d), "sift-tester-20261009-004")
+    assert t.grade == "BROKEN" and t.break_["kind"] == "mount-mismatch", t
+
+
+def test_a_nested_mount_tools_target_folder_is_not_an_input(c):
+    """vhir-mount-image makes its points inside the folder it's given."""
+    e01 = c.file("evidence/H/H.E01", "E01 bytes")
+    key = c.file("evidence/H/H BitLocker Key.txt", "254111-...")
+    c.register(e01)
+    c.register(key)
+    top = str(c.d / "mnt")
+    point = top + "/p3.ntfs"
+    c.op("sift-mcp", "sift-tester-20261009-001", tool="run_command", ts="2026-10-09T01:00:00Z",
+         params={"command": ["vhir-mount-image", e01, top, "--recovery-key-file", key]},
+         result_summary={"exit_code": 0}, input_files=[e01, top, key],
+         input_sha256s=["", "", ""], input_detection_method="parsed",
+         inputs=[_rec(e01, HOME_DEV, 33), _rec(top, HOME_DEV, 33), _rec(key, HOME_DEV, 33)],
+         mount={"image": e01, "points": [_rec(top + "/ewf", 61, 61), _rec(point, 63, 63)]})  # fmt: skip
+    case = pv.load_case(c.d)
+    t = pv.trace_file(case, point + "/Windows/x", st_dev=63, mnt_id=63)
+    assert t.grade == "FULL", t

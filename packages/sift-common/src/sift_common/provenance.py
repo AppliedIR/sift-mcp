@@ -868,7 +868,32 @@ def _inputs(case: Case, e: dict) -> list[dict]:
     its hash from `input_registered`), else the parallel lists.
     An input the AI declared is marked: `found: declared` or `declared: true`
     on its record, or, in the lists, one the AI listed (`llm`) that isn't in
-    the command."""
+    the command. A mount's own target is never one of its inputs: the command
+    names the folder it mounts on (or, for a nested tool such as
+    vhir-mount-image, the folder its points are made inside), but reads nothing
+    there; the folder was stat'ed on the filesystem below, before the mount
+    covered it, so traced as a read it would break on the mount itself."""
+    own = _own_points(e)
+    return [i for i in _recorded_inputs(case, e)
+            if not _holds_point(i["realpath"] or os.path.realpath(i["path"]), own)]  # fmt: skip
+
+
+def _holds_point(real: str, points: set[str]) -> bool:
+    """Whether a path is one of the mount points, or a folder holding one."""
+    return any(p == real or p.startswith(real.rstrip(os.sep) + os.sep) for p in points)
+
+
+def _own_points(e: dict) -> set[str]:
+    """The realpaths an entry's own mount record mounted on."""
+    m = e.get("mount")
+    if not isinstance(m, dict):
+        return set()
+    return {p["realpath"] for p in m.get("points") or []
+            if isinstance(p, dict) and isinstance(p.get("realpath"), str)}  # fmt: skip
+
+
+def _recorded_inputs(case: Case, e: dict) -> list[dict]:
+    """The inputs as the entry records them (see `_inputs`)."""
     if isinstance(e.get("inputs"), list):
         # a registered input's record carries no hash: the registry's, as the
         # run read it, is in input_registered ([{path, sha256}]), so a file
