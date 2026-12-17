@@ -16,8 +16,9 @@ read is mounted under MOUNT_DIR, read-only, in the order a person would:
 4. a plain NTFS partition is mounted at MOUNT_DIR/pN by a read-only loop
    mount (sudo), as the evidence ingest does.
 
-Both FUSE image layers are mounted with allow_other, so ntfs-3g (setuid root)
-and root's loop mounts can read them. What was mounted is kept in
+Both FUSE image layers are mounted with allow_other, so ntfs-3g and root's
+loop mounts can read them. ntfs-3g runs as the user where it is setuid root
+(our workstation), and with sudo where it is not (SIFT). What was mounted is kept in
 MOUNT_DIR/.vhir-mounts.json, which --unmount reads to take the layers down in
 reverse order. A mount that is busy is reported with the processes holding it,
 and left mounted unless --lazy is given.
@@ -180,12 +181,20 @@ def mount(image: str, mount_dir: Path, key_files: list[str]) -> int:
                      "unlocks it")  # fmt: skip
                 continue
             point.mkdir(exist_ok=True)
-            r = _run(["ntfs-3g", "-o", NTFS_OPTIONS, bde, str(point)])
+            argv = ["ntfs-3g", "-o", NTFS_OPTIONS, bde, str(point)]
+            r, by = _run(argv), "fuse"
             if r.returncode != 0:
-                _say(f"{where}: unlocked at {bde}, but its NTFS volume didn't "
-                     f"mount: {(r.stderr or r.stdout).strip()}")  # fmt: skip
-                continue
-            layers.append({"kind": "ntfs", "point": str(point), "by": "fuse"})
+                # Ubuntu installs ntfs-3g without setuid root (SIFT does), so
+                # a user's mount is refused; root's works, as the loop mount
+                # of a plain NTFS partition below does
+                first = (r.stderr or r.stdout).strip()
+                r, by = _run(["sudo", "-n", *argv]), "sudo"
+                if r.returncode != 0:
+                    _say(f"{where}: unlocked at {bde}, but its NTFS volume "
+                         f"didn't mount: {first}; with sudo: "
+                         f"{(r.stderr or r.stdout).strip()}")  # fmt: skip
+                    continue
+            layers.append({"kind": "ntfs", "point": str(point), "by": by})
             _save(mount_dir, layers)
             _say(f"{where} (offset {off}): BitLocker unlocked, NTFS mounted "
                  f"read-only at {point}")  # fmt: skip

@@ -23,8 +23,9 @@ TOOLS = {
     "bdemount": LOG
     + 'key=; p=\nfor a; do [ "$p" = -r ] && key=$a; p=$a; last=$a; done\n'
     + '[ "$key" = "$GOOD_KEY" ] || exit 1\ncp "$NTFS_BOOT" "$last/bde1"\n',
-    "ntfs-3g": LOG,
-    "sudo": LOG,
+    "ntfs-3g": LOG + 'exit "${NTFS3G_RC:-0}"\n',
+    # sudo runs ntfs-3g as root, where root's mount works; anything else it only logs
+    "sudo": LOG + 'if [ "$2" = ntfs-3g ]; then shift; NTFS3G_RC=0 exec "$@"; fi\n',
     "fusermount": LOG + 'exit "${FUSERMOUNT_RC:-0}"\n',
 }
 
@@ -186,3 +187,21 @@ def test_only_the_helper_is_found_next_to_the_venv_python(tmp_path, monkeypatch)
         venv_bin / "vhir-mount-image"
     )
     assert environment.find_binary("vhir") is None
+
+
+def test_ntfs_3g_without_setuid_mounts_the_bitlocker_volume_with_sudo(env, monkeypatch):
+    # SIFT's ntfs-3g is not setuid root, so the user's mount is refused
+    monkeypatch.setenv("NTFS3G_RC", "1")
+    mnt = env["mnt"]
+    assert mount_image.main([str(env["img"]), str(mnt),
+                             "--recovery-key-file", str(env["keys"])]) == 0  # fmt: skip
+    calls = _calls(env)
+    opts = mount_image.NTFS_OPTIONS
+    want = f"ntfs-3g -o {opts} {mnt / 'p3.bde' / 'bde1'} {mnt / 'p3'}"
+    assert calls[-3:] == [want, f"sudo -n {want}", want]
+    layers = json.loads((mnt / mount_image.MANIFEST).read_text())["layers"]
+    assert (layers[-1]["kind"], Path(layers[-1]["point"]).name, layers[-1]["by"]) == (
+        "ntfs", "p3", "sudo")  # fmt: skip
+    env["calls"].unlink()
+    assert mount_image.main(["--unmount", str(mnt)]) == 0
+    assert _calls(env)[0] == f"sudo -n umount {mnt / 'p3'}"
