@@ -461,12 +461,10 @@ def create_server() -> FastMCP:
         script = command_files.program(command, op_dir)
         real = os.path.realpath(script) if script and op_dir else ""
         kept: dict = {}
-        if parsed:
-            detection_method = "parsed"
-        elif td and not td.input_flag:
-            detection_method = ""  # Tool has no inputs (e.g., hostname)
-        else:
-            detection_method = "none"
+        # A run that names no existing input is "none", catalog tool or not:
+        # its entry says so and its reply warns (_NO_INPUT_CMDS aside), so a
+        # read the parse missed shows at the run, not as a broken chain later
+        detection_method = "parsed" if parsed else "none"
         inputs: list[dict] = []
         registered: list[dict] = []
         for fpath in parsed:

@@ -574,3 +574,48 @@ def test_a_reply_whose_outputs_could_not_be_listed_says_so(
     assert resp["outputs"] == [], resp
     want = "it ran (exit 0); its outputs couldn't be listed: listing failed"
     assert resp["outputs_error"] == want, resp
+
+
+def test_7z_so_is_a_switch_so_the_archive_it_names_is_read_not_written():
+    """7-Zip's one-dash words are each one switch: -so (write to stdout) holds
+    no -o, so the archive after it is what the run reads. Its output flag
+    counts only with the path attached (-o<folder>)."""
+    from sift_mcp import command_files
+    from sift_mcp.security import get_output_flags
+
+    for z in ("7z", "7za", "7zr", "7zz"):
+        out = get_output_flags(z)
+        reads, writes = command_files.named(
+            [z, "e", "-so", "/c/a.zip", "m.txt"], out, "/c/op"
+        )
+        assert "/c/a.zip" in reads and writes == [], z
+        reads, writes = command_files.named([z, "x", "/c/a.7z", "-o/c/out"], out, "/c/op")
+        assert writes == ["/c/out"] and "/c/a.7z" in reads, z
+    # a tool that clusters short options still reads -so as -s and -o <path>
+    _, writes = command_files.named(["sometool", "-so", "/c/x"], frozenset({"-o"}), "/c/op")
+    assert writes == ["/c/x"]
+
+
+def test_a_7z_stdout_extraction_records_the_registered_archive(case):
+    import shutil
+
+    if not shutil.which("7z"):
+        pytest.skip("7z not installed")
+    import zipfile
+
+    z = case / "evidence" / "a.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("m.txt", "member text\n")
+    _register(case, z)
+    _, e = run(case, ["7z", "e", "-so", str(z), "m.txt"])
+    assert e["input_detection_method"] == "parsed"
+    assert e["input_files"] == [str(z.resolve())]
+
+
+def test_a_catalog_tool_naming_no_existing_input_is_recorded_as_none(case):
+    """A catalog tool whose parse finds no input says so in its entry and its
+    reply, instead of recording nothing (it was "" for any tool with no
+    input_flag, which hid a read the parse missed)."""
+    resp, e = run(case, ["7z", "l", str(case / "evidence" / "missing.7z")])
+    assert e["input_detection_method"] == "none"
+    assert "records no inputs" in resp.get("input_files_warning", "")

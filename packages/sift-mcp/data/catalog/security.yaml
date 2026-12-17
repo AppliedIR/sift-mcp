@@ -49,6 +49,12 @@ prefix_option_tools: ["pwsh", "powershell", "pwsh-preview", "pwsh-lts"]
 # words (-json, -LensInfo); its -o and -out are its output
 long_only_tools: ["nmap", "gawk", "awk", "nawk", "exiftool"]
 
+# Programs whose one-dash words are each one switch, never a cluster of short
+# options: 7-Zip's -so (write to stdout), -si, -y, -t7z, -bb3. Their output
+# flag counts only with its path attached (-o<folder>), so in 7z e -so <archive>
+# the archive is what it reads, not where it writes
+word_option_tools: ["7z", "7za", "7zr", "7zz"]
+
 # Programs whose option names ignore case and may carry a count, + or ! after
 # the name (exiftool -W+!, -efile3!): their output options are matched so
 folded_option_tools: ["exiftool"]

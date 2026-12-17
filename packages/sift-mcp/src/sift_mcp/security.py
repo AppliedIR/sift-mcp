@@ -952,8 +952,14 @@ def attached_output(arg: str, output_flags: frozenset, tool: str = "") -> str | 
         # refuses an attached -oN<path> and writes no file
         return arg[len(max(flags, key=len)) :]
     p = _get_policy()
-    if tool in p.get("long_only_tools", ()) or tool in p.get("prefix_option_tools", ()):
-        return None  # a one-dash word is one long option for these (nmap -json)
+    if (
+        tool in p.get("long_only_tools", ())
+        or tool in p.get("prefix_option_tools", ())
+        or tool in p.get("word_option_tools", ())
+    ):
+        # a one-dash word is one long option for these (nmap -json), or one
+        # switch (7z -so): no letter in it is an output flag
+        return None
     return option_value(arg, output_flags)
 
 

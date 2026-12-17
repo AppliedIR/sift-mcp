@@ -301,6 +301,7 @@ def load_security_policy() -> dict:
         },
         "prefix_option_tools": frozenset(doc.get("prefix_option_tools") or []),
         "long_only_tools": frozenset(doc.get("long_only_tools") or []),
+        "word_option_tools": frozenset(doc.get("word_option_tools") or []),
         "folded_option_tools": frozenset(doc.get("folded_option_tools") or []),
         "tool_held_tags": {
             k: frozenset(v) for k, v in (doc.get("tool_held_tags") or {}).items()
