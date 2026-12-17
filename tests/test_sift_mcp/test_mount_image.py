@@ -27,6 +27,9 @@ TOOLS = {
     # sudo runs ntfs-3g as root, where root's mount works; anything else it only logs
     "sudo": LOG + 'if [ "$2" = ntfs-3g ]; then shift; NTFS3G_RC=0 exec "$@"; fi\n',
     "fusermount": LOG + 'exit "${FUSERMOUNT_RC:-0}"\n',
+    # the filesystem at -O OFFSET is $FS_<OFFSET>; none (exit 2) when unset
+    "blkid": 'o=; p=\nfor a; do [ "$p" = -O ] && o=$a; p=$a; done\n'
+    + 'eval t=\\${FS_$o:-}\n[ -n "$t" ] || exit 2\necho "$t"\n',
 }
 
 
@@ -59,10 +62,26 @@ def env(tmp_path, monkeypatch):
         {"node": f"/x/ewf1p{n}", "start": 2 * n, "size": 2} for n in (1, 2, 3)]}}  # fmt: skip
     (tmp_path / "table.json").write_text(json.dumps(table))
     monkeypatch.setenv("SFDISK_JSON", str(tmp_path / "table.json"))
+    monkeypatch.setenv("FS_2048", "ntfs")  # p2; p1 holds no filesystem
+    monkeypatch.setenv(
+        "FS_0", "ntfs"
+    )  # inside the unlocked BitLocker, and a bare volume
+    # what is mounted now, for --unmount: every point the manifest lists
+    monkeypatch.setattr(mount_image, "_live_points", lambda: _manifest_points(tmp_path))
     keys = tmp_path / "evidence" / "HOST BitLocker Key.txt"
     keys.write_bytes(f"Recovery keys:\r\n{BAD}\r\n{GOOD}\r\n".encode("utf-16"))
     return {"img": img, "keys": keys, "mnt": tmp_path / "case" / "mnt",
             "calls": tmp_path / "calls"}  # fmt: skip
+
+
+def _manifest_points(tmp_path) -> set[str]:
+    f = tmp_path / "case" / "mnt" / mount_image.MANIFEST
+    if not f.exists():
+        return set()
+    return {os.path.realpath(x["point"]) for x in json.loads(f.read_text())["layers"]}
+
+
+LOOP = mount_image.LOOP_OPTIONS
 
 
 def _calls(env) -> list[str]:
@@ -80,7 +99,7 @@ def test_an_e01_with_bitlocker_and_ntfs_is_mounted_in_order(env, capsys):
     assert calls[0] == f"ewfmount -X allow_other {env['img']} {mnt / 'ewf'}"
     assert calls[1] == f"sfdisk -J {raw}"
     assert (
-        f"sudo -n mount -o ro,loop,noexec,offset=2048,sizelimit=1024 {raw} {mnt / 'p2'}"
+        f"sudo -n mount -o {LOOP},offset=2048,sizelimit=1024 -- {raw} {mnt / 'p2'}"
         in calls
     )
     bde = [c for c in calls if c.startswith("bdemount")]
@@ -90,7 +109,8 @@ def test_an_e01_with_bitlocker_and_ntfs_is_mounted_in_order(env, capsys):
     ]
     assert calls[-1] == (f"ntfs-3g -o {mount_image.NTFS_OPTIONS} "
                          f"{mnt / 'p3.bde' / 'bde1'} {mnt / 'p3'}")  # fmt: skip
-    assert "partition 1 (offset 1024): not BitLocker or NTFS" in out
+    assert "partition 1 (offset 1024): not mounted: blkid finds no filesystem" in out
+    assert not (mnt / "p1").exists()
     assert f"partition 2 (offset 2048): NTFS mounted read-only at {mnt / 'p2'}" in out
     assert (
         f"partition 3 (offset 3072): BitLocker unlocked, NTFS mounted read-only at {mnt / 'p3'}"
@@ -114,10 +134,10 @@ def test_unmount_takes_the_layers_down_in_reverse(env, capsys):
     env["calls"].unlink()
     assert mount_image.main(["--unmount", str(mnt)]) == 0
     assert _calls(env) == [
-        f"fusermount -u {mnt / 'p3'}",
-        f"fusermount -u {mnt / 'p3.bde'}",
-        f"sudo -n umount {mnt / 'p2'}",
-        f"fusermount -u {mnt / 'ewf'}",
+        f"fusermount -u -- {mnt / 'p3'}",
+        f"fusermount -u -- {mnt / 'p3.bde'}",
+        f"sudo -n umount -- {mnt / 'p2'}",
+        f"fusermount -u -- {mnt / 'ewf'}",
     ]
     assert not (mnt / mount_image.MANIFEST).exists()
 
@@ -136,7 +156,7 @@ def test_a_busy_layer_is_reported_and_kept(env, capsys, monkeypatch):
     env["calls"].unlink()
     monkeypatch.setenv("FUSERMOUNT_RC", "0")
     assert mount_image.main(["--unmount", "--lazy", str(mnt)]) == 0
-    assert _calls(env)[0] == f"fusermount -uz {mnt / 'p3'}"
+    assert _calls(env)[0] == f"fusermount -uz -- {mnt / 'p3'}"
 
 
 def test_without_a_key_bitlocker_is_reported_locked(env, capsys):
@@ -152,8 +172,7 @@ def test_a_raw_volume_with_no_table_is_one_volume(env, tmp_path, capsys, monkeyp
     vol.write_bytes(_boot(b"NTFS    ") + b"\x00" * 512)
     monkeypatch.setenv("SFDISK_JSON", str(tmp_path / "none"))
     assert mount_image.main([str(vol), str(env["mnt"])]) == 0
-    assert _calls(env)[-1] == (f"sudo -n mount -o ro,loop,noexec,offset=0 "
-                               f"{vol} {env['mnt'] / 'vol'}")  # fmt: skip
+    assert _calls(env)[-1] == f"sudo -n mount -o {LOOP} -- {vol} {env['mnt'] / 'vol'}"
 
 
 def test_a_folder_that_already_holds_mounts_is_refused(env, capsys):
@@ -204,4 +223,108 @@ def test_ntfs_3g_without_setuid_mounts_the_bitlocker_volume_with_sudo(env, monke
         "ntfs", "p3", "sudo")  # fmt: skip
     env["calls"].unlink()
     assert mount_image.main(["--unmount", str(mnt)]) == 0
-    assert _calls(env)[0] == f"sudo -n umount {mnt / 'p3'}"
+    assert _calls(env)[0] == f"sudo -n umount -- {mnt / 'p3'}"
+
+
+def test_every_mount_is_nosuid_nodev_and_noexec():
+    for opts in (mount_image.NTFS_OPTIONS, mount_image.LOOP_OPTIONS):
+        assert {"ro", "nosuid", "nodev", "noexec"} <= set(opts.split(","))
+
+
+def test_any_filesystem_is_mounted_and_a_journal_is_never_replayed(
+    env, capsys, monkeypatch
+):
+    monkeypatch.setenv("FS_2048", "ext4")
+    mnt = env["mnt"]
+    assert mount_image.main([str(env["img"]), str(mnt)]) == 0
+    raw = mnt / "ewf" / "ewf1"
+    assert (f"sudo -n mount -o {LOOP},offset=2048,sizelimit=1024,noload -- {raw} {mnt / 'p2'}"
+            in _calls(env))  # fmt: skip
+    assert f"partition 2 (offset 2048): ext4 mounted read-only at {mnt / 'p2'}" in (
+        capsys.readouterr().out
+    )
+
+
+def test_a_bitlocker_volume_holding_fat_is_loop_mounted(env, capsys, monkeypatch):
+    monkeypatch.setenv("FS_0", "vfat")
+    fat = env["img"].parent / "fat-boot"
+    fat.write_bytes(_boot(b"MSDOS5.0"))
+    monkeypatch.setenv("NTFS_BOOT", str(fat))
+    mnt = env["mnt"]
+    assert mount_image.main([str(env["img"]), str(mnt),
+                             "--recovery-key-file", str(env["keys"])]) == 0  # fmt: skip
+    bde = mnt / "p3.bde" / "bde1"
+    assert _calls(env)[-1] == f"sudo -n mount -o {LOOP} -- {bde} {mnt / 'p3'}"
+    assert "BitLocker unlocked, vfat mounted read-only" in capsys.readouterr().out
+
+
+def test_swap_lvm_and_reserved_partitions_are_named_and_skipped(
+    env, tmp_path, capsys, monkeypatch
+):
+    table = {"partitiontable": {"sectorsize": 512, "partitions": [
+        {"node": "/x/ewf1p1", "start": 2, "size": 2, "type": "82"},
+        {"node": "/x/ewf1p2", "start": 4, "size": 2,
+         "type": "E3C9E316-0B5C-4DB8-817D-F92DF00215AE"}]}}  # fmt: skip
+    (tmp_path / "table.json").write_text(json.dumps(table))
+    assert mount_image.main([str(env["img"]), str(env["mnt"])]) == 1
+    out = capsys.readouterr().out
+    assert "partition 1 (offset 1024): type 82, no filesystem to mount" in out
+    assert "partition 2 (offset 2048): type e3c9e316" in out
+    assert not any(c.startswith("sudo -n mount") for c in _calls(env))
+
+
+def test_an_empty_partition_table_is_one_volume(env, tmp_path, capsys):
+    (tmp_path / "table.json").write_text(
+        json.dumps({"partitiontable": {"partitions": []}})
+    )
+    vol = tmp_path / "evidence" / "vol.dd"
+    vol.write_bytes(_boot(b"NTFS    ") + b"\x00" * 512)
+    assert mount_image.main([str(vol), str(env["mnt"])]) == 0
+    assert _calls(env)[-1] == f"sudo -n mount -o {LOOP} -- {vol} {env['mnt'] / 'vol'}"
+
+
+def test_a_symlink_or_a_folder_holding_files_is_never_mounted_on(env, tmp_path, capsys):
+    mnt = env["mnt"]
+    mnt.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (mnt / "p2").symlink_to(elsewhere)
+    (mnt / "p3").mkdir()
+    (mnt / "p3" / "keep.txt").write_text("x")
+    assert mount_image.main([str(env["img"]), str(mnt),
+                             "--recovery-key-file", str(env["keys"])]) == 1  # fmt: skip
+    out = capsys.readouterr().out
+    assert f"{mnt / 'p2'} is a symbolic link: not mounted on" in out
+    assert f"{mnt / 'p3'} already holds files: not mounted on" in out
+    assert not any(str(elsewhere) in c or f"-- {mnt / 'p2'}" in c for c in _calls(env))
+
+
+def test_unmount_leaves_alone_a_point_the_manifest_puts_outside(
+    env, tmp_path, capsys, monkeypatch
+):
+    mnt = env["mnt"]
+    mnt.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    layers = [{"kind": "ntfs", "point": "-a", "by": "sudo"},
+              {"kind": "ntfs", "point": str(outside), "by": "sudo"},
+              {"kind": "ntfs", "point": str(mnt / "p2"), "by": "sudo"}]  # fmt: skip
+    (mnt / mount_image.MANIFEST).write_text(json.dumps({"layers": layers}))
+    (mnt / "p2").mkdir()
+    monkeypatch.setattr(mount_image, "_live_points",
+                        lambda: {str(outside), os.path.realpath(mnt / "p2")})  # fmt: skip
+    assert mount_image.main(["--unmount", str(mnt)]) == 0
+    assert _calls(env) == [f"sudo -n umount -- {mnt / 'p2'}"]
+    out = capsys.readouterr().out
+    assert f"{outside}: not inside {mnt}; left alone" in out
+
+
+def test_unmount_skips_a_point_that_is_not_mounted(env, capsys, monkeypatch):
+    mnt = env["mnt"]
+    mount_image.main(
+        [str(env["img"]), str(mnt), "--recovery-key-file", str(env["keys"])]
+    )
+    env["calls"].unlink()
+    monkeypatch.setattr(mount_image, "_live_points", lambda: set())
+    assert mount_image.main(["--unmount", str(mnt)]) == 0
+    assert _calls(env) == []
