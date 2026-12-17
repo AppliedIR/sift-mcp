@@ -589,10 +589,14 @@ def test_7z_so_is_a_switch_so_the_archive_it_names_is_read_not_written():
             [z, "e", "-so", "/c/a.zip", "m.txt"], out, "/c/op"
         )
         assert "/c/a.zip" in reads and writes == [], z
-        reads, writes = command_files.named([z, "x", "/c/a.7z", "-o/c/out"], out, "/c/op")
+        reads, writes = command_files.named(
+            [z, "x", "/c/a.7z", "-o/c/out"], out, "/c/op"
+        )
         assert writes == ["/c/out"] and "/c/a.7z" in reads, z
     # a tool that clusters short options still reads -so as -s and -o <path>
-    _, writes = command_files.named(["sometool", "-so", "/c/x"], frozenset({"-o"}), "/c/op")
+    _, writes = command_files.named(
+        ["sometool", "-so", "/c/x"], frozenset({"-o"}), "/c/op"
+    )
     assert writes == ["/c/x"]
 
 
