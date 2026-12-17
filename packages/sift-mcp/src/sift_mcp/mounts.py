@@ -152,3 +152,20 @@ def umount_record(command, base=None):
     if found is None:
         return {"realpath": real, "mnt_id": None}
     return {"realpath": found[0], "mnt_id": found[1]}
+
+
+def umount_done(record, ok: bool = True):
+    """What an umount's run did take down, read after it ran, whatever its
+    exit code: the record with only the points no longer mounted (a nested
+    tool's), the record when its mount is gone (any other), or None when
+    nothing came down."""
+    if not record:
+        return None
+    now = {mid for mid, _, _ in file_place.mounts()}
+    if "points" in record:
+        gone = [p for p in record["points"] if p.get("mnt_id") not in now]
+        return {**record, "points": gone} if gone else None
+    mid = record.get("mnt_id")
+    if mid is None:  # nothing was mounted there when it ran: as before, on success
+        return record if ok else None
+    return record if mid not in now else None

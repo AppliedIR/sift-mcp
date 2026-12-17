@@ -937,11 +937,17 @@ def create_server() -> FastMCP:
                 )
             if unverified and cut and covers not in (stop_error or ""):
                 stop_error = "; ".join(x for x in (stop_error, covers) if x)
+            # Recorded whatever the exit code: a run that failed part way
+            # (one partition mounted, another not; one layer unmounted, one
+            # busy) still changed the mounts, and the trace must see it
             mount = None
-            if pre_mounts is not None and ok:
+            if pre_mounts is not None:
                 mount = mounts.mount_record(
                     command, pre_mounts, inputs, registered, op_dir
                 )
+                if mount and not ok and not mount["points"]:
+                    mount = None  # failed and mounted nothing
+            unmounting = mounts.umount_done(unmounting, ok)
 
             # Written first, to the call's case, with the id its output's
             # folder is named by; the response carries that id
@@ -960,6 +966,11 @@ def create_server() -> FastMCP:
                         else {}
                     ),
                     **({"truncated": True} if exec_result.get("truncated") else {}),
+                    **(
+                        {"recovery_keys_hidden": exec_result["recovery_keys_hidden"]}
+                        if exec_result.get("recovery_keys_hidden")
+                        else {}
+                    ),
                     **({"cut_reason": cut} if cut else {}),
                     **({"write_error": write_error} if write_error else {}),
                     **({"file_unverified": True} if unverified else {}),
@@ -976,7 +987,7 @@ def create_server() -> FastMCP:
                         if acquired
                         else {}
                     ),
-                    **({"umount": unmounting} if unmounting and ok else {}),
+                    **({"umount": unmounting} if unmounting else {}),
                     **({"undecodable": bad} if bad else {}),
                     **({"not_shared": not_shared} if not_shared else {}),
                 },

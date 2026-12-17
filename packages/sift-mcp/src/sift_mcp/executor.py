@@ -184,6 +184,64 @@ class _Sink:
                 self.error = "; ".join(x for x in (self.error, *errs) if x)
 
 
+def live_recovery_keys() -> list[bytes]:
+    """The BitLocker recovery keys on the command line of every running
+    bdemount (`-r KEY`). bdemount keeps the key there while it is mounted, so
+    any process listing (ps, pgrep, /proc/N/cmdline) would show it."""
+    keys: list[bytes] = []
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return keys
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                argv = f.read().split(b"\0")
+        except OSError:
+            continue
+        if not argv or os.path.basename(argv[0]) != b"bdemount":
+            continue
+        for i, a in enumerate(argv):
+            key = argv[i + 1] if a == b"-r" and i + 1 < len(argv) else (
+                a[2:] if a.startswith(b"-r") and len(a) > 2 else b"")  # fmt: skip
+            if key and key not in keys:
+                keys.append(key)
+    return keys
+
+
+class _HideKeys:
+    """A pipe whose reads have each of `keys` replaced by X's (digits only,
+    so the length and the dashes stay). The last len-1 bytes are held back
+    until more come, so a key split across two reads is still found."""
+
+    def __init__(self, pipe, keys: list[bytes]):
+        self.pipe, self.keys = pipe, keys
+        self.keep = max(len(k) for k in keys) - 1
+        self.hold = b""
+        self.hidden = 0
+
+    def _mask(self, buf: bytes) -> bytes:
+        for k in self.keys:
+            n = buf.count(k)
+            if n:
+                self.hidden += n
+                buf = buf.replace(k, bytes(b if b == 0x2D else 0x58 for b in k))
+        return buf
+
+    def read(self, n: int = -1) -> bytes:
+        while True:
+            data = self.pipe.read(n)
+            if not data:
+                out, self.hold = self.hold, b""
+                return out
+            buf = self._mask(self.hold + data)
+            if len(buf) <= self.keep:
+                self.hold = buf
+                continue
+            out, self.hold = buf[: -self.keep or None], buf[len(buf) - self.keep :]
+            return out
+
+
 def _stream_pipe(pipe, sink: _Sink) -> None:
     """Read a pipe into a sink until EOF, or until the sink stops."""
     while True:
@@ -320,6 +378,12 @@ def execute(
             cwd=cwd,
         )
 
+        # a BitLocker key on a running bdemount's command line is hidden in
+        # everything this run outputs (a process listing would show it)
+        keys = live_recovery_keys()
+        out_pipe = _HideKeys(proc.stdout, keys) if keys else proc.stdout
+        err_pipe = _HideKeys(proc.stderr, keys) if keys else proc.stderr
+
         stdout_chunks: list[bytes] = []
         stderr_chunks: list[bytes] = []
         # the memory cap's count: both pipes', or stderr's alone when stdout
@@ -329,17 +393,15 @@ def execute(
         # Read both pipes in threads to avoid deadlock and allow
         # proc.wait() in the main thread to enforce the timeout.
         if sink:
-            stdout_thread = threading.Thread(
-                target=_stream_pipe, args=(proc.stdout, sink)
-            )
+            stdout_thread = threading.Thread(target=_stream_pipe, args=(out_pipe, sink))
         else:
             stdout_thread = threading.Thread(
                 target=_read_pipe,
-                args=(proc.stdout, stdout_chunks, max_bytes, total),
+                args=(out_pipe, stdout_chunks, max_bytes, total),
             )
         stderr_thread = threading.Thread(
             target=_read_pipe,
-            args=(proc.stderr, stderr_chunks, max_bytes, total),
+            args=(err_pipe, stderr_chunks, max_bytes, total),
         )
         stdout_thread.start()
         stderr_thread.start()
@@ -416,6 +478,9 @@ def execute(
             # saved-output cap): the hash covers only what was kept
             "output_sha256_scope": "prefix" if truncated else "full",
         }
+        hidden = sum(p.hidden for p in (out_pipe, err_pipe) if isinstance(p, _HideKeys))
+        if hidden:
+            response["recovery_keys_hidden"] = hidden
         if len(stdout_raw) < out_bytes:  # the head held, of a longer file
             response["held_bytes"] = len(stdout_raw)
             # the raw bytes after its last line end (a line cut at its end)
