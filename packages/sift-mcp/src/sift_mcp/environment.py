@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -43,12 +44,23 @@ def get_sift_version() -> str | None:
     return None
 
 
+# Commands this package installs (pyproject [project.scripts]) that run_command runs
+OWN_COMMANDS = frozenset({"vhir-mount-image"})
+
+
 def find_binary(name: str, extra_paths: list[str] | None = None) -> str | None:
     """Find a binary on PATH or in common forensic tool locations."""
     # shutil.which checks PATH
     found = shutil.which(name)
     if found:
         return found
+
+    # This package's own commands are next to its Python, which the gateway's
+    # PATH needn't name: only those, never the rest of the venv (vhir, pip)
+    if name in OWN_COMMANDS and extra_paths is None:
+        candidate = Path(sys.executable).parent / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
 
     # Check extra paths
     search_paths = extra_paths or [

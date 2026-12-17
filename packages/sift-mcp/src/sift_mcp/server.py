@@ -532,6 +532,12 @@ def create_server() -> FastMCP:
         tool_name = mounts.tool_of(command)[0]
         acquired = tool_name if (t := get_tool_def(tool_name)) and t.acquisition else ""
         unmounting = mounts.umount_record(command, op_dir)
+        if unmounting:
+            # A background hash reading under the mount holds it busy: stop
+            # those first, so the unmount isn't refused for this server's sake
+            from sift_common import file_identity
+
+            file_identity.stop_jobs_under(unmounting["realpath"])
 
         # The catalog tool's version and the path that runs, asked now of the
         # binary the command names, which is what runs (never cached: an

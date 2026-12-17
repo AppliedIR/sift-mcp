@@ -17,7 +17,32 @@ from sift_common import file_place
 from sift_mcp import command_files
 from sift_mcp.security import unwrap
 
-MOUNT_TOOLS = frozenset({"ewfmount", "mount", "qemu-nbd", "xmount", "losetup"})
+MOUNT_TOOLS = frozenset(
+    {
+        "ewfmount",
+        "mount",
+        "qemu-nbd",
+        "xmount",
+        "losetup",
+        # libyal's FUSE image tools: each exposes a decoded stream (bde1, vss1, ...)
+        "bdemount",
+        "vshadowmount",
+        "fvdemount",
+        "luksdemount",
+        "qcowmount",
+        "vhdimount",
+        "vmdkmount",
+        "affuse",
+        # FUSE filesystem drivers mounted on an image file
+        "ntfs-3g",
+        "mount.ntfs",
+        "mount.ntfs-3g",
+        # E01 -> BitLocker -> NTFS in one run: its mounts are under its target
+        "vhir-mount-image",
+    }
+)
+# Tools whose mount points are folders inside the target they're given
+_NESTED = frozenset({"vhir-mount-image"})
 _FUSERMOUNT = frozenset({"fusermount", "fusermount3"})
 
 
@@ -37,6 +62,8 @@ def is_mount(command: list[str]) -> bool:
 def _is_umount(name: str, args: list[str]) -> bool:
     if name == "umount":
         return True
+    if name in _NESTED:
+        return "--unmount" in args
     return name in _FUSERMOUNT and any(
         a.startswith("-") and not a.startswith("--") and "u" in a[1:] for a in args
     )
@@ -72,13 +99,21 @@ def mount_record(command, before: dict[int, str], inputs, registered, base=None)
     targets = _positionals(args)
     targets += [a.split("=", 1)[1] for a in args if a.startswith("--target=")]
     named = {os.path.realpath(command_files.absolute(a, base)): a for a in targets}
+    nested = name in _NESTED
     points = []
     for mid, point, _ in file_place.mounts():
         real = os.path.realpath(point)
-        # only this command's own targets: another run may mount at the same time
-        if mid in before or real not in named:
+        # only this command's own targets: another run may mount at the same
+        # time. A nested tool's are the folders inside the target it was given
+        target = named.get(real)
+        if target is None and nested:
+            target = next(
+                (a for n, a in named.items() if real.startswith(n.rstrip("/") + "/")),
+                None,
+            )
+        if mid in before or target is None:
             continue
-        p: dict = {"target": named[real], "realpath": real}
+        p: dict = {"target": target, "realpath": real}
         try:
             p["st_dev"] = os.stat(real).st_dev
         except OSError:
@@ -101,6 +136,13 @@ def umount_record(command, base=None):
     if not targets:
         return None
     real = os.path.realpath(command_files.absolute(targets[-1], base))
+    if name in _NESTED:  # it removes every mount inside the folder it's given
+        inside = [
+            {"realpath": os.path.realpath(point), "mnt_id": mid}
+            for mid, point, _ in file_place.mounts()
+            if os.path.realpath(point).startswith(real.rstrip("/") + "/")
+        ]
+        return {"realpath": real, "mnt_id": None, "points": inside}
     found = None
     for mid, point, source in file_place.mounts():  # the last one mounted wins
         if os.path.realpath(point) == real or (

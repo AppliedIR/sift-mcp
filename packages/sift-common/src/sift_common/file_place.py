@@ -7,6 +7,12 @@ The records follow the field contract the audit's readers share:
   large file is hashed in the background; none for a folder, which a
   run_command records with its ``folder: {files, bytes, sha256}`` digest when
   it's eligible, see ``folder_record``);
+- an input that is an image layer (``image_layer``: the raw stream a FUSE
+  image tool such as ewfmount or bdemount exposes, larger than the inline
+  limit) is never read: it records ``image_layer: {mount_point, size}`` in
+  place of a hash. Its bytes are defined by what it was mounted from, which
+  the run that mounted it records (``mount: {image, points}``, joined by
+  ``mnt_id``); hashing it would read the whole disk through FUSE;
 - ``input_registered[]``: a registered evidence file, by its registered path
   and the registry's SHA-256, never read again;
 - ``outputs[]``: each written file as ``{path, realpath, st_dev, mnt_id,
@@ -38,6 +44,12 @@ def _unescape(field: str) -> str:
 
 def mounts() -> list[tuple[int, str, str]]:
     """This process's mounts, in order: (mount id, mount point, source)."""
+    return [(mid, point, source) for mid, point, _, source in mount_table()]
+
+
+def mount_table() -> list[tuple[int, str, str, str]]:
+    """This process's mounts, in order: (mount id, mount point, filesystem
+    type, source)."""
     try:
         lines = Path(MOUNTINFO).read_text().splitlines()
     except OSError:
@@ -53,12 +65,49 @@ def mounts() -> list[tuple[int, str, str]]:
                 (
                     int(parts[0]),
                     _unescape(parts[4]),
+                    rest[0] if rest else "",
                     _unescape(rest[1]) if len(rest) > 1 else "",
                 )
             )
         except ValueError:
             continue
     return out
+
+
+def _image_tool_mount(fstype: str, source: str) -> bool:
+    """A FUSE mount of an image tool (ewfmount, bdemount, vshadowmount, ...):
+    one that names no file or device as its source. A FUSE filesystem driver
+    mounted on an image (ntfs-3g on bde1) names that image as its source, and
+    its files are ordinary files; fuseblk is a driver on a block device."""
+    if fstype != "fuse" and not fstype.startswith("fuse."):
+        return False
+    return source == "/dev/fuse" or not source.startswith("/")
+
+
+def image_layer(realpath: str) -> dict | None:
+    """``{mount_point, size}`` when ``realpath`` is an image layer: a regular
+    file at the top of an image tool's FUSE mount (ewf1, bde1, vss1, ...)
+    that is larger than the inline limit. Else None.
+
+    Such a file is a whole disk or volume decoded on every read (decompressed
+    from an E01, decrypted from BitLocker), so it is never hashed: the run
+    that mounted it records what it came from."""
+    best = None
+    for _mid, point, fstype, source in mount_table():
+        inside = realpath.startswith(point.rstrip("/") + "/")
+        if inside and (best is None or len(point) >= len(best[0])):
+            best = (point, fstype, source)
+    if best is None or not _image_tool_mount(best[1], best[2]):
+        return None
+    if os.path.dirname(realpath) != best[0].rstrip("/"):
+        return None  # image tools expose their streams at the top
+    try:
+        st = os.stat(realpath)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size <= fi.INLINE_LIMIT:
+        return None
+    return {"mount_point": best[0], "size": st.st_size}
 
 
 def mnt_id(realpath: str) -> int | None:
@@ -186,6 +235,9 @@ def input_record(
     reg = fi.registered_hash(case_dir, real) if case_dir else None
     if reg:
         return rec, {"path": real, "sha256": reg}
+    if layer := image_layer(real):
+        rec["image_layer"] = layer  # never read (see the module's notes)
+        return rec, None
     if not os.path.isdir(real):
         h = _hash(real, case_dir, requested_by)
         if h is not None:

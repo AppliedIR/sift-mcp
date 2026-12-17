@@ -391,6 +391,20 @@ fiwalk -X image.dd > fiwalk.xml
 
 ## Disk Image Tools
 
+### Mounting a disk image: vhir-mount-image
+Mount an image with this one command, not a hand-built ewfmount → bdemount →
+ntfs-3g chain: it sets the FUSE options each layer needs, unlocks BitLocker
+from a recovery key file, and mounts every NTFS partition read-only.
+
+```bash
+# E01 (or raw) -> every partition under mnt/: mnt/pN (BitLocker unlocked, NTFS read-only)
+vhir-mount-image evidence/HOST/HOST.E01 mnt --recovery-key-file "evidence/HOST/HOST BitLocker Key.txt"
+# Take it all down when finished (a busy layer is reported with what holds it)
+vhir-mount-image --unmount mnt
+```
+The raw disk (mnt/ewf/ewf1) and an unlocked BitLocker volume (mnt/pN.bde/bde1)
+are whole disks: read them with offset-aware tools (mmls, fls -o), never copy them.
+
 ### EWF Tools (E01 Format)
 **Location:** `/usr/bin/`
 

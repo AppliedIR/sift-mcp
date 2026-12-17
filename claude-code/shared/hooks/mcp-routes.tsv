@@ -39,6 +39,7 @@ ssdeep	sift-mcp run_command	ssdeep
 strings	sift-mcp run_command	strings
 tshark	sift-mcp run_command	tshark
 vhir ingest	opensearch-mcp idx_ingest	
+vhir-mount-image	sift-mcp run_command	vhir-mount-image
 vol	sift-mcp run_command	vol3
 vshadowinfo	sift-mcp run_command	vshadowinfo
 vshadowmount	sift-mcp run_command	vshadowmount

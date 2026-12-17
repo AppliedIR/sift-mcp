@@ -11,9 +11,12 @@ import hashlib
 import json
 import logging
 import os
+import platform
 import socket
 import stat
+import sys
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -45,6 +48,9 @@ ROWS_PER_ENTRY = 5_000
 # while that job runs. Per case: a job's closing entry goes to the case that asked.
 _jobs: dict[tuple, str] = {}
 _jobs_lock = threading.Lock()
+# job id -> (its thread, the event that stops it, its files' real paths), while
+# it runs: an unmount stops the jobs reading under it first (stop_jobs_under)
+_running: dict[str, tuple[threading.Thread, threading.Event, list[str]]] = {}
 
 
 class NotRegularFile(ValueError):
@@ -66,6 +72,15 @@ class FileChanged(OSError):
     def __init__(self, path, fields):
         self.fields = fields
         super().__init__(f"{path} changed while it was hashed: {', '.join(fields)}")
+
+
+class HashStopped(OSError):
+    """A background hash was stopped before it finished (its mount was being
+    removed), so no hash names the file's bytes. An OSError, like
+    FileChanged."""
+
+    def __init__(self, path):
+        super().__init__(f"{path}: hashing stopped, its mount was being removed")
 
 
 def _changed(before: tuple, after: tuple) -> list[str]:
@@ -163,9 +178,17 @@ def read_document(path, follow: bool = True) -> bytes:
         return f.read()
 
 
+# The stop event of the background job running in this thread (see
+# stop_jobs_under); hash_file checks it between chunks
+_job_stop = threading.local()
+
+
 def hash_file(path) -> HashResult:
     """The SHA-256 of the whole file, however large. The file is opened
-    non-blocking and checked before any read, so a FIFO never blocks."""
+    non-blocking and checked before any read, so a FIFO never blocks. In a
+    background job that is being stopped, the read ends between chunks
+    (HashStopped) and the file is closed."""
+    stop = getattr(_job_stop, "event", None)
     fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK)
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
@@ -174,6 +197,8 @@ def hash_file(path) -> HashResult:
     with os.fdopen(fd, "rb") as f:
         h, read = hashlib.sha256(), 0
         while chunk := f.read(_CHUNK):
+            if stop is not None and stop.is_set():
+                raise HashStopped(path)
             h.update(chunk)
             read += len(chunk)
         # the bytes hashed are the file's only if nothing changed while they were read
@@ -278,26 +303,37 @@ def _start(key: tuple, paths, case_dir: str, requested_by: str) -> str:
     from sift_common.audit import AuditWriter
 
     key = (os.path.realpath(case_dir), key)
+    stop = threading.Event()
     with _jobs_lock:
         if key in _jobs:
             return _jobs[key]
         job_id = _jobs[key] = f"hash-{uuid.uuid4().hex[:16]}"
+        thread = threading.Thread(
+            target=_job,
+            args=(key, job_id, paths, case_dir, requested_by, stop),
+            name=f"file-identity-{job_id}",
+            daemon=True,
+        )
+        listed = [paths] if isinstance(paths, str) else paths
+        reals = [os.path.realpath(p) for p in listed]
+        _running[job_id] = (thread, stop, reals)
     writer = AuditWriter("file-identity", audit_dir=str(Path(case_dir) / "audit"))
     n = 1 if isinstance(paths, str) else len(paths)
-    logged = writer.log(
-        tool="hash_started",
-        params={"path": paths} if isinstance(paths, str) else {"files": n},
-        result_summary={"files": n},
-        extra={"job_id": job_id, "requested_by": requested_by, **_runner()},
-    )
+    try:
+        logged = writer.log(
+            tool="hash_started",
+            params={"path": paths} if isinstance(paths, str) else {"files": n},
+            result_summary={"files": n},
+            extra={"job_id": job_id, "requested_by": requested_by, **_runner()},
+        )
+    except BaseException:
+        with _jobs_lock:  # the thread never starts: forget the job
+            _jobs.pop(key, None)
+            _running.pop(job_id, None)
+        raise
     if logged is None:
         logger.warning("hash_started (%s) was not recorded", job_id)
-    threading.Thread(
-        target=_job,
-        args=(key, job_id, paths, case_dir, requested_by),
-        name=f"file-identity-{job_id}",
-        daemon=True,
-    ).start()
+    thread.start()
     return job_id
 
 
@@ -399,6 +435,54 @@ def _job_state(row: dict | None, here: dict) -> str:
     return "running" if now == start else "ended"
 
 
+def stop_jobs_under(path, wait: float = 10.0) -> list[str]:
+    """Stop the background jobs reading any file at or under `path` (a mount
+    point about to be removed) and wait up to `wait` seconds for them to close
+    their files. Each stopped job closes with a `hash_failed` row for the
+    files it hadn't finished. The ids of the jobs stopped."""
+    real = os.path.realpath(path)
+    prefix = real.rstrip("/") + "/"
+    with _jobs_lock:
+        hit = [(jid, t, ev) for jid, (t, ev, reals) in _running.items()
+               if any(r == real or r.startswith(prefix) for r in reals)]  # fmt: skip
+    for _, _, ev in hit:
+        ev.set()
+    deadline = time.monotonic() + wait
+    for _, t, _ in hit:
+        # a job registered but not started yet (its hash_started entry is
+        # being written) sees the event before its first read: nothing to wait for
+        if t.ident is not None:
+            t.join(max(0.0, deadline - time.monotonic()))
+    return [jid for jid, _, _ in hit]
+
+
+# ioprio_set(2), per architecture: Python has no wrapper for it
+_IOPRIO_SET = {"x86_64": 251, "aarch64": 30}
+_IOPRIO_IDLE = 3 << 13  # IOPRIO_CLASS_IDLE, data 0
+
+
+def _lower_priority() -> None:
+    """Run this thread (a background hash) at the lowest CPU and I/O priority,
+    so the examiner's own commands on the same disk come first. Linux only;
+    best effort."""
+    if not sys.platform.startswith("linux"):
+        return
+    tid = threading.get_native_id()
+    try:
+        os.setpriority(os.PRIO_PROCESS, tid, 19)  # per thread on Linux
+    except OSError:
+        pass
+    nr = _IOPRIO_SET.get(platform.machine())
+    if nr is None:
+        return
+    try:
+        import ctypes
+
+        ctypes.CDLL(None, use_errno=True).syscall(nr, 1, tid, _IOPRIO_IDLE)
+    except (OSError, AttributeError):
+        pass
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -406,6 +490,9 @@ def _now() -> str:
 def _one(path: str, called: tuple = ()) -> dict:
     """`called`: the file's stat key when the call asked (its job key's entry)."""
     try:
+        stop = getattr(_job_stop, "event", None)
+        if stop is not None and stop.is_set():
+            raise HashStopped(path)
         r = hash_file(path)
         now = (r.st_dev, r.st_ino, r.size, r.mtime_ns, r.ctime_ns)
         if called and (fields := _changed(called, now)):
@@ -436,14 +523,24 @@ def _called(key: tuple, paths) -> list[tuple]:
     return got if len(got) == n else [()] * n
 
 
-def _job(key, job_id: str, paths, case_dir: str, requested_by: str) -> None:
+def _job(
+    key,
+    job_id: str,
+    paths,
+    case_dir: str,
+    requested_by: str,
+    stop: threading.Event | None = None,
+) -> None:
     """Hash the job's files and close its pending hashes, either way:
     `hash_complete`, or `hash_failed` when nothing could be read. A one-file
     job's fields are at the top level of one entry; a list job's rows are in
     `files[]`, at most `ROWS_PER_ENTRY` an entry, each entry with the job's id.
-    `result_summary` is the job's file count, never its rows."""
+    `result_summary` is the job's file count, never its rows. The job runs at
+    the lowest priority, and `stop` ends it between chunks (stop_jobs_under)."""
     from sift_common.audit import AuditWriter
 
+    _lower_priority()
+    _job_stop.event = stop
     started = _now()
     try:
         called = _called(key, paths)
@@ -457,6 +554,7 @@ def _job(key, job_id: str, paths, case_dir: str, requested_by: str) -> None:
     finally:
         with _jobs_lock:
             _jobs.pop(key, None)
+            _running.pop(job_id, None)
     # decided for the job: an entry holding only failures still says the job hashed some
     tool = "hash_complete" if any("sha256" in f for f in files) else "hash_failed"
     writer = AuditWriter("file-identity", audit_dir=str(Path(case_dir) / "audit"))

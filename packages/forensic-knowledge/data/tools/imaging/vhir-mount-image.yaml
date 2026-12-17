@@ -1,0 +1,27 @@
+name: vhir-mount-image
+category: imaging
+description: "Mount a disk image read-only in one step: an E01 is exposed as a raw disk (ewfmount), each BitLocker partition is unlocked with its recovery key (bdemount) and its NTFS volume mounted (ntfs-3g), and each plain NTFS partition is loop-mounted, all under one folder"
+platform: [linux]
+platform_notes: "FUSE and a read-only loop mount. Linux only."
+artifacts_parsed: []
+
+caveats:
+  - "Use this in place of hand-built ewfmount, bdemount and ntfs-3g chains: it sets the FUSE option each layer needs (allow_other) so the next layer can read it"
+  - "Give the BitLocker recovery key as a file, such as the key file registered with the evidence (get_tool_help names the option): the key is passed to bdemount only, never printed"
+  - "Each volume is mounted at MOUNT_DIR/pN (N is the partition number); the raw disk is MOUNT_DIR/ewf/ewf1 and an unlocked BitLocker volume is MOUNT_DIR/pN.bde/bde1"
+  - "A partition that is neither BitLocker nor NTFS is reported with its offset, for the Sleuth Kit, and not mounted"
+  - "The raw image files (ewf1, bde1) are whole disks: read them with offset-aware tools (mmls, and fls at the partition's offset), don't copy or hash them"
+
+output_notes:
+  format: text
+  key_fields: [partition, offset, mount_point]
+
+advisories:
+  - "Mount once per case into the case's mnt folder, and unmount it with the tool's own unmount option when the analysis is done"
+  - "If the unmount finds a layer busy, it names the processes holding it; close them and unmount again, or detach it lazily now"
+
+investigation_sequence:
+  - "Mount the image into the case's mnt folder, giving the registered BitLocker key file when the disk has BitLocker"
+  - "Read the summary: which partitions were mounted, where, and which weren't"
+  - "Work in MOUNT_DIR/pN read-only"
+  - "Unmount it with the tool when finished"

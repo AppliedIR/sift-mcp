@@ -40,6 +40,9 @@ dev = [
     "pytest-asyncio>=0.21",
 ]
 
+[project.scripts]
+vhir-mount-image = "sift_mcp.mount_image:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/sift_mcp"]
 
