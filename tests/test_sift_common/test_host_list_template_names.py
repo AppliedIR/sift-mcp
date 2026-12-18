@@ -59,7 +59,7 @@ DC_T = ("EC2AMAZ-CCCC333",)
 
 def _two_hosts(case, triage_folder=None):
     """Two renamed hosts, each with a disk image and a triage collection whose
-    older logs carry its template names (R1/R2)."""
+    older logs carry its template names."""
     return {
         "dev01 disk": disk(case, "evidence/dev01.E01@0", "DEV01", *DEV_T),
         "dev01 triage": disk(case, "evidence/dev01-triage", "DEV01", *DEV_T[:2],

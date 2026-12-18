@@ -142,7 +142,7 @@ def test_r2_ids_not_approved_or_missing_are_refused_naming_all_four(make):
     assert "F-tester-001" not in error, error  # the approved one isn't named
 
 
-# R2 (ids normalised for case and Unicode hyphens): a DRAFT finding written
+# Ids normalised for case and Unicode hyphens: a DRAFT finding written
 # with U+2011 hyphens is refused; the approved one in lower case is cited
 def test_r2_ids_are_normalised_before_they_are_judged(make):
     rs, case, tool = make(

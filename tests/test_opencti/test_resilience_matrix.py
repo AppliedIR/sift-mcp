@@ -1,7 +1,6 @@
 """Resilience Matrix Tests: Timeout Handling, Retry/Backoff, and Circuit Breaker.
 
-Tests cover T1-T17 (Timeout), R1-R20 (Retry/Backoff), CB1-CB12 (Circuit Breaker).
-Each test is tagged with its matrix ID for traceability.
+Tests cover timeouts, retry and backoff, and the circuit breaker.
 """
 
 from __future__ import annotations
@@ -106,64 +105,56 @@ class FakeHTTPError(Exception):
 
 
 # =============================================================================
-# TIMEOUT HANDLING (T1 - T17)
+# TIMEOUT HANDLING
 # =============================================================================
 
 
 class TestTimeoutHandling:
-    """Tests T1 through T17: timeout defaults, validation, adaptive behaviour."""
+    """Timeout defaults, validation, adaptive behaviour."""
 
-    # -- T1 --
     def test_t1_default_timeout_is_60(self):
-        """T1: Default timeout_seconds is 60."""
+        """Default timeout_seconds is 60."""
         cfg = Config(
             opencti_url="http://localhost:8080",
             opencti_token=SecretStr("tok"),
         )
         assert cfg.timeout_seconds == 60
 
-    # -- T2 --
     def test_t2_env_var_overrides_default(self, monkeypatch):
-        """T2: OPENCTI_TIMEOUT env var overrides the default."""
+        """OPENCTI_TIMEOUT env var overrides the default."""
         monkeypatch.setenv("OPENCTI_TIMEOUT", "120")
         monkeypatch.setenv("OPENCTI_TOKEN", "tok")
         cfg = Config.load()
         assert cfg.timeout_seconds == 120
 
-    # -- T3a --
     def test_t3a_timeout_validation_rejects_below_1(self):
-        """T3: Timeout < 1 is rejected."""
+        """Timeout < 1 is rejected."""
         with pytest.raises(ConfigurationError):
             make_config(timeout_seconds=0)
 
-    # -- T3b --
     def test_t3b_timeout_validation_rejects_above_300(self):
-        """T3: Timeout > 300 is rejected."""
+        """Timeout > 300 is rejected."""
         with pytest.raises(ConfigurationError):
             make_config(timeout_seconds=301)
 
-    # -- T4 --
     def test_t4_timeout_1_is_valid(self):
-        """T4: Timeout=1 is the minimum valid value."""
+        """Timeout=1 is the minimum valid value."""
         cfg = make_config(timeout_seconds=1)
         assert cfg.timeout_seconds == 1
 
-    # -- T5 --
     def test_t5_timeout_300_is_valid(self):
-        """T5: Timeout=300 is the maximum valid value."""
+        """Timeout=300 is the maximum valid value."""
         cfg = make_config(timeout_seconds=300)
         assert cfg.timeout_seconds == 300
 
-    # -- T6 --
     def test_t6_request_within_timeout_succeeds(self):
-        """T6: A request that completes within the timeout succeeds."""
+        """A request that completes within the timeout succeeds."""
         client = make_client()
         result = client._execute_with_retry(lambda: "ok")
         assert result == "ok"
 
-    # -- T7 --
     def test_t7_request_exceeding_timeout_raises(self):
-        """T7: A request that raises TimeoutError is surfaced."""
+        """A request that raises TimeoutError is surfaced."""
         client = make_client(make_config(max_retries=0))
 
         def timeout_func():
@@ -172,10 +163,9 @@ class TestTimeoutHandling:
         with pytest.raises(_BuiltinTimeoutError):
             client._execute_with_retry(timeout_func)
 
-    # -- T8 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_t8_timeout_error_triggers_retry(self, mock_sleep):
-        """T8: TimeoutError is classified as transient and triggers retry."""
+        """TimeoutError is classified as transient and triggers retry."""
         client = make_client(make_config(max_retries=2))
         call_count = 0
 
@@ -192,9 +182,8 @@ class TestTimeoutHandling:
         # Two retries => two sleeps
         assert mock_sleep.call_count == 2
 
-    # -- T9 --
     def test_t9_adaptive_timeout_increases_for_slow_instance(self):
-        """T9: Adaptive timeout increases when latency is high (2s+)."""
+        """Adaptive timeout increases when latency is high (2s+)."""
         metrics = AdaptiveMetrics()
         for _ in range(15):
             metrics.record_latency(2500.0, success=True)
@@ -203,9 +192,8 @@ class TestTimeoutHandling:
         # P95 ~2500ms * 2.0 / 1000 = 5s -> clamped to MIN_TIMEOUT(5)
         assert config.recommended_timeout >= 5
 
-    # -- T10 --
     def test_t10_adaptive_timeout_decreases_for_fast_instance(self):
-        """T10: Adaptive timeout decreases when latency is low (<50ms)."""
+        """Adaptive timeout decreases when latency is low (<50ms)."""
         metrics = AdaptiveMetrics()
         for _ in range(15):
             metrics.record_latency(40.0, success=True)
@@ -214,9 +202,8 @@ class TestTimeoutHandling:
         # P95 ~40ms -> timeout = 0 -> clamped to MIN_TIMEOUT=5
         assert config.recommended_timeout == 5
 
-    # -- T11 --
     def test_t11_adaptive_timeout_floor_never_below_10(self):
-        """T11: _maybe_adapt_timeout floor is 10s (max(10, ...))."""
+        """_maybe_adapt_timeout floor is 10s (max(10, ...))."""
         metrics = AdaptiveMetrics()
         for _ in range(15):
             metrics.record_latency(30.0, success=True)
@@ -228,9 +215,8 @@ class TestTimeoutHandling:
         client._maybe_adapt_timeout()
         assert client._effective_timeout >= 10
 
-    # -- T12 --
     def test_t12_adaptive_timeout_ceiling_never_above_300(self):
-        """T12: _maybe_adapt_timeout ceiling is 300s."""
+        """_maybe_adapt_timeout ceiling is 300s."""
         metrics = AdaptiveMetrics()
         for _ in range(15):
             metrics.record_latency(200_000.0, success=True)
@@ -241,9 +227,8 @@ class TestTimeoutHandling:
         client._maybe_adapt_timeout()
         assert client._effective_timeout <= 300
 
-    # -- T13 --
     def test_t13_adaptive_requires_10_samples(self):
-        """T13: Adaptive timeout does not adjust with fewer than 10 samples."""
+        """Adaptive timeout does not adjust with fewer than 10 samples."""
         metrics = AdaptiveMetrics()
         for _ in range(9):
             metrics.record_latency(5000.0, success=True)
@@ -254,9 +239,8 @@ class TestTimeoutHandling:
         client._maybe_adapt_timeout()
         assert client._effective_timeout == 60
 
-    # -- T14 --
     def test_t14_adaptive_no_change_within_25_percent(self):
-        """T14: Adaptive timeout does not adjust if change is <= 25%."""
+        """Adaptive timeout does not adjust if change is <= 25%."""
         metrics = AdaptiveMetrics()
         # We want recommended ~= current (60). P95 * 2 / 1000 = recommended.
         # For recommended=55: P95=27500ms. 55 is within 25% of 60.
@@ -275,9 +259,8 @@ class TestTimeoutHandling:
         client._maybe_adapt_timeout()
         assert client._effective_timeout == 60
 
-    # -- T15 --
     def test_t15_adapted_timeout_updates_pycti_client_in_place(self):
-        """T15: When timeout adapts, pycti client.requests_timeout is updated."""
+        """When timeout adapts, pycti client.requests_timeout is updated."""
         metrics = AdaptiveMetrics()
         for _ in range(15):
             metrics.record_latency(100_000.0, success=True)
@@ -293,9 +276,8 @@ class TestTimeoutHandling:
         assert new_timeout != 60
         assert mock_pycti.requests_timeout == new_timeout
 
-    # -- T16 --
     def test_t16_connect_uses_effective_timeout(self):
-        """T16: connect() uses _effective_timeout, not config.timeout_seconds."""
+        """connect() uses _effective_timeout, not config.timeout_seconds."""
         config = make_config(timeout_seconds=60)
         client = OpenCTIClient(config)
         client._effective_timeout = 90
@@ -308,9 +290,8 @@ class TestTimeoutHandling:
         _, kwargs = mock_api_client_class.call_args
         assert kwargs["requests_timeout"] == 90
 
-    # -- T17 --
     def test_t17_get_network_status_shows_both_timeouts(self):
-        """T17: get_network_status returns both config and effective timeout."""
+        """get_network_status returns both config and effective timeout."""
         config = make_config(timeout_seconds=60)
         client = make_client(config)
         client._effective_timeout = 90
@@ -321,17 +302,16 @@ class TestTimeoutHandling:
 
 
 # =============================================================================
-# RETRY AND BACKOFF (R1 - R20)
+# RETRY AND BACKOFF
 # =============================================================================
 
 
 class TestRetryAndBackoff:
-    """Tests R1 through R20: retry on transient errors, backoff, exhaustion."""
+    """Retry on transient errors, backoff, exhaustion."""
 
-    # -- R1 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r1_retry_on_connection_error(self, mock_sleep):
-        """R1: Retry on ConnectionError (up to max_retries)."""
+        """Retry on ConnectionError (up to max_retries)."""
         client = make_client(make_config(max_retries=2))
         attempts = 0
 
@@ -346,10 +326,9 @@ class TestRetryAndBackoff:
         assert result == "success"
         assert attempts == 3
 
-    # -- R2 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r2_retry_on_timeout_error(self, mock_sleep):
-        """R2: Retry on TimeoutError."""
+        """Retry on TimeoutError."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -364,10 +343,9 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R3 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r3_retry_on_http_429(self, mock_sleep):
-        """R3: Retry on HTTP 429 (rate limited)."""
+        """Retry on HTTP 429 (rate limited)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -382,10 +360,9 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R4 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r4_retry_on_http_500(self, mock_sleep):
-        """R4: Retry on HTTP 500 (internal server error)."""
+        """Retry on HTTP 500 (internal server error)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -400,10 +377,9 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R5 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r5_retry_on_http_502(self, mock_sleep):
-        """R5: Retry on HTTP 502 (bad gateway)."""
+        """Retry on HTTP 502 (bad gateway)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -418,10 +394,9 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R6 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r6_retry_on_http_503(self, mock_sleep):
-        """R6: Retry on HTTP 503 (service unavailable)."""
+        """Retry on HTTP 503 (service unavailable)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -436,10 +411,9 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R7 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r7_retry_on_http_504(self, mock_sleep):
-        """R7: Retry on HTTP 504 (gateway timeout)."""
+        """Retry on HTTP 504 (gateway timeout)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -454,10 +428,9 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R8 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r8_retry_on_http_408(self, mock_sleep):
-        """R8: Retry on HTTP 408 (request timeout)."""
+        """Retry on HTTP 408 (request timeout)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -472,9 +445,8 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R9 --
     def test_r9_no_retry_on_http_401(self):
-        """R9: No retry on HTTP 401 (authentication failure)."""
+        """No retry on HTTP 401 (authentication failure)."""
         client = make_client(make_config(max_retries=3))
         attempts = 0
 
@@ -487,9 +459,8 @@ class TestRetryAndBackoff:
             client._execute_with_retry(auth_fail)
         assert attempts == 1
 
-    # -- R10 --
     def test_r10_no_retry_on_http_403(self):
-        """R10: No retry on HTTP 403 (forbidden)."""
+        """No retry on HTTP 403 (forbidden)."""
         client = make_client(make_config(max_retries=3))
         attempts = 0
 
@@ -502,9 +473,8 @@ class TestRetryAndBackoff:
             client._execute_with_retry(forbidden)
         assert attempts == 1
 
-    # -- R11 --
     def test_r11_no_retry_on_validation_error(self):
-        """R11: No retry on ValidationError -- fail immediately."""
+        """No retry on ValidationError -- fail immediately."""
         client = make_client(make_config(max_retries=3))
         attempts = 0
 
@@ -517,11 +487,10 @@ class TestRetryAndBackoff:
             client._execute_with_retry(bad_input)
         assert attempts == 1
 
-    # -- R12 --
     @patch("opencti_mcp.client.random.uniform", return_value=0.0)
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r12_exponential_backoff_pattern(self, mock_sleep, mock_random):
-        """R12: Backoff delay follows base * 2^attempt pattern."""
+        """Backoff delay follows base * 2^attempt pattern."""
         config = make_config(max_retries=3, retry_base_delay=1.0, retry_max_delay=100.0)
         client = make_client(config)
 
@@ -543,11 +512,10 @@ class TestRetryAndBackoff:
         assert delays[1] == pytest.approx(2.0, abs=0.01)
         assert delays[2] == pytest.approx(4.0, abs=0.01)
 
-    # -- R13 --
     @patch("opencti_mcp.client.random.uniform", return_value=0.0)
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r13_backoff_capped_at_max_delay(self, mock_sleep, mock_random):
-        """R13: Backoff is capped at retry_max_delay (30s by default)."""
+        """Backoff is capped at retry_max_delay (30s by default)."""
         config = make_config(max_retries=6, retry_base_delay=1.0, retry_max_delay=30.0)
         client = make_client(config)
 
@@ -561,10 +529,9 @@ class TestRetryAndBackoff:
         for d in delays:
             assert d <= 30.0 + 0.01
 
-    # -- R14 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r14_all_retries_exhausted_raises_last_exception(self, mock_sleep):
-        """R14: When all retries are exhausted, the last exception is raised."""
+        """When all retries are exhausted, the last exception is raised."""
         config = make_config(max_retries=2)
         client = make_client(config)
 
@@ -578,10 +545,9 @@ class TestRetryAndBackoff:
         with pytest.raises(_BuiltinConnectionError, match="fail-3"):
             client._execute_with_retry(always_fail)
 
-    # -- R15 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r15_retry_on_ssl_error(self, mock_sleep):
-        """R15: Retry on SSLError (transient cert issue)."""
+        """Retry on SSLError (transient cert issue)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -596,10 +562,9 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R16 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r16_retry_on_proxy_error(self, mock_sleep):
-        """R16: Retry on ProxyError."""
+        """Retry on ProxyError."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
 
@@ -614,10 +579,9 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    # -- R17 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r17_success_after_retry_records_success_in_cb(self, mock_sleep):
-        """R17: Successful request after retry records success in circuit breaker."""
+        """Successful request after retry records success in circuit breaker."""
         client = make_client(make_config(max_retries=2))
         attempts = 0
 
@@ -632,10 +596,9 @@ class TestRetryAndBackoff:
         assert client._circuit_breaker.state == CircuitState.CLOSED
         assert client._circuit_breaker._failure_count == 0
 
-    # -- R18 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r18_failure_after_all_retries_records_failure_in_cb(self, mock_sleep):
-        """R18: Failed request after all retries records failure in circuit breaker."""
+        """Failed request after all retries records failure in circuit breaker."""
         config = make_config(max_retries=1, circuit_breaker_threshold=10)
         client = make_client(config)
 
@@ -647,10 +610,9 @@ class TestRetryAndBackoff:
 
         assert client._circuit_breaker._failure_count >= 1
 
-    # -- R19 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r19_adapt_timeout_called_only_on_success(self, mock_sleep):
-        """R19: _maybe_adapt_timeout is called only after success, not failure."""
+        """_maybe_adapt_timeout is called only after success, not failure."""
         config = make_config(max_retries=0)
         client = make_client(config)
 
@@ -667,10 +629,9 @@ class TestRetryAndBackoff:
             client._execute_with_retry(lambda: "ok")
             mock_adapt.assert_called_once()
 
-    # -- R20 --
     @patch("opencti_mcp.client.time_module.sleep")
     def test_r20_first_attempt_has_no_delay(self, mock_sleep):
-        """R20: First attempt (attempt=0) has no sleep delay before it."""
+        """First attempt (attempt=0) has no sleep delay before it."""
         config = make_config(max_retries=1)
         client = make_client(config)
         attempts = 0
@@ -688,28 +649,25 @@ class TestRetryAndBackoff:
 
 
 # =============================================================================
-# CIRCUIT BREAKER (CB1 - CB12)
+# CIRCUIT BREAKER
 # =============================================================================
 
 
 class TestCircuitBreaker:
-    """Tests CB1 through CB12: states, transitions, configuration."""
+    """States, transitions, configuration."""
 
-    # -- CB1 --
     def test_cb1_starts_closed(self):
-        """CB1: Circuit breaker starts in CLOSED state."""
+        """Circuit breaker starts in CLOSED state."""
         cb = CircuitBreaker(failure_threshold=5, recovery_timeout=60)
         assert cb.state == CircuitState.CLOSED
 
-    # -- CB2 --
     def test_cb2_closed_allows_requests(self):
-        """CB2: CLOSED state allows requests (allow_request returns True)."""
+        """CLOSED state allows requests (allow_request returns True)."""
         cb = CircuitBreaker(failure_threshold=5, recovery_timeout=60)
         assert cb.allow_request() is True
 
-    # -- CB3 --
     def test_cb3_opens_after_threshold_failures(self):
-        """CB3: CLOSED -> OPEN after threshold consecutive failures."""
+        """CLOSED -> OPEN after threshold consecutive failures."""
         cb = CircuitBreaker(failure_threshold=3, recovery_timeout=60)
         cb.record_failure()
         cb.record_failure()
@@ -718,18 +676,16 @@ class TestCircuitBreaker:
         cb.record_failure()  # Third failure hits threshold
         assert cb.state == CircuitState.OPEN
 
-    # -- CB4 --
     def test_cb4_open_rejects_requests(self):
-        """CB4: OPEN state rejects requests (allow_request returns False)."""
+        """OPEN state rejects requests (allow_request returns False)."""
         cb = CircuitBreaker(failure_threshold=2, recovery_timeout=60)
         cb.record_failure()
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
         assert cb.allow_request() is False
 
-    # -- CB5 --
     def test_cb5_open_to_half_open_after_recovery_timeout(self):
-        """CB5: OPEN -> HALF_OPEN after recovery_timeout seconds."""
+        """OPEN -> HALF_OPEN after recovery_timeout seconds."""
         cb = CircuitBreaker(failure_threshold=1, recovery_timeout=1)
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
@@ -737,9 +693,8 @@ class TestCircuitBreaker:
         time.sleep(1.1)
         assert cb.state == CircuitState.HALF_OPEN
 
-    # -- CB6 --
     def test_cb6_half_open_allows_one_probe(self):
-        """CB6: HALF_OPEN allows exactly one probe request."""
+        """HALF_OPEN allows exactly one probe request."""
         cb = CircuitBreaker(failure_threshold=1, recovery_timeout=1)
         cb.record_failure()
         time.sleep(1.1)
@@ -747,9 +702,8 @@ class TestCircuitBreaker:
         assert cb.state == CircuitState.HALF_OPEN
         assert cb.allow_request() is True
 
-    # -- CB7 --
     def test_cb7_half_open_success_closes_circuit(self):
-        """CB7: HALF_OPEN + success -> CLOSED."""
+        """HALF_OPEN + success -> CLOSED."""
         cb = CircuitBreaker(failure_threshold=1, recovery_timeout=1)
         cb.record_failure()
         time.sleep(1.1)
@@ -759,9 +713,8 @@ class TestCircuitBreaker:
         assert cb.state == CircuitState.CLOSED
         assert cb._failure_count == 0
 
-    # -- CB8 --
     def test_cb8_half_open_failure_reopens_circuit(self):
-        """CB8: HALF_OPEN + failure -> OPEN."""
+        """HALF_OPEN + failure -> OPEN."""
         cb = CircuitBreaker(failure_threshold=1, recovery_timeout=1)
         cb.record_failure()
         time.sleep(1.1)
@@ -770,9 +723,8 @@ class TestCircuitBreaker:
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
 
-    # -- CB9 --
     def test_cb9_reset_returns_to_closed_from_open(self):
-        """CB9: Manual reset() returns to CLOSED from OPEN."""
+        """Manual reset() returns to CLOSED from OPEN."""
         cb = CircuitBreaker(failure_threshold=1, recovery_timeout=60)
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
@@ -782,7 +734,7 @@ class TestCircuitBreaker:
         assert cb._failure_count == 0
 
     def test_cb9_reset_returns_to_closed_from_half_open(self):
-        """CB9: Manual reset() returns to CLOSED from HALF_OPEN."""
+        """Manual reset() returns to CLOSED from HALF_OPEN."""
         cb = CircuitBreaker(failure_threshold=1, recovery_timeout=1)
         cb.record_failure()
         time.sleep(1.1)
@@ -791,9 +743,8 @@ class TestCircuitBreaker:
         cb.reset()
         assert cb.state == CircuitState.CLOSED
 
-    # -- CB10 --
     def test_cb10_force_reconnect_resets_circuit_breaker(self):
-        """CB10: force_reconnect resets the circuit breaker to CLOSED."""
+        """force_reconnect resets the circuit breaker to CLOSED."""
         client = make_client(make_config(circuit_breaker_threshold=1))
         client._circuit_breaker.record_failure()
         assert client._circuit_breaker.state == CircuitState.OPEN
@@ -801,9 +752,8 @@ class TestCircuitBreaker:
         client.force_reconnect()
         assert client._circuit_breaker.state == CircuitState.CLOSED
 
-    # -- CB11 --
     def test_cb11_env_var_customizes_threshold(self, monkeypatch):
-        """CB11: OPENCTI_CIRCUIT_THRESHOLD env var customizes threshold."""
+        """OPENCTI_CIRCUIT_THRESHOLD env var customizes threshold."""
         monkeypatch.setenv("OPENCTI_CIRCUIT_THRESHOLD", "10")
         monkeypatch.setenv("OPENCTI_TOKEN", "tok")
         cfg = Config.load()
@@ -820,9 +770,8 @@ class TestCircuitBreaker:
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
 
-    # -- CB12 --
     def test_cb12_env_var_customizes_recovery_timeout(self, monkeypatch):
-        """CB12: OPENCTI_CIRCUIT_TIMEOUT env var customizes recovery timeout."""
+        """OPENCTI_CIRCUIT_TIMEOUT env var customizes recovery timeout."""
         monkeypatch.setenv("OPENCTI_CIRCUIT_TIMEOUT", "120")
         monkeypatch.setenv("OPENCTI_TOKEN", "tok")
         cfg = Config.load()

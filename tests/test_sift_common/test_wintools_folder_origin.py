@@ -80,7 +80,7 @@ def _gateway(c: TrailCase, names: str = WT, **fields) -> None:
     c.op("sift-gateway", GW, **entry)
 
 
-# R1 CONTRACT PIN: passes on both trees
+# CONTRACT PIN: passes on both trees
 def test_r1_a_digest_of_what_one_staging_step_wrote_traces_full(c):
     folder, pairs = _staged(c, STAGED_LONG_BEFORE)
     _wintools(c, WIN_E, _folder_input(folder, pairs))
@@ -102,7 +102,7 @@ def test_r1_the_base_shape_folder_true_staged_after_is_broken(c):
     assert t.break_["kind"] == "no-recorded-origin"
 
 
-# R1b RED: the staging step 0.5 s before the gateway's start of a 300 ms call,
+# RED: the staging step 0.5 s before the gateway's start of a 300 ms call,
 # the wintools entry's own ts 1.2 s behind; the folder input, and a file input
 # staged the same way (the same clock fault)
 @pytest.mark.parametrize("kind", ["folder", "file"])
@@ -121,7 +121,7 @@ def test_r1b_a_backend_entry_is_ordered_by_the_gateway_start(c, kind):
     assert t.grade == "FULL", t.reason
 
 
-# R1c CONTROL: a backend entry no gateway entry gives a start for is ordered
+# CONTROL: a backend entry no gateway entry gives a start for is ordered
 # by its own ts, as today (the same case grades BROKEN: the staging step is
 # after the wintools entry's own ts)
 @pytest.mark.parametrize("gateway", [
@@ -166,7 +166,7 @@ def test_r1c_the_gateway_entry_itself_keeps_its_own_ts(c):
     assert pv._when(case, gw)[0] == E
 
 
-# R5: the shared vector (the same pairs, the same hex, in wintools-mcp too)
+# The shared vector (the same pairs, the same hex, in wintools-mcp too)
 VECTOR = [("a.pf", "aa" * 32), ("b.pf", "bb" * 32), ("sub/c.pf", "cc" * 32)]
 VECTOR_HEX = "a66c8a027f0d0b941b3b182e5226a918c4aba831115bc22f47086b47be3179eb"
 
@@ -176,7 +176,7 @@ def test_r5_the_shared_folder_digest_vector():
     assert file_identity.folder_digest(list(reversed(VECTOR))) == VECTOR_HEX
 
 
-# R6 CONTROL: a file input to a wintools call (the SRUM shape, staged first,
+# CONTROL: a file input to a wintools call (the SRUM shape, staged first,
 # parse_srum.py:136) traces the same on both trees
 def test_r6_a_staged_file_input_traces_full(c):
     db = c.file("evidence/srum/SRUDB.dat", "srum db")
