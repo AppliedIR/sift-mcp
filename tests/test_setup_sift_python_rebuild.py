@@ -59,13 +59,13 @@ OPENCTI = SCRIPT[_o:_d] if min(_o, _d) >= 0 else ""
 _a = SCRIPT.find("\nSETUP_ARGS=") + 1
 ARGS_LINE = SCRIPT[_a : SCRIPT.index("\n", _a) + 1] if _a > 0 else ""
 SYSTEM_LINE = "PC_SYSTEM_DIR=/usr/bin"
-# Rev 5: the same text as vhir update's and check-lock.py's, ending with the
+# The same text as vhir update's and check-lock.py's, ending with the
 # running setup's own re-run (its path and the arguments it was given).
 LOCK_HELD = (
     "Another Valhuntir install or update is running (~/.vhir/install.lock)."
     " Let it finish, then re-run: {}"
 )
-# Rev 5: the process check's refusal ends with the same re-run.
+# The process check's refusal ends with the same re-run.
 STOP_THESE = "Stop these, then re-run: {}"
 # A kept venv on a Python this release isn't tested on: vhir update's words.
 UNTESTED = "This install uses Python {}, which this release isn't tested on."

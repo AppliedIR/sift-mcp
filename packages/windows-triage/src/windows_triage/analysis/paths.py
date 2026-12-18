@@ -114,8 +114,7 @@ def normalize_path(path: str, sysnative: bool = False) -> str:
     fell through to the filename-match fallback, and hit the
     _MASQUERADE_TARGETS check — producing false SUSPICIOUS verdicts on
     every Windows 10/11 autorun that uses unexpanded placeholders
-    (SecurityHealthSystray and friends). See
-    `specs/windows-triage-env-var-normalize-2026-04-24.md`.
+    (SecurityHealthSystray and friends).
 
     Examples:
         %windir%\System32\cmd.exe         -> \windows\system32\cmd.exe

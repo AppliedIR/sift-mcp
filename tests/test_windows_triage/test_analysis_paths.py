@@ -176,7 +176,7 @@ class TestParseServiceBinaryPath:
 
 
 class TestNormalizePathEnvExpansion:
-    """Regression pin for specs/windows-triage-env-var-normalize-2026-04-24.md.
+    """Regression pin for environment-variable expansion in path normalization.
 
     Pre-fix, registry values like %windir%\\system32\\cmd.exe missed
     baseline lookup and fell through to the masquerade-target check,

@@ -206,7 +206,7 @@ class TestLazyStart:
         assert gw2.idle_timeout == 0
 
 
-# --- Rev 2: _safe_cleanup helper + bounded initialize ---
+# --- _safe_cleanup helper + bounded initialize ---
 
 
 class TestSafeCleanup:

@@ -345,7 +345,7 @@ class TestCheckFile:
 
     @pytest.mark.asyncio
     async def test_securityhealthsystray_via_windir_is_expected(self, server):
-        """End-to-end regression for env-var normalize spec (Rev 1).
+        """End-to-end regression for env-var normalize spec.
 
         Pre-fix, registry Run-key value
         `%windir%\\system32\\SecurityHealthSystray.exe` (the legitimate

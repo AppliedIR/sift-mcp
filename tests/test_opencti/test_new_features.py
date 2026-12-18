@@ -317,12 +317,12 @@ class TestGracefulDegradation:
 
 
 # =============================================================================
-# Startup Degraded Mode Tests (Rev 2 — UAT/CR-verified fix)
+# Startup Degraded Mode Tests
 # =============================================================================
 
 
 class TestStartupDegradedMode:
-    """Pins the bounded-probe + degraded-mode behavior added in Rev 2.
+    """Pins the bounded-probe + degraded-mode behavior added to validate_startup.
 
     validate_startup uses a probe client whose requests time out within
     the startup probe timeout. On failure it sets _degraded=True and

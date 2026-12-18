@@ -1040,7 +1040,7 @@ class TestAdaptiveMetricsUnit:
 
 
 # ---------------------------------------------------------------------------
-# UAT 2026-04-23: rate limit default raised + env-tunable
+# Rate limit default raised + env-tunable
 # ---------------------------------------------------------------------------
 #
 # Previously rate_limit_queries=60/min, which bottlenecked bulk IOC lookups
@@ -1076,7 +1076,7 @@ class TestRateLimitDefaultsAndEnv:
         assert cfg.rate_limit_queries == 600
 
     def test_client_query_limiter_window_is_60s(self, monkeypatch):
-        """The query limiter must use window_seconds=60 post-UAT."""
+        """The query limiter must use window_seconds=60."""
         from opencti_mcp.client import OpenCTIClient
 
         monkeypatch.setattr(

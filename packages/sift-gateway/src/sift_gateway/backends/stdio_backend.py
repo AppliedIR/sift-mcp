@@ -311,9 +311,9 @@ class StdioMCPBackend(MCPBackend):
             # in one step: a session is never paired with another start's stream
             self._session, self._stream = session, read_stream
             # Bound session.initialize() so a hung remote backend can't
-            # block the gateway's startup loop indefinitely (UAT 2026-04-25
-            # repro: unreachable OpenCTI caused initialize() to wait for
-            # the underlying socket timeout before the gateway noticed).
+            # block the gateway's startup loop indefinitely (e.g. an unreachable
+            # OpenCTI made initialize() wait for the underlying socket
+            # timeout before the gateway noticed).
             result = await asyncio.wait_for(
                 session.initialize(), timeout=_INITIALIZE_TIMEOUT
             )
