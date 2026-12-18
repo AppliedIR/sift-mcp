@@ -115,7 +115,7 @@ tools:
     output_format: text
     timeout_seconds: 600
     interactive: false
-    description: "Mount a disk image read-only in one step: E01 -> raw disk -> BitLocker (recovery key file) -> NTFS, every partition, under one folder; --unmount takes it all down"
+    description: "Mount a disk image read-only in one step: E01, VHDX or VHD -> raw disk -> BitLocker (recovery key file) -> NTFS, every partition, under one folder; --unmount takes it all down"
     fk_tool_name: vhir-mount-image
 
   - name: vshadowinfo

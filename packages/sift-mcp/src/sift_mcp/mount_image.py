@@ -4,10 +4,12 @@ down again.
     vhir-mount-image IMAGE MOUNT_DIR [--recovery-key-file FILE ...]
     vhir-mount-image --unmount MOUNT_DIR [--lazy]
 
-IMAGE is an E01 (and its segments) or a raw image. Every filesystem it can
-read is mounted under MOUNT_DIR, read-only, in the order a person would:
+IMAGE is an E01 (and its segments), a VHDX or VHD (as KAPE writes its
+triage collections), or a raw image. Every filesystem it can read is mounted
+under MOUNT_DIR, read-only, in the order a person would:
 
-1. an E01 is exposed as a raw disk by ewfmount at MOUNT_DIR/ewf (ewf1);
+1. an E01 is exposed as a raw disk by ewfmount at MOUNT_DIR/ewf (ewf1), a
+   VHDX or VHD by vhdimount at MOUNT_DIR/vhdi (vhdi1);
 2. the partition table is read with sfdisk;
 3. a BitLocker partition is unlocked by bdemount at MOUNT_DIR/pN.bde (bde1),
    with the recovery key from a key file (the 48-digit recovery password; a
@@ -47,6 +49,15 @@ from pathlib import Path
 
 MANIFEST = ".vhir-mounts.json"
 E01_SUFFIXES = (".e01", ".ex01", ".s01", ".l01", ".lx01")
+# Container formats exposed as a raw disk by a libyal FUSE tool, by file suffix:
+# (suffixes, tool, folder under MOUNT_DIR, its stream file, what to call it).
+# A KAPE VHDX's NTFS boot sector lacks its jump bytes and 0x55AA signature: the
+# Sleuth Kit and 7-Zip can't read it, ntfs-3g mounts it.
+CONTAINERS = (
+    (E01_SUFFIXES, "ewfmount", "ewf", "ewf1", "E01"),
+    ((".vhdx", ".vhd"), "vhdimount", "vhdi", "vhdi1", "VHD"),
+)
+PACKAGES = {"ewfmount": "ewf-tools", "vhdimount": "libvhdi-tools"}
 # nosuid,nodev,noexec: a program or device file on the evidence is never live
 # on this machine (a mount made with sudo gets none of them by default)
 NTFS_OPTIONS = (
@@ -77,7 +88,13 @@ class Failed(Exception):
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True)
+    try:
+        return subprocess.run(argv, capture_output=True, text=True)
+    except FileNotFoundError:
+        tool = argv[2] if argv[:2] == ["sudo", "-n"] else argv[0]
+        pkg = PACKAGES.get(tool)
+        raise Failed(f"{tool} isn't installed"
+                     + (f" (Ubuntu package {pkg})" if pkg else "")) from None  # fmt: skip
 
 
 def _say(line: str) -> None:
@@ -181,13 +198,16 @@ def _fuse(layers: list[dict], mount_dir: Path, argv: list[str], point: Path,
           kind: str, stream: str) -> str:  # fmt: skip
     """Mount one FUSE image layer; the path of its stream file."""
     _fresh_point(point)
-    r = _run(argv)
-    if r.returncode != 0 or not (point / stream).exists():
+    try:
+        r = _run(argv)
+        if r.returncode != 0 or not (point / stream).exists():
+            raise Failed((r.stderr or r.stdout).strip() or f"{argv[0]} failed")
+    except Failed:
         try:
             point.rmdir()
         except OSError:
             pass
-        raise Failed((r.stderr or r.stdout).strip() or f"{argv[0]} failed")
+        raise
     layers.append({"kind": kind, "point": str(point), "by": "fuse"})
     _save(mount_dir, layers)
     return str(point / stream)
@@ -283,19 +303,22 @@ def mount(image: str, mount_dir: Path, key_files: list[str]) -> int:
     keys = recovery_keys(key_files)
     layers: list[dict] = []
     # allow_other lets root's loop mounts and ntfs-3g read a FUSE layer. Without
-    # user_allow_other, ewfmount runs with sudo, as the ingest's does; bdemount
-    # never does (sudo logs its command line, recovery key and all)
+    # user_allow_other, ewfmount and vhdimount run with sudo, as the ingest's
+    # ewfmount does; bdemount never does (sudo logs its command line, recovery
+    # key and all)
     allow_other = allow_other_ok()
-    if image.lower().endswith(E01_SUFFIXES):
-        argv = ["ewfmount", "-X", "allow_other", image, str(mount_dir / "ewf")]
+    raw = image
+    for suffixes, tool, folder, stream, what in CONTAINERS:
+        if not image.lower().endswith(suffixes):
+            continue
+        argv = [tool, "-X", "allow_other", image, str(mount_dir / folder)]
         raw = _fuse(layers, mount_dir, argv if allow_other else ["sudo", "-n", *argv],
-                    mount_dir / "ewf", "ewf", "ewf1")  # fmt: skip
+                    mount_dir / folder, folder, stream)  # fmt: skip
         if not allow_other:
             layers[-1]["by"] = "sudo"
             _save(mount_dir, layers)
-        _say(f"E01 exposed as a raw disk: {raw}")
-    else:
-        raw = image
+        _say(f"{what} exposed as a raw disk: {raw}")
+        break
     mounted = 0
     for part in partitions(raw):
         n, off, size = part["n"], part["offset"], part["size"]
@@ -455,10 +478,10 @@ def _version() -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="vhir-mount-image",
-        description="Mount a disk image (E01 or raw; BitLocker and NTFS) "
+        description="Mount a disk image (E01, VHDX, VHD or raw; BitLocker and NTFS) "
         "read-only under one folder, or unmount it.",
     )
-    ap.add_argument("image", nargs="?", help="the E01 or raw image")
+    ap.add_argument("image", nargs="?", help="the E01, VHDX, VHD or raw image")
     ap.add_argument("mount_dir", help="the folder to mount it under")
     ap.add_argument("--recovery-key-file", action="append", default=[],
                     metavar="FILE", help="a file holding a BitLocker recovery key "

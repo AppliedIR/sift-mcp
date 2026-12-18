@@ -1,6 +1,6 @@
 name: vhir-mount-image
 category: imaging
-description: "Mount a disk image read-only in one step: an E01 is exposed as a raw disk (ewfmount), each BitLocker partition is unlocked with its recovery key (bdemount) and its NTFS volume mounted (ntfs-3g), and each plain NTFS partition is loop-mounted, all under one folder"
+description: "Mount a disk image read-only in one step: an E01 is exposed as a raw disk (ewfmount), a VHDX or VHD likewise (vhdimount), each BitLocker partition is unlocked with its recovery key (bdemount) and its NTFS volume mounted (ntfs-3g), and every other partition is mounted read-only (a loop mount), all under one folder"
 platform: [linux]
 platform_notes: "FUSE and a read-only loop mount. Linux only."
 artifacts_parsed: []
@@ -8,8 +8,9 @@ artifacts_parsed: []
 caveats:
   - "Use this in place of hand-built ewfmount, bdemount and ntfs-3g chains: it sets the FUSE option each layer needs (allow_other) so the next layer can read it"
   - "Give the BitLocker recovery key as a file, such as the key file registered with the evidence (get_tool_help names the option): the key is passed to bdemount only, never printed"
-  - "Each volume is mounted at MOUNT_DIR/pN (N is the partition number); the raw disk is MOUNT_DIR/ewf/ewf1 and an unlocked BitLocker volume is MOUNT_DIR/pN.bde/bde1"
-  - "A partition that is neither BitLocker nor NTFS is reported with its offset, for the Sleuth Kit, and not mounted"
+  - "Each volume is mounted at MOUNT_DIR/pN (N is the partition number); the raw disk is MOUNT_DIR/ewf/ewf1 (E01) or MOUNT_DIR/vhdi/vhdi1 (VHDX, VHD) and an unlocked BitLocker volume is MOUNT_DIR/pN.bde/bde1"
+  - "A KAPE triage VHDX is read this way, not with the Sleuth Kit or 7-Zip: KAPE's NTFS boot sector lacks the jump bytes and 0x55AA signature they need, even after a conversion to raw; ntfs-3g mounts it"
+  - "A partition with no filesystem to mount (swap, LVM, LUKS, an extended container, a reserved partition) is named and skipped; every other is mounted, whatever its filesystem"
   - "The raw image files (ewf1, bde1) are whole disks: read them with offset-aware tools (mmls, and fls at the partition's offset), don't copy or hash them"
 
 output_notes:

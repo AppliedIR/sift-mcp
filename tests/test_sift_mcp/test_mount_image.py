@@ -19,15 +19,18 @@ LOG = 'echo "$(basename "$0") $*" >> "$CALLS"\n'
 TOOLS = {
     # the E01's raw stream is the image itself
     "ewfmount": LOG + 'for a; do prev=$last; last=$a; done\ncp "$prev" "$last/ewf1"\n',
+    # a VHDX's raw stream is the image itself too
+    "vhdimount": LOG
+    + 'for a; do prev=$last; last=$a; done\ncp "$prev" "$last/vhdi1"\n',
     "sfdisk": LOG + 'cat "$SFDISK_JSON" 2>/dev/null\n',
     "bdemount": LOG
     + 'key=; p=\nfor a; do [ "$p" = -r ] && key=$a; p=$a; last=$a; done\n'
     + '[ "$key" = "$GOOD_KEY" ] || exit 1\ncp "$NTFS_BOOT" "$last/bde1"\n',
     "ntfs-3g": LOG + 'exit "${NTFS3G_RC:-0}"\n',
-    # sudo runs ntfs-3g and ewfmount as root, where root's mount works;
-    # anything else it only logs
+    # sudo runs ntfs-3g, ewfmount and vhdimount as root, where root's mount
+    # works; anything else it only logs
     "sudo": LOG
-    + 'case "$2" in ntfs-3g|ewfmount) shift; NTFS3G_RC=0 exec "$@";; esac\n',
+    + 'case "$2" in ntfs-3g|ewfmount|vhdimount) shift; NTFS3G_RC=0 exec "$@";; esac\n',
     "fusermount": LOG + 'exit "${FUSERMOUNT_RC:-0}"\n',
     # the filesystem at -O OFFSET is $FS_<OFFSET>; none (exit 2) when unset
     "blkid": 'o=; p=\nfor a; do [ "$p" = -O ] && o=$a; p=$a; done\n'
@@ -376,3 +379,65 @@ def test_an_unlocked_bitlocker_volume_warns_that_its_key_is_in_the_process_list(
 def test_no_key_warning_when_nothing_was_unlocked(env, capsys):
     assert mount_image.main([str(env["img"]), str(env["mnt"])]) in (0, 1)
     assert "WARNING" not in capsys.readouterr().out
+
+
+def _as_vhdx(env, kape: bool = False) -> Path:
+    """The fixture's disk as a .vhdx; with kape, its NTFS partition's boot
+    sector as KAPE writes it: no jump bytes, no 0x55AA signature."""
+    disk = bytearray(env["img"].read_bytes())
+    if kape:
+        disk[2048:2051] = b"\x00\x00\x00"
+        disk[2048 + 510 : 2048 + 512] = b"\x00\x00"
+    vhdx = env["img"].with_name("HOST-triage.vhdx")
+    vhdx.write_bytes(bytes(disk))
+    return vhdx
+
+
+@pytest.mark.parametrize("kape", [False, True])
+def test_a_vhdx_is_exposed_by_vhdimount_and_its_partitions_mounted(env, capsys, kape):
+    """KAPE's triage VHDX: the Sleuth Kit can't read its NTFS volume, so it
+    is read through this mount; the volume is found by its OEM id alone."""
+    vhdx, mnt = _as_vhdx(env, kape), env["mnt"]
+    assert mount_image.main([str(vhdx), str(mnt)]) == 0
+    out = capsys.readouterr().out
+    calls = _calls(env)
+    assert calls[0] == f"vhdimount -X allow_other {vhdx} {mnt / 'vhdi'}"
+    assert "VHD exposed as a raw disk: " + str(mnt / "vhdi" / "vhdi1") in out
+    raw = str(mnt / "vhdi" / "vhdi1")
+    loop = f"sudo -n mount -o {LOOP},offset=2048,sizelimit=1024 -- {raw} {mnt / 'p2'}"
+    assert loop in calls, calls
+    assert f"partition 2 (offset 2048): NTFS mounted read-only at {mnt / 'p2'}" in out
+    layers = json.loads((mnt / mount_image.MANIFEST).read_text())["layers"]
+    assert (layers[0]["kind"], layers[0]["by"]) == ("vhdi", "fuse")
+    env["calls"].unlink()
+    assert mount_image.main(["--unmount", str(mnt)]) == 0
+    assert _calls(env)[-1] == f"fusermount -u -- {mnt / 'vhdi'}"
+
+
+def test_a_vhd_is_mounted_like_a_vhdx(env, capsys):
+    vhd = env["img"].with_name("HOST.VHD")
+    vhd.write_bytes(env["img"].read_bytes())
+    assert mount_image.main([str(vhd), str(env["mnt"])]) == 0
+    assert _calls(env)[0].startswith("vhdimount -X allow_other")
+
+
+def test_without_user_allow_other_vhdimount_uses_sudo(env, monkeypatch):
+    monkeypatch.setattr(mount_image, "allow_other_ok", lambda: False)
+    vhdx, mnt = _as_vhdx(env), env["mnt"]
+    assert mount_image.main([str(vhdx), str(mnt)]) == 0
+    assert _calls(env)[0] == f"sudo -n vhdimount -X allow_other {vhdx} {mnt / 'vhdi'}"
+    layers = json.loads((mnt / mount_image.MANIFEST).read_text())["layers"]
+    assert (layers[0]["kind"], layers[0]["by"]) == ("vhdi", "sudo")
+
+
+def test_without_vhdimount_the_package_is_named_and_nothing_is_left(
+    env, capsys, monkeypatch, tmp_path
+):
+    (tmp_path / "bin" / "vhdimount").unlink()
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    vhdx, mnt = _as_vhdx(env), env["mnt"]
+    assert mount_image.main([str(vhdx), str(mnt)]) == 2
+    err = capsys.readouterr().err
+    assert "vhdimount isn't installed (Ubuntu package libvhdi-tools)" in err
+    assert not (mnt / "vhdi").exists()
+    assert not (mnt / mount_image.MANIFEST).exists()
