@@ -261,7 +261,45 @@ def test_a_subcommands_help(case, tools):
     assert "--no-wizard" in r["help"]
 
 
-@pytest.mark.parametrize("bad", ["--output=/x", "-o", "csv timeline", "../x"])
+@pytest.mark.parametrize(
+    "plugin",
+    [
+        "windows.dumpfiles",
+        "windows.registry.hivelist",
+        "windows.pe_symbols",
+        "windows.dumpfiles.DumpFiles",
+    ],
+)
+def test_a_volatility_plugins_help(case, tools, plugin):
+    """Volatility 3 names its plugins with dots and underscores; get_tool_help
+    runs `vol PLUGIN -h`, which prints the plugin's own options."""
+    ran = tools["bin"].parent / "ran"
+    _tool(
+        tools["bin"],
+        "vol",
+        f'echo "$*" >> {ran}; echo "usage: vol $1 [-h] [--pid PID]"',
+    )
+    r = _call("get_tool_help", tool_name="vol", subcommand=plugin)
+    assert "error" not in r, r
+    assert f"usage: vol {plugin}" in r["help"]
+    assert f"{plugin} -h" in ran.read_text().splitlines()  # then its version
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "--output=/x",
+        "-o",
+        "csv timeline",
+        "../x",
+        "windows..pslist",
+        ".pslist",
+        "windows.",
+        "windows/pslist",
+        "Windows.pslist",
+        "windows.-h",
+    ],
+)
 def test_a_subcommand_that_isnt_a_name_is_refused(case, tools, bad):
     r = _call("get_tool_help", tool_name="hayabusa", subcommand=bad)
     assert "error" in r and "subcommand" in r["error"]

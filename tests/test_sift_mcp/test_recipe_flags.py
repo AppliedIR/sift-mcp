@@ -108,7 +108,10 @@ def test_every_recipe_flag_is_in_a_tagged_versions_help():
                 )
                 continue
             for v, kinds in helps.items():
-                if td.subcommand_help:  # the subcommand's own help
+                # a recipe that starts with its subcommand (hayabusa dfir-timeline)
+                # is checked against that subcommand's help; Volatility's plugin
+                # comes after its global options, checked against its main help
+                if td.subcommand_help and not r["argv"][1].startswith("-"):
                     text = kinds.get(f"{r['argv'][1]}-help")
                     if text is None:
                         problems.append(

@@ -56,7 +56,11 @@ def _interpreter(path: str) -> list[str] | None:
     return words or None
 
 
-SUBCOMMAND = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
+# A word that starts with a lowercase letter (hayabusa dfir-timeline), optionally
+# followed by dotted parts, as Volatility 3 names its plugins (windows.pslist,
+# windows.registry.hivelist, windows.pe_symbols, windows.dumpfiles.DumpFiles).
+# Never a leading dash, a slash or "..": it is one argv word, not a path or option.
+SUBCOMMAND = re.compile(r"^[a-z][a-z0-9_-]{0,40}(?:\.[A-Za-z][A-Za-z0-9_]{0,40}){0,4}$")
 
 
 def subcommand_error(td, subcommand: str) -> str | None:
@@ -64,7 +68,8 @@ def subcommand_error(td, subcommand: str) -> str | None:
     if not SUBCOMMAND.match(subcommand):
         return (
             f"subcommand {subcommand!r} isn't a subcommand name "
-            "(lowercase letters, digits and hyphens, starting with a letter)"
+            "(lowercase letters, digits, hyphens and underscores, starting with "
+            "a letter, with dotted parts as in Volatility's windows.pslist)"
         )
     if not td.subcommand_help:
         return (

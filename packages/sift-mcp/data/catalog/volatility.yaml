@@ -15,6 +15,7 @@ tools:
         argv: [vol, -r, json, -f, <memory image>, windows.info]
     # its package's version, from vol's own interpreter (vol prints none)
     version_argv: ["{interpreter}", "-c", "from volatility3.framework import constants; print(constants.PACKAGE_VERSION)"]
+    subcommand_help: ["{subcommand}", "-h"]  # a plugin's own options: vol windows.dumpfiles -h
     input_style: flag
     input_flag: "-f"
     output_format: json
