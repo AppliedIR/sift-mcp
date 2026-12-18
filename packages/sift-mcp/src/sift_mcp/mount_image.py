@@ -57,7 +57,12 @@ CONTAINERS = (
     (E01_SUFFIXES, "ewfmount", "ewf", "ewf1", "E01"),
     ((".vhdx", ".vhd"), "vhdimount", "vhdi", "vhdi1", "VHD"),
 )
-PACKAGES = {"ewfmount": "ewf-tools", "vhdimount": "libvhdi-tools"}
+# Where a missing tool comes from. Ubuntu's own builds don't work here: its
+# ewfmount aborts on -X, its vhdimount has no FUSE ("No sub system to mount")
+PACKAGES = {
+    "ewfmount": "libyal's libewf built with FUSE; on SIFT, GIFT's libewf-tools",
+    "vhdimount": "libyal's libvhdi built with FUSE; on SIFT, GIFT's libvhdi-tools",
+}
 # nosuid,nodev,noexec: a program or device file on the evidence is never live
 # on this machine (a mount made with sudo gets none of them by default)
 NTFS_OPTIONS = (
@@ -94,7 +99,7 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess:
         tool = argv[2] if argv[:2] == ["sudo", "-n"] else argv[0]
         pkg = PACKAGES.get(tool)
         raise Failed(f"{tool} isn't installed"
-                     + (f" (Ubuntu package {pkg})" if pkg else "")) from None  # fmt: skip
+                     + (f": it comes with {pkg}" if pkg else "")) from None  # fmt: skip
 
 
 def _say(line: str) -> None:

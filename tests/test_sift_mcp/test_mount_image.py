@@ -438,6 +438,10 @@ def test_without_vhdimount_the_package_is_named_and_nothing_is_left(
     vhdx, mnt = _as_vhdx(env), env["mnt"]
     assert mount_image.main([str(vhdx), str(mnt)]) == 2
     err = capsys.readouterr().err
-    assert "vhdimount isn't installed (Ubuntu package libvhdi-tools)" in err
+    assert (
+        "vhdimount isn't installed: it comes with libyal's libvhdi built with FUSE"
+        in err
+    )
+    assert "GIFT's libvhdi-tools" in err
     assert not (mnt / "vhdi").exists()
     assert not (mnt / mount_image.MANIFEST).exists()
