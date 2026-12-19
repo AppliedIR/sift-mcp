@@ -183,7 +183,7 @@ def test_a_page_of_verified_events_has_no_warning(approved):
 
 
 def test_get_findings_still_marks_findings(approved):
-    out = _tool("get_findings")()  # AC1
+    out = _tool("get_findings")()
     assert _marks(out["findings"]) == {
         "F-rig-001": "VALID",
         "F-rig-002": "ALTERED_AFTER_APPROVAL",

@@ -23,7 +23,7 @@ def _deny():
     return full["permissions"]["deny"]
 
 
-def test_r7_the_template_denies_the_edit_tool_on_reports():
+def test_the_template_denies_the_edit_tool_on_reports():
     deny = _deny()
     assert "Edit(**/reports/**)" in deny
     assert not [r for r in deny if r.startswith("Write(") and "reports" in r]

@@ -486,8 +486,8 @@ class TestStartupDegradedMode:
         Pre-fix __main__.py built one OpenCTIClient for validation,
         OpenCTIMCPServer built another. `_degraded` set on the first
         never reached the tool-call path that used the second.
-        AC3 (degraded mode tool call <1s) failed live with 8s+ retry
-        loop because instance #2's `_degraded` was always False.
+        A degraded-mode tool call took 8s+ in the retry loop instead of
+        under 1s, because instance #2's `_degraded` was always False.
 
         Post-fix: `OpenCTIMCPServer(config, client=instance)` accepts
         the validated client and uses it. This test pins the wiring so

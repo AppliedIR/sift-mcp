@@ -48,7 +48,7 @@
 # or CR) and every other command is mkdir, ls, echo, true, cat, wc, head,
 # tail, diff, cmp or sha256sum. Otherwise, or when one heredoc is
 # code (bash, tee, a pipe after it, ...), every body is read as commands (a
-# protected path or a '>' in it can false-block; decision 8). The target is
+# protected path or a '>' in it can false-block). The target is
 # always checked. A script the guard sees run is never read, whatever wrote it
 # (a heredoc in an earlier command too). Not seen: a cat that is another
 # program (an alias, a function, a PATH or hash entry).

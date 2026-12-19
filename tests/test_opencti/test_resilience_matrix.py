@@ -310,7 +310,7 @@ class TestRetryAndBackoff:
     """Retry on transient errors, backoff, exhaustion."""
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r1_retry_on_connection_error(self, mock_sleep):
+    def test_retry_on_connection_error(self, mock_sleep):
         """Retry on ConnectionError (up to max_retries)."""
         client = make_client(make_config(max_retries=2))
         attempts = 0
@@ -327,7 +327,7 @@ class TestRetryAndBackoff:
         assert attempts == 3
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r2_retry_on_timeout_error(self, mock_sleep):
+    def test_retry_on_timeout_error(self, mock_sleep):
         """Retry on TimeoutError."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -344,7 +344,7 @@ class TestRetryAndBackoff:
         assert attempts == 2
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r3_retry_on_http_429(self, mock_sleep):
+    def test_retry_on_http_429(self, mock_sleep):
         """Retry on HTTP 429 (rate limited)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -361,7 +361,7 @@ class TestRetryAndBackoff:
         assert attempts == 2
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r4_retry_on_http_500(self, mock_sleep):
+    def test_retry_on_http_500(self, mock_sleep):
         """Retry on HTTP 500 (internal server error)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -378,7 +378,7 @@ class TestRetryAndBackoff:
         assert attempts == 2
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r5_retry_on_http_502(self, mock_sleep):
+    def test_retry_on_http_502(self, mock_sleep):
         """Retry on HTTP 502 (bad gateway)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -395,7 +395,7 @@ class TestRetryAndBackoff:
         assert attempts == 2
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r6_retry_on_http_503(self, mock_sleep):
+    def test_retry_on_http_503(self, mock_sleep):
         """Retry on HTTP 503 (service unavailable)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -412,7 +412,7 @@ class TestRetryAndBackoff:
         assert attempts == 2
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r7_retry_on_http_504(self, mock_sleep):
+    def test_retry_on_http_504(self, mock_sleep):
         """Retry on HTTP 504 (gateway timeout)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -429,7 +429,7 @@ class TestRetryAndBackoff:
         assert attempts == 2
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r8_retry_on_http_408(self, mock_sleep):
+    def test_retry_on_http_408(self, mock_sleep):
         """Retry on HTTP 408 (request timeout)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -445,7 +445,7 @@ class TestRetryAndBackoff:
         assert result == "ok"
         assert attempts == 2
 
-    def test_r9_no_retry_on_http_401(self):
+    def test_no_retry_on_http_401(self):
         """No retry on HTTP 401 (authentication failure)."""
         client = make_client(make_config(max_retries=3))
         attempts = 0
@@ -459,7 +459,7 @@ class TestRetryAndBackoff:
             client._execute_with_retry(auth_fail)
         assert attempts == 1
 
-    def test_r10_no_retry_on_http_403(self):
+    def test_no_retry_on_http_403(self):
         """No retry on HTTP 403 (forbidden)."""
         client = make_client(make_config(max_retries=3))
         attempts = 0
@@ -473,7 +473,7 @@ class TestRetryAndBackoff:
             client._execute_with_retry(forbidden)
         assert attempts == 1
 
-    def test_r11_no_retry_on_validation_error(self):
+    def test_no_retry_on_validation_error(self):
         """No retry on ValidationError -- fail immediately."""
         client = make_client(make_config(max_retries=3))
         attempts = 0
@@ -489,7 +489,7 @@ class TestRetryAndBackoff:
 
     @patch("opencti_mcp.client.random.uniform", return_value=0.0)
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r12_exponential_backoff_pattern(self, mock_sleep, mock_random):
+    def test_exponential_backoff_pattern(self, mock_sleep, mock_random):
         """Backoff delay follows base * 2^attempt pattern."""
         config = make_config(max_retries=3, retry_base_delay=1.0, retry_max_delay=100.0)
         client = make_client(config)
@@ -514,7 +514,7 @@ class TestRetryAndBackoff:
 
     @patch("opencti_mcp.client.random.uniform", return_value=0.0)
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r13_backoff_capped_at_max_delay(self, mock_sleep, mock_random):
+    def test_backoff_capped_at_max_delay(self, mock_sleep, mock_random):
         """Backoff is capped at retry_max_delay (30s by default)."""
         config = make_config(max_retries=6, retry_base_delay=1.0, retry_max_delay=30.0)
         client = make_client(config)
@@ -530,7 +530,7 @@ class TestRetryAndBackoff:
             assert d <= 30.0 + 0.01
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r14_all_retries_exhausted_raises_last_exception(self, mock_sleep):
+    def test_all_retries_exhausted_raises_last_exception(self, mock_sleep):
         """When all retries are exhausted, the last exception is raised."""
         config = make_config(max_retries=2)
         client = make_client(config)
@@ -546,7 +546,7 @@ class TestRetryAndBackoff:
             client._execute_with_retry(always_fail)
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r15_retry_on_ssl_error(self, mock_sleep):
+    def test_retry_on_ssl_error(self, mock_sleep):
         """Retry on SSLError (transient cert issue)."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -563,7 +563,7 @@ class TestRetryAndBackoff:
         assert attempts == 2
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r16_retry_on_proxy_error(self, mock_sleep):
+    def test_retry_on_proxy_error(self, mock_sleep):
         """Retry on ProxyError."""
         client = make_client(make_config(max_retries=1))
         attempts = 0
@@ -580,7 +580,7 @@ class TestRetryAndBackoff:
         assert attempts == 2
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r17_success_after_retry_records_success_in_cb(self, mock_sleep):
+    def test_success_after_retry_records_success_in_cb(self, mock_sleep):
         """Successful request after retry records success in circuit breaker."""
         client = make_client(make_config(max_retries=2))
         attempts = 0
@@ -597,7 +597,7 @@ class TestRetryAndBackoff:
         assert client._circuit_breaker._failure_count == 0
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r18_failure_after_all_retries_records_failure_in_cb(self, mock_sleep):
+    def test_failure_after_all_retries_records_failure_in_cb(self, mock_sleep):
         """Failed request after all retries records failure in circuit breaker."""
         config = make_config(max_retries=1, circuit_breaker_threshold=10)
         client = make_client(config)
@@ -611,7 +611,7 @@ class TestRetryAndBackoff:
         assert client._circuit_breaker._failure_count >= 1
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r19_adapt_timeout_called_only_on_success(self, mock_sleep):
+    def test_adapt_timeout_called_only_on_success(self, mock_sleep):
         """_maybe_adapt_timeout is called only after success, not failure."""
         config = make_config(max_retries=0)
         client = make_client(config)
@@ -630,7 +630,7 @@ class TestRetryAndBackoff:
             mock_adapt.assert_called_once()
 
     @patch("opencti_mcp.client.time_module.sleep")
-    def test_r20_first_attempt_has_no_delay(self, mock_sleep):
+    def test_first_attempt_has_no_delay(self, mock_sleep):
         """First attempt (attempt=0) has no sleep delay before it."""
         config = make_config(max_retries=1)
         client = make_client(config)

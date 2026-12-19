@@ -157,7 +157,7 @@ BLOCK = [
     ("brace group rm", "C", "{{ rm {C}/findings.json; }}"),
     ("mv -t dir record", "C", "mv -t {O} {C}/findings.json"),
     ("mv --target-directory=", "C", "mv --target-directory={O} {C}/findings.json"),
-    # Decision 9 (Steve: block): protected data can't be moved into DELETE/
+    # Protected data can't be moved into DELETE/
     ("mv record into DELETE/", "C", "mv {C}/findings.json {C}/DELETE/"),
     (
         "mv audit file into DELETE/",
@@ -199,7 +199,7 @@ BLOCK = [
     ("rm inside x=$(...)", "C", "x=$( rm {C}/findings.json )"),
     ("cp -rT onto a case", "C", "cp -rT {O} {C}"),
     ("redirect onto a glob", "C", "echo x > {C}/finding?.json"),
-    # Accepted, disclosed over-blocks (decision 8)
+    # Accepted, disclosed over-blocks
     ("over-block: find case -delete", "C", "find {C} -name '*.tmp' -delete"),
     # A heredoc body is read as commands unless plain cat writes it, last on
     # its line, every other line is plain and every other command a non-runner.
@@ -514,7 +514,7 @@ ALLOW = [
         'cat > {O}/r3.md <<"EOF"\nSteps: tool > /\nEOF',
     ),
     (
-        "heredoc body is data (decision 8 reversed for the whole-command cat heredoc)",
+        "heredoc body is data when the whole command is a cat heredoc",
         "C",
         "cat > {C}/reports/r.md <<'EOF'\nrm {C}/findings.json\nEOF",
     ),

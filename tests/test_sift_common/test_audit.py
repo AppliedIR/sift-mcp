@@ -265,7 +265,7 @@ class TestAuditWriter:
 
     def test_audit_dir_fallthrough_to_active_case(self, tmp_path, monkeypatch):
         """VHIR_CASE_DIR without CASE.yaml falls through to active_case."""
-        # Parent dir (no CASE.yaml) — simulates the BUG-027 scenario
+        # Parent dir (no CASE.yaml) — VHIR_CASE_DIR names the folder of all cases
         parent_dir = tmp_path / "cases"
         parent_dir.mkdir()
         monkeypatch.setenv("VHIR_CASE_DIR", str(parent_dir))

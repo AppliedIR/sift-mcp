@@ -81,7 +81,7 @@ def _gateway(c: TrailCase, names: str = WT, **fields) -> None:
 
 
 # CONTRACT PIN: passes on both trees
-def test_r1_a_digest_of_what_one_staging_step_wrote_traces_full(c):
+def test_a_digest_of_what_one_staging_step_wrote_traces_full(c):
     folder, pairs = _staged(c, STAGED_LONG_BEFORE)
     _wintools(c, WIN_E, _folder_input(folder, pairs))
     t = pv.trace_op(pv.load_case(c.d), WT)
@@ -93,7 +93,7 @@ def test_r1_a_digest_of_what_one_staging_step_wrote_traces_full(c):
     }
 
 
-def test_r1_the_base_shape_folder_true_staged_after_is_broken(c):
+def test_the_base_shape_folder_true_staged_after_is_broken(c):
     folder, pairs = _staged(c, STAGED_AFTER)
     _wintools(c, WIN_E, _folder_input(folder, pairs, digest=False))
     _gateway(c)
@@ -106,7 +106,7 @@ def test_r1_the_base_shape_folder_true_staged_after_is_broken(c):
 # the wintools entry's own ts 1.2 s behind; the folder input, and a file input
 # staged the same way (the same clock fault)
 @pytest.mark.parametrize("kind", ["folder", "file"])
-def test_r1b_a_backend_entry_is_ordered_by_the_gateway_start(c, kind):
+def test_a_backend_entry_is_ordered_by_the_gateway_start(c, kind):
     folder, pairs = _staged(c, STAGED_JUST_BEFORE)
     if kind == "folder":
         record = _folder_input(folder, pairs)
@@ -135,7 +135,7 @@ def test_r1b_a_backend_entry_is_ordered_by_the_gateway_start(c, kind):
     {"ts": "2026-11-20T01:35:22.300000"},  # a time with no offset: no clock to say
 ], ids=["none", "other-id", "no-elapsed", "elapsed-str", "elapsed-bool", "elapsed-inf",
         "bad-ts", "naive-ts"])  # fmt: skip
-def test_r1c_without_a_gateway_start_the_entry_keeps_its_own_ts(c, gateway):
+def test_without_a_gateway_start_the_entry_keeps_its_own_ts(c, gateway):
     folder, pairs = _staged(c, STAGED_JUST_BEFORE)
     _wintools(c, WIN_E, _folder_input(folder, pairs))
     if gateway is not None:
@@ -147,7 +147,7 @@ def test_r1c_without_a_gateway_start_the_entry_keeps_its_own_ts(c, gateway):
     assert pv.trace_op(case, WT).grade == "BROKEN"
 
 
-def test_r1c_two_gateway_entries_naming_one_call_give_no_start(c):
+def test_two_gateway_entries_naming_one_call_give_no_start(c):
     folder, pairs = _staged(c, STAGED_JUST_BEFORE)
     _wintools(c, WIN_E, _folder_input(folder, pairs))
     _gateway(c)
@@ -157,7 +157,7 @@ def test_r1c_two_gateway_entries_naming_one_call_give_no_start(c):
     assert pv._when(case, entry)[0] == WIN_E
 
 
-def test_r1c_the_gateway_entry_itself_keeps_its_own_ts(c):
+def test_the_gateway_entry_itself_keeps_its_own_ts(c):
     folder, pairs = _staged(c, STAGED_JUST_BEFORE)
     _wintools(c, WIN_E, _folder_input(folder, pairs))
     _gateway(c)
@@ -171,14 +171,14 @@ VECTOR = [("a.pf", "aa" * 32), ("b.pf", "bb" * 32), ("sub/c.pf", "cc" * 32)]
 VECTOR_HEX = "a66c8a027f0d0b941b3b182e5226a918c4aba831115bc22f47086b47be3179eb"
 
 
-def test_r5_the_shared_folder_digest_vector():
+def test_the_shared_folder_digest_vector():
     assert file_identity.folder_digest(VECTOR) == VECTOR_HEX
     assert file_identity.folder_digest(list(reversed(VECTOR))) == VECTOR_HEX
 
 
 # CONTROL: a file input to a wintools call (the SRUM shape, staged first,
 # parse_srum.py:136) traces the same on both trees
-def test_r6_a_staged_file_input_traces_full(c):
+def test_a_staged_file_input_traces_full(c):
     db = c.file("evidence/srum/SRUDB.dat", "srum db")
     reg = c.register(db)
     copy = c.file("extractions/srum/host1/SRUDB.dat", "srum db")

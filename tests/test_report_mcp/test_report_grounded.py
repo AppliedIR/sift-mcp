@@ -112,7 +112,7 @@ def _saved(got: dict, case) -> str:
 
 # A probe's shape: synthetic addresses and a domain, no approved
 # record at all
-def test_r1_probe_with_no_approved_record_is_refused_naming_every_value(make):
+def test_probe_with_no_approved_record_is_refused_naming_every_value(make):
     rs, case, tool = make(findings=[_finding("F-tester-001", status="DRAFT")])
     body = (
         "# Incident report\n\n"
@@ -124,7 +124,7 @@ def test_r1_probe_with_no_approved_record_is_refused_naming_every_value(make):
 
 
 # Ids of records that aren't approved, and of a TODO that doesn't exist
-def test_r2_ids_not_approved_or_missing_are_refused_naming_all_four(make):
+def test_ids_not_approved_or_missing_are_refused_naming_all_four(make):
     rs, case, tool = make(
         findings=[_finding("F-tester-001"), _finding("F-tester-002", status="DRAFT")],
         timeline=[_event("T-tester-001", status="REJECTED")],
@@ -144,7 +144,7 @@ def test_r2_ids_not_approved_or_missing_are_refused_naming_all_four(make):
 
 # Ids normalised for case and Unicode hyphens: a DRAFT finding written
 # with U+2011 hyphens is refused; the approved one in lower case is cited
-def test_r2_ids_are_normalised_before_they_are_judged(make):
+def test_ids_are_normalised_before_they_are_judged(make):
     rs, case, tool = make(
         findings=[_finding("F-tester-001"), _finding("F-tester-002", status="DRAFT")]
     )
@@ -170,7 +170,7 @@ def test_r2_ids_are_normalised_before_they_are_judged(make):
     ],
     ids=["full refused", "status with no values saved", "status with a value refused"],
 )
-def test_r3_no_approved_finding_or_event(make, profile, body, outcome):
+def test_no_approved_finding_or_event(make, profile, body, outcome):
     rs, case, tool = make(findings=[_finding("F-tester-001", status="DRAFT")])
     got = tool["save_report"](filename="r.md", content=body, profile=profile)
     if outcome == "saved":
@@ -181,7 +181,7 @@ def test_r3_no_approved_finding_or_event(make, profile, body, outcome):
         _refused(got, case, [outcome])
 
 
-def test_r3_a_profile_that_isnt_one_is_refused(make):
+def test_a_profile_that_isnt_one_is_refused(make):
     rs, case, tool = make(findings=[_finding("F-tester-001")])
     got = tool["save_report"](
         filename="r.md", content="# Report\n\nSee F-tester-001.\n", profile="nonsense"
@@ -189,7 +189,7 @@ def test_r3_a_profile_that_isnt_one_is_refused(make):
     _refused(got, case, ["nonsense"])
 
 
-def test_r3_an_approved_timeline_event_alone_is_enough(make):
+def test_an_approved_timeline_event_alone_is_enough(make):
     rs, case, tool = make(timeline=[_event("T-tester-001")])
     got = tool["save_report"](
         filename="r.md", content="# Timeline\n\nSee T-tester-001.\n", profile="timeline"
@@ -199,7 +199,7 @@ def test_r3_an_approved_timeline_event_alone_is_enough(make):
 
 # One row per real report shape, synthetic values in the same
 # markdown forms; saved, the body byte-identical to what the base writes
-def _r4_case(make):
+def _report_case(make):
     return make(
         findings=[
             _finding(
@@ -225,7 +225,7 @@ def _r4_case(make):
     )
 
 
-def _r4_body(shape: str, head: str) -> str:
+def _report_body(shape: str, head: str) -> str:
     if shape == "full":
         return (
             "# Incident report\n\n"
@@ -265,15 +265,15 @@ SHAPES = ["full", "findings", "timeline", "executive"]  # each a profile
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-def test_r4_real_report_shapes_save_byte_identical(make, shape):
-    rs, case, tool = _r4_case(make)
+def test_real_report_shapes_save_byte_identical(make, shape):
+    rs, case, tool = _report_case(make)
     view = approved_view(case)
     head = next(
         m.group(1)
         for line in verification_block(view)
         if (m := re.match(r"Ledger head .*sha256:([0-9a-f]{64})$", line.strip()))
     )
-    body = _r4_body(shape, head)
+    body = _report_body(shape, head)
     want = rs.defang_iocs(body, rs._report_iocs(case, view)).rstrip("\n")
     got = tool["save_report"](filename=f"{shape}.md", content=body, profile=shape)
     saved = _saved(got, case)
@@ -286,13 +286,13 @@ def test_r4_real_report_shapes_save_byte_identical(make, shape):
 # _sentence_end: [findings], whose only marked path is backticked, saves
 # (the control)
 @pytest.mark.parametrize("shape", ["full", "findings", "timeline"])
-def test_r4b_with_the_old_sentence_end_the_marked_paths_are_refused(
+def test_with_the_old_sentence_end_the_marked_paths_are_refused(
     make, monkeypatch, shape
 ):
-    rs, case, tool = _r4_case(make)
+    rs, case, tool = _report_case(make)
     head = "0" * 64
     monkeypatch.setattr(rs, "_sentence_end", _base_sentence_end)
-    body = _r4_body(shape, head).replace(
+    body = _report_body(shape, head).replace(
         f"\n\nLedger head at the time of writing: sha256:{head}.\n", "\n"
     )
     got = tool["save_report"](filename="r.md", content=body, profile="full")
@@ -303,7 +303,7 @@ def test_r4b_with_the_old_sentence_end_the_marked_paths_are_refused(
 
 
 # A manifest of saved reports by sha256
-def test_r5_a_manifest_of_saved_reports_by_sha256_saves(make):
+def test_a_manifest_of_saved_reports_by_sha256_saves(make):
     rs, case, tool = make(findings=[_finding("F-tester-001")])
     first = tool["save_report"](
         filename="a.md", content="# A\n\nSee F-tester-001.\n", profile="full"
@@ -319,7 +319,7 @@ def test_r5_a_manifest_of_saved_reports_by_sha256_saves(make):
 
 
 # A defanged IOC the record doesn't hold
-def test_r6_a_defanged_value_not_in_the_record_is_refused(make):
+def test_a_defanged_value_not_in_the_record_is_refused(make):
     rs, case, tool = make(findings=[_finding("F-tester-001")])
     body = "# Report\n\nF-tester-001 fetched hxxp://bad[.]example[.]com/x.\n"
     got = tool["save_report"](filename="r.md", content=body, profile="full")
@@ -337,7 +337,7 @@ def test_r6_a_defanged_value_not_in_the_record_is_refused(make):
     ],
     ids=["paragraph without the TODO id refused", "paragraph citing the TODO saved"],
 )  # fmt: skip
-def test_r6b_a_todo_value_needs_its_id_in_the_paragraph(make, body, outcome):
+def test_a_todo_value_needs_its_id_in_the_paragraph(make, body, outcome):
     rs, case, tool = make(
         findings=[_finding("F-tester-001")],
         todos=[_todo("TODO-tester-001", "check the logs of 198.51.100.44")],
@@ -350,7 +350,7 @@ def test_r6b_a_todo_value_needs_its_id_in_the_paragraph(make, body, outcome):
 
 
 # Values match as tokens, never as substrings
-def test_r6c_an_address_inside_a_longer_one_is_not_grounded(make):
+def test_an_address_inside_a_longer_one_is_not_grounded(make):
     rs, case, tool = make(
         findings=[_finding("F-tester-001", observation="beacon to 10.0.0.10")]
     )
@@ -362,8 +362,8 @@ def test_r6c_an_address_inside_a_longer_one_is_not_grounded(make):
 
 # A value only an evidence description holds is not
 # grounded; the registry's paths and sha256s are
-def test_r6_an_evidence_description_is_not_a_source(make):
-    rs, case, tool = _r4_case(make)
+def test_an_evidence_description_is_not_a_source(make):
+    rs, case, tool = _report_case(make)
     body = f"# Report\n\nF-tester-001; triage {SHA_EVIDENCE} of 10.99.99.99.\n"
     got = tool["save_report"](filename="r.md", content=body, profile="full")
     error = _refused(got, case, ["10.99.99.99"])
@@ -391,7 +391,7 @@ def test_save_report_records_the_saved_files_sha256(make):
 # A file written into reports/ by hand has no save record; a save_report
 # file and a `vhir report --save` file (its audit entry as vhir-cli writes it) are
 # unchanged
-def test_r7b_list_reports_marks_only_a_file_no_writer_recorded(make):
+def test_list_reports_marks_only_a_file_no_writer_recorded(make):
     rs, case, tool = make(findings=[_finding("F-tester-001")])
     _saved(
         tool["save_report"](
