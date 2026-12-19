@@ -42,13 +42,14 @@ def test_a_listing_of_two_names_shown_alike_says_so(case):  # noqa: F811
     assert holds(texts, SHOWN)
 
 
-@pytest.mark.parametrize("budget", ["10240", "4"], ids=["as text", "as a preview"])
+@pytest.mark.parametrize("budget", ["10240", "10"], ids=["as text", "as a preview"])
 def test_a_reply_naming_the_byte_says_so_once(case, monkeypatch, budget):  # noqa: F811
     """Its output sent as text or, past the reply budget, as a preview."""
     monkeypatch.setenv("SIFT_RESPONSE_BUDGET", budget)
     d = case / "evidence" / "one"
     d.mkdir()
     (d / "a\udcff.db").write_bytes(b"BYTE")  # a\xff.db on disk
+    (d / "b-past-the-budget.db").write_bytes(b"")
     texts = reply(create_server(), "run_command", command=["ls", str(d)], purpose="t")
     assert holds(texts, SHOWN)
     assert noted(texts) == 1

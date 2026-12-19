@@ -1,5 +1,6 @@
 """Tests for sift_mcp.tools.generic — denylist-protected execution."""
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -275,6 +276,39 @@ class TestOutputParsing:
             out = run_command(["sometool", "--flag"])
         assert out["stdout"] is None
         assert out["_parsed"] is not None
+
+    @pytest.mark.parametrize(
+        "output_format, first",
+        [("text", "\x00" * 300_000), ("json", '{"a": "' + "x" * 300_000 + '"}')],
+    )
+    def test_one_long_first_record_stays_in_the_budget(
+        self, monkeypatch, output_format, first
+    ):
+        """Output that starts with one very long line, or is one JSON object:
+        the reply holds its start only and says so."""
+        from sift_mcp.catalog import ToolDefinition
+
+        monkeypatch.setenv("SIFT_RESPONSE_BUDGET", "1000")
+        td = ToolDefinition(
+            name="sometool",
+            binary="sometool",
+            category="test",
+            output_format=output_format,
+        )
+        with (
+            patch(
+                "sift_mcp.tools.generic.find_binary", return_value="/usr/bin/sometool"
+            ),
+            patch(
+                "sift_mcp.tools.generic.execute", return_value=self._mock_exec(first)
+            ),
+            patch("sift_mcp.tools.generic.get_tool_def", return_value=td),
+        ):
+            out = run_command(["sometool", "--flag"])
+        assert out["stdout"] is None
+        assert out["_parsed"]["truncated"] is True
+        assert "first 1000 bytes" in out["_parsed"]["cut_note"]
+        assert len(json.dumps(out)) < 8000
 
 
 class TestPreviewLinesCapsJson:

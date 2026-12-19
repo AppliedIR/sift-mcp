@@ -161,16 +161,16 @@ def test_output_just_over_the_limit_in_a_case_is_kept_whole_with_its_head_held(
     _point(home, a)
     monkeypatch.setenv("SIFT_MAX_OUTPUT", "20000")
     r = _run(tmp_path, "import sys; sys.stdout.write('x' * 20100)\n")
-    # the preview's own flag stays: it holds every line of the head
-    assert r["data"]["truncated"] is False and "truncated" not in _summary(a)
+    # the preview is cut, inside its one line, and says so; the output isn't
+    assert r["data"]["truncated"] is True and "truncated" not in _summary(a)
+    assert "first 10240 bytes" in r["data"]["cut_note"]
     assert _summary(a)["held_bytes"] == 20000 and _summary(a)["stdout_bytes"] == 20100
 
 
 def test_output_just_over_the_limit_is_marked_cut_with_no_case(
     tmp_path, home, monkeypatch
 ):
-    # one 20,100-byte line: the preview holds all of what was read, so only
-    # the size limit says it's cut
+    # with no case nothing past the limit is kept: the run's entry says so too
     a = _no_case(tmp_path, home, monkeypatch)
     monkeypatch.setenv("SIFT_MAX_OUTPUT", "20000")
     r = _run(tmp_path, "import sys; sys.stdout.write('x' * 20100)\n")

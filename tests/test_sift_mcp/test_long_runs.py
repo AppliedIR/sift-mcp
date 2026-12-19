@@ -619,7 +619,8 @@ UNSHAPED = "the output couldn't be shaped: RecursionError"
 
 def deep_json(tmp_path: Path, then: str) -> list[str]:
     """A tool that prints one JSON array nested past any parser's depth,
-    then runs ``then``. Its output is shaped as JSON, over SHAPE_BUDGET."""
+    then runs ``then``. Its output is over SHAPE_BUDGET, and shaping it
+    fails (shaped_as_json)."""
     return tool(
         tmp_path,
         f"import sys, time\nprint('[' * 100000 + ']' * 100000, flush=True)\n{then}\n",
@@ -627,13 +628,20 @@ def deep_json(tmp_path: Path, then: str) -> list[str]:
 
 
 def shaped_as_json(monkeypatch) -> None:
+    """Every tool's output is shaped as JSON, and shaping it raises."""
+    from sift_common.parsers import json_parser
     from sift_mcp.catalog import ToolDefinition
     from sift_mcp.tools import generic
 
     td = ToolDefinition(
         name="jsontool", binary="jsontool", category="test", output_format="json"
     )
+
+    def too_deep(text, **kwargs):
+        raise RecursionError("nested too deep")
+
     monkeypatch.setattr(generic, "get_tool_def", lambda binary: td)
+    monkeypatch.setattr(json_parser, "parse_jsonl", too_deep)
     monkeypatch.setenv("SIFT_RESPONSE_BUDGET", str(SHAPE_BUDGET))
 
 

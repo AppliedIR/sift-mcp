@@ -8,6 +8,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from sift_common.parsers.cut import cut_record
+
 logger = logging.getLogger(__name__)
 
 
@@ -19,7 +21,9 @@ def parse_csv(
     Args:
         text: Raw CSV text.
         max_rows: Maximum rows to return (secondary safety limit).
-        byte_budget: If > 0, fill complete rows until budget exhausted.
+        byte_budget: If > 0, fill complete rows until budget exhausted. A
+            header or first row over it is given as {"_raw": the start of its
+            text}, and "cut_note" says so.
 
     Returns:
         {"rows": [...], "total_rows": int, "truncated": bool, "columns": [...]}
@@ -34,7 +38,8 @@ def parse_csv(
             "preview_bytes": 0,
         }
 
-    reader = csv.DictReader(io.StringIO(text))
+    source = io.StringIO(text)
+    reader = csv.DictReader(source)
 
     if reader.fieldnames is None:
         logger.warning("CSV has no header row; returning empty result")
@@ -47,15 +52,33 @@ def parse_csv(
             "preview_bytes": 0,
         }
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     used_bytes = 0
     budget_hit = False
+    cut_note = ""
+    columns = list(reader.fieldnames)
+    start = source.tell()  # the end of the header: the reader takes whole lines
+    if byte_budget and len(text[:start].encode("utf-8")) > byte_budget:
+        raw, used_bytes, cut_note = cut_record(
+            text[:start], byte_budget, "the header row"
+        )
+        rows.append({"_raw": raw})
+        columns = ["_raw"]
+        budget_hit = True
     try:
-        for row in reader:
+        for row in () if budget_hit else reader:
             if max_rows and len(rows) >= max_rows:
                 break
             row_dict = dict(row)
             if byte_budget:
+                row_text = "" if rows else text[start : source.tell()].strip("\r\n")
+                if len(row_text.encode("utf-8")) > byte_budget:
+                    raw, used_bytes, cut_note = cut_record(
+                        row_text, byte_budget, "the first row"
+                    )
+                    rows.append({"_raw": raw})
+                    budget_hit = True
+                    break
                 row_bytes = (
                     sum(len(str(v).encode("utf-8")) for v in row_dict.values())
                     + len(row_dict) * 4
@@ -87,15 +110,17 @@ def parse_csv(
         except csv.Error as e:
             logger.warning("CSV error while counting remaining rows: %s", e)
 
-    columns = list(rows[0].keys()) if rows else (reader.fieldnames or [])
+    if rows and not cut_note:
+        columns = list(rows[0].keys())
 
     return {
         "rows": rows,
         "total_rows": total,
         "preview_rows": len(rows),
         "preview_bytes": used_bytes,
-        "truncated": total > len(rows),
-        "columns": list(columns),
+        "truncated": bool(cut_note) or total > len(rows),
+        "columns": columns,
+        **({"cut_note": cut_note} if cut_note else {}),
     }
 
 
