@@ -130,13 +130,13 @@ class _Served:
 
 
 class _BearerOnly:
-    """Refuse any request whose bearer token isn't ``token``."""
+    """Refuse any request whose bearer token isn't ``token``; /health needs none."""
 
     def __init__(self, app, token: str):
         self.app, self.token = app, token
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
+        if scope["type"] == "http" and scope["path"] != "/health":
             auth = dict(scope.get("headers") or []).get(b"authorization", b"")
             if auth.decode("latin-1") != f"Bearer {self.token}":
                 await JSONResponse({"error": "bad token"}, 401)(scope, receive, send)
@@ -153,6 +153,7 @@ class Remote:
         self.sock: socket.socket | None = _socket()
         self.port = self.sock.getsockname()[1]
         self.served: _Served | None = None
+        self.health = None  # the handler of /health; None: no such route
 
     @property
     def url(self) -> str:
@@ -178,6 +179,8 @@ class Remote:
             return JSONResponse({"status": "activated"})
 
         app.router.routes.append(Route("/cases/activate", activate, methods=["POST"]))
+        if self.health is not None:
+            app.router.routes.append(Route("/health", self.health, methods=["GET"]))
         return _BearerOnly(app, self.token)
 
     def start(self) -> Remote:

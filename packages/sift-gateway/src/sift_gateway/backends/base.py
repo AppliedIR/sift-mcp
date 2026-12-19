@@ -114,6 +114,7 @@ class MCPBackend(ABC):
         """Return health status for this backend.
 
         Returns:
-            Dict with at least {"status": "ok"|"error", ...}
+            Dict with at least {"status": "ok"|"degraded"|"error"|"stopped", ...}.
+            "degraded": it runs and answers calls, with the problem in "error"
         """
         ...

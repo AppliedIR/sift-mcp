@@ -1,12 +1,13 @@
 """HTTP-based MCP backend — connects to a remote MCP server via Streamable HTTP transport."""
 
 import asyncio
+import json
 import logging
 import os
 import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import sift_common
 from anyio import BrokenResourceError, ClosedResourceError
@@ -34,6 +35,11 @@ _STOP_TIMEOUT = 15
 _CONNECT_TIMEOUT = 5.0
 # A ping before each call, and for health
 _PING_TIMEOUT = 3.0
+# wintools' own /health, read after a ping that answered: the ping and this
+# stay under the gateway's 10 s for one backend's check
+_REMOTE_HEALTH_TIMEOUT = 3.0
+_REMOTE_HEALTH_BYTES = 64 * 1024
+_REMOTE_TEXT_CHARS = 300
 
 
 def _chain(exc: BaseException):
@@ -472,19 +478,68 @@ class HttpMCPBackend(MCPBackend):
 
     async def health_check(self) -> dict:
         """A ping, not the cached tool list: a remote that stopped answering
-        is an error even while its tools are still cached."""
+        is an error even while its tools are still cached. wintools that
+        answers but can't use the case's share is "degraded", not an error:
+        it runs, and calls still go to it."""
         why = await self._alive()
         if why is None:
-            return {
+            health = {
                 "status": "ok",
                 "type": "http",
                 "tools": len(self._tools_cache or []),
             }
+            if self.name == "wintools-mcp" and (share := await self._share_problem()):
+                health["status"] = "degraded"
+                # as its last call found it: a fault mended since shows until the next
+                health["error"] = (
+                    f"answers, but couldn't use the case share at its last try: {share}"
+                )
+            return health
         if not self._started and self.last_error is None:
             return {"status": "stopped", "type": "http"}
         if TOKEN_REFUSED not in why:
             why = f"unreachable: {why}"
         return {"status": "error", "type": "http", "error": why}
+
+    async def _share_problem(self) -> str:
+        """What wintools' own /health says is wrong with the case's share, on
+        one line ("" when nothing is, when it doesn't say, or when /health
+        can't be read: the ping answered). It loses its audit then, and says
+        so only there."""
+        try:
+            body = await asyncio.wait_for(
+                self._remote_health(), timeout=_REMOTE_HEALTH_TIMEOUT
+            )
+            text = json.loads(body).get("evidence_share")
+        except Exception as exc:  # noqa: BLE001 - never worse than the ping
+            logger.debug("%s: /health not read: %s", self.name, type(exc).__name__)
+            return ""
+        if not isinstance(text, str):
+            return ""
+        # the remote's text: no control characters
+        text = "".join(c if c.isprintable() else " " for c in text)
+        return " ".join(text.split())[:_REMOTE_TEXT_CHARS]
+
+    async def _remote_health(self) -> bytes:
+        """The body of the remote's /health, read as sent and only so far.
+        It needs no token, so none is sent."""
+        url = urlsplit(self.config["url"])._replace(
+            path="/health", query="", fragment=""
+        )
+        # no compressed answer: a small one could unpack to any size
+        client = self.client_factory()(headers={"Accept-Encoding": "identity"})
+        async with (
+            client,
+            client.stream("GET", url.geturl(), follow_redirects=False) as resp,
+        ):
+            if resp.status_code != 200:
+                raise ValueError(f"HTTP {resp.status_code}")
+            body = b""
+            async for chunk in resp.aiter_raw():
+                body += chunk
+                if len(body) > _REMOTE_HEALTH_BYTES:
+                    raise ValueError("too large")
+            return body
 
 
 class _StartFailed(Exception):

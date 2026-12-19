@@ -31,7 +31,9 @@ async def health_endpoint(request: Request) -> JSONResponse:
         }
 
     The top-level status is "starting" while any backend is in the boot
-    start, else "ok" when every backend is, else "degraded".
+    start, else "ok" when every backend is, else "degraded". A backend's is
+    "ok", "degraded" (it runs and answers calls, but not everything works:
+    "error" says what), "starting", "stopped" or "error".
     """
     gateway = request.app.state.gateway
 
