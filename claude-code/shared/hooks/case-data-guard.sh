@@ -124,6 +124,7 @@ def refused(why, payload=None):
             "session_id": str(p.get("session_id", "")),
             "tool_use_id": str(p.get("tool_use_id", "")),
         }
+        os.umask(0o027)  # a new file is 0640 whatever the umask
         with open(os.path.join(audit, "claude-code.jsonl"), "a") as f:
             f.write(json.dumps(entry) + "\n")
     except Exception:

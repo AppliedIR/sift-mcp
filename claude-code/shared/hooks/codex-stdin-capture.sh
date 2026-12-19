@@ -104,8 +104,10 @@ try:
                 entry["outside_case"] = True
             out.append(json.dumps(entry))
     if out:
+        old = os.umask(0o027)  # a new file is 0640 whatever the umask
         with open(path, "a") as f:
             f.write("\n".join(out) + "\n")
+        os.umask(old)
         done = json.loads(out[-1])["transcript_line"]
     if done > stored:  # recorded now, or before the cursor was kept: keep it
         os.makedirs(cursors, mode=0o700, exist_ok=True)

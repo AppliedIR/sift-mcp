@@ -256,8 +256,12 @@ def build_line(p, event, tool, ti, kind, case_dir):
     return e, route
 
 
-def append(path, line, mode=0o666):
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
+def append(path, line, mode=0o640):
+    old = os.umask(0)  # a new file has this mode whatever the umask
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
+    finally:
+        os.umask(old)
     try:
         data = utf8(json.dumps(line) + "\n")
         while data:

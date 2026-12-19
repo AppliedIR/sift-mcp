@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sift_common.case_files import open_case_file, replacement_mode
+
 OBSERVATIONS = "host-observations.jsonl"
 DECISIONS = "host-decisions.jsonl"
 OPS = "host-ops.json"
@@ -151,11 +153,12 @@ def ensure_host_files(case_dir: str | os.PathLike) -> None:
     """
     root = Path(case_dir)
     for name in (*HOST_FILES, CASE_LOCK):
-        mode = 0o666 if name == CASE_LOCK else 0o644
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         try:
-            fd = os.open(
-                root / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode
-            )
+            if name == CASE_LOCK:
+                fd = os.open(root / name, flags, 0o666)
+            else:
+                fd = open_case_file(root / name, flags)
         except FileExistsError:
             continue
         try:
@@ -163,7 +166,7 @@ def ensure_host_files(case_dir: str | os.PathLike) -> None:
                 # A root-run ingest may create it; the examiner's processes
                 # must still be able to open it.
                 with contextlib.suppress(OSError):
-                    os.fchmod(fd, mode)
+                    os.fchmod(fd, 0o666)
         finally:
             os.close(fd)
 
@@ -1511,13 +1514,14 @@ def record_op(
 
 def replace_document(root: Path, name: str, doc) -> None:
     """Write the case document `name` whole and replace it at once, so a
-    reader sees it before or after, never in part. The caller holds the log
-    lock."""
+    reader sees it before or after, never in part. One the share can read
+    keeps its mode. The caller holds the log lock."""
     data = json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=1).encode("utf-8")
     tmp = root / f".{name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         try:
+            replacement_mode(fd, root / name)
             if os.write(fd, data) != len(data):
                 raise HostLogError(f"{name}: short write")
             os.fsync(fd)

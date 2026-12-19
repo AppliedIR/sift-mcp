@@ -21,6 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sift_common.case_files import open_case_file
+
 logger = logging.getLogger(__name__)
 
 _EXAMINER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
@@ -407,8 +409,8 @@ class AuditWriter:
             log_file = audit_dir / f"{self.mcp_name}.jsonl"
             # Non-blocking, and only into a regular file: a FIFO there would
             # wait for a reader, or hand the entry to one
-            fd = os.open(
-                log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o666
+            fd = open_case_file(
+                log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK
             )
             try:  # the descriptor is closed on any failure before fdopen owns it
                 if not stat.S_ISREG(os.fstat(fd).st_mode):

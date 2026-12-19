@@ -26,6 +26,7 @@ from sift_common import file_identity as fi
 from sift_common import ioc_types
 from sift_common import provenance as pv
 from sift_common.audit import CaseResolution, failed_resolution
+from sift_common.case_files import open_case_file, replacement_mode
 
 from forensic_mcp.audit import resolve_examiner
 from forensic_mcp.discipline.validation import (
@@ -38,12 +39,14 @@ logger = logging.getLogger(__name__)
 
 
 def _atomic_write(path: Path, content: str) -> None:
-    """Write file atomically via temp file + rename to prevent data loss on crash."""
+    """Write a case file atomically via temp file + rename to prevent data loss
+    on crash. Its group can read it (replacement_mode)."""
     fd, tmp_path = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
             f.write(content)
             f.flush()
+            replacement_mode(f.fileno(), path)
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
     except BaseException:
@@ -1154,7 +1157,9 @@ class CaseManager:
             entry["command"] = command
 
         try:
-            with open(case_dir / "actions.jsonl", "a", encoding="utf-8") as f:
+            with open(
+                case_dir / "actions.jsonl", "a", encoding="utf-8", opener=open_case_file
+            ) as f:
                 f.write(json.dumps(entry) + "\n")
                 f.flush()
                 os.fsync(f.fileno())

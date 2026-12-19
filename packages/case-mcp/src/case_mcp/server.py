@@ -25,6 +25,7 @@ from sift_common.audit import (
     named_case,
     resolve_examiner,
 )
+from sift_common.case_files import open_case_file
 from sift_common.host_identity import HostLogError, ensure_case_uuid
 from sift_common.instructions import CASE_MCP as _INSTRUCTIONS
 from sift_common.oplog import log_lookup, setup_logging
@@ -725,7 +726,12 @@ def create_server() -> FastMCP:
                 entry["command"] = command
 
             try:
-                with open(case_dir / "actions.jsonl", "a", encoding="utf-8") as f:
+                with open(
+                    case_dir / "actions.jsonl",
+                    "a",
+                    encoding="utf-8",
+                    opener=open_case_file,
+                ) as f:
                     f.write(json.dumps(entry) + "\n")
                     f.flush()
                     os.fsync(f.fileno())

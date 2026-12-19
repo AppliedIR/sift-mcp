@@ -15,6 +15,8 @@ import json
 import logging
 import os
 
+from sift_common.case_files import open_case_file
+
 logger = logging.getLogger(__name__)
 
 _ALIASES = {"threatintel-mcp": "opencti-mcp"}
@@ -75,7 +77,7 @@ def record(audit, backend_name: str, backend, tool: str, arguments: dict, result
         os.makedirs(folder)
         data = _raw(result)
         path = os.path.join(folder, "response.json")
-        with open(path, "xb") as f:
+        with open(path, "xb", opener=open_case_file) as f:
             f.write(data)
         source = _ALIASES.get(backend_name, backend_name)
         return audit.log(

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from sift_common import NOTE, visible_surrogates
+from sift_common.case_files import open_case_file
 
 from sift_mcp.config import get_config, resolve_case_dir
 from sift_mcp.exceptions import (
@@ -138,7 +139,9 @@ class _Sink:
                         return self._stop("disk floor")
                     self._check_at = (self.written // _FLOOR_STEP + 1) * _FLOOR_STEP
                 if self._f is None:
-                    self._f = open(self.path, "xb", buffering=0)  # noqa: SIM115
+                    self._f = open(  # noqa: SIM115
+                        self.path, "xb", buffering=0, opener=open_case_file
+                    )
                 room = max(self.cap - self.written, 0)
                 over = len(data) > room  # past the cap: written up to it, then stopped
                 view = memoryview(data)[:room]
@@ -662,7 +665,7 @@ def _save_output(
     if stdout:
         try:
             stdout_path = out_dir / f"{prefix}_stdout.txt"
-            with open(stdout_path, "xb") as f:
+            with open(stdout_path, "xb", opener=open_case_file) as f:
                 f.write(stdout)
                 f.flush()
                 os.fsync(f.fileno())
@@ -674,7 +677,7 @@ def _save_output(
     if stderr:
         try:
             stderr_path = out_dir / f"{prefix}_stderr.txt"
-            with open(stderr_path, "xb") as f:
+            with open(stderr_path, "xb", opener=open_case_file) as f:
                 f.write(stderr)
                 f.flush()
                 os.fsync(f.fileno())

@@ -27,6 +27,7 @@ from sift_common.audit import (
     failed_resolution,
     is_case,
 )
+from sift_common.case_files import replacement_mode
 from sift_common.defang import refang
 from sift_common.host_identity import HostLogError, update_case_meta
 from sift_common.instructions import REPORT_MCP as _INSTRUCTIONS
@@ -296,12 +297,14 @@ def _audit_case_dir() -> Path | CaseResolution | None:
 
 
 def _atomic_write(path: Path, content: str) -> None:
-    """Write file atomically via temp file + rename."""
+    """Write a case file atomically via temp file + rename. Its group can read
+    it (replacement_mode)."""
     fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
             f.write(content)
             f.flush()
+            replacement_mode(f.fileno(), path)
             os.fsync(f.fileno())
         os.replace(tmp_path, str(path))
     except BaseException:
