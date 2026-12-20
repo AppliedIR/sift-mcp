@@ -123,9 +123,11 @@ def mnt_id(realpath: str) -> int | None:
 
 SYS_BLOCK = "/sys/class/block"
 PROC = "/proc"
-# Filesystems that are storage of their own (a share, memory): a file on one
-# is that file, not a decoded image
+# Filesystems that are storage of their own (a share, a virtual machine's shared
+# folder, memory): a file on one is that file, not a decoded image. Never one
+# that shows another folder (overlay, mergerfs, bindfs): that can be an image's
 _STORAGE = frozenset({"nfs", "nfs4", "cifs", "smb3", "9p", "virtiofs", "fuse.sshfs",
+                      "fuse.rclone", "fuse.vmhgfs-fuse", "vmhgfs", "vboxsf", "prl_fs",
                       "tmpfs", "ramfs"})  # fmt: skip
 # FUSE image tools: each serves a stream decoded from the image its command
 # line names. Mounted as fuse.<tool>, or (libfuse 2) as fuse from /dev/fuse
@@ -138,18 +140,29 @@ _FLAGS = {"qemu-nbd": {"-r", "--read-only", "-s", "--snapshot", "-n", "--nocache
 _NO_VALUE = {"-h", "-v", "-V"}
 
 
-def source_files(mid: int, _depth: int = 0) -> list[str] | None:
-    """The real paths of the files at the bottom of mount ``mid``, followed
-    down through loop devices (their backing file), nbd devices and FUSE
-    image tools (the image their serving process names), device-mapper (its
-    slaves) and files inside other such mounts. [] when the mount stands on
-    storage of its own (a disk, a share, memory); None when a layer can't
-    be followed (an unknown FUSE type, a process or file that can't be read)."""
+def source_files(mid: int) -> list[str] | None:
+    """The real paths of the files at the bottom of mount ``mid``: the last of
+    each of its ``source_chains``; [] and None as there."""
+    chains = source_chains(mid)
+    return None if chains is None else list(dict.fromkeys(c[-1] for c in chains))
+
+
+def source_chains(mid: int, _above: tuple = ()) -> list[list[str]] | None:
+    """The files mount ``mid`` stands on, as real paths: for each file at the
+    bottom, the chain of files down to it, nearest first (an E01, then the
+    container file its folder is mounted from). Followed through loop devices
+    (their backing file), nbd devices and FUSE image tools (the image their
+    serving process names), device-mapper (its slaves) and files inside other
+    such mounts; a stream an image tool decodes (ewf1, bde1) isn't a file of
+    the chain. [] when the mount stands on storage of its own (a disk, a share,
+    memory); None when a layer can't be followed (an unknown FUSE type, a
+    process or file that can't be read)."""
     row = next(((p, t, s) for m, p, t, s in mount_table() if m == mid), None)
-    if row is None or _depth > 8:
+    if row is None or len(_above) > 8:
         return None
+    above = (*_above, mid)
     point, fstype, source = row
-    if fstype in _STORAGE:
+    if fstype in _STORAGE or (fstype == "zfs" and _pool(source) == _root_pool()):
         return []
     if source == "/dev/fuse" or not source.startswith("/"):  # names no source
         named = fstype[5:] if fstype.startswith("fuse.") else ""
@@ -161,13 +174,24 @@ def source_files(mid: int, _depth: int = 0) -> list[str] | None:
             else set()
         )
         for pid in (p for p in _listdir(PROC) if p.isdigit()):
-            if (found := _served(pid, tools, point, _depth)) != "other":
+            if (found := _served(pid, tools, point, above)) != "other":
                 return found
         return None
     if source.startswith("/dev/"):
-        return _device(os.path.basename(os.path.realpath(source)), _depth)
+        return _device(os.path.basename(os.path.realpath(source)), above)
     # a FUSE driver on an image file (ntfs-3g on bde1)
-    return _file(source, _depth) if os.path.isfile(source) else None
+    return _file(source, above) if os.path.isfile(source) else None
+
+
+def _pool(dataset: str) -> str:
+    return dataset.split("/")[0]
+
+
+def _root_pool() -> str | None:
+    """The ZFS pool the system runs from. Another pool can be one imported
+    from an image, and its mounts don't say."""
+    root = next(((t, s) for _, p, t, s in mount_table() if p == "/"), ("", ""))
+    return _pool(root[1]) if root[0] == "zfs" else None
 
 
 def _listdir(path: str) -> list[str]:
@@ -184,7 +208,7 @@ def _read(path: str) -> str | None:
         return None
 
 
-def _device(name: str, depth: int) -> list[str] | None:
+def _device(name: str, above: tuple) -> list[list[str]] | None:
     sysd = os.path.join(SYS_BLOCK, name)
     if os.path.exists(os.path.join(sysd, "partition")):  # its whole device's
         sysd = os.path.dirname(os.path.realpath(sysd))
@@ -192,28 +216,42 @@ def _device(name: str, depth: int) -> list[str] | None:
     backing = _read(os.path.join(sysd, "loop", "backing_file"))
     if backing is not None:
         backing = backing.rstrip("\n")
-        return None if backing.endswith(" (deleted)") else _file(backing, depth)
+        return None if backing.endswith(" (deleted)") else _file(backing, above)
     if name.startswith("nbd"):
         pid = (_read(os.path.join(sysd, "pid")) or "").strip()
-        found = _served(pid, {"qemu-nbd"}, "/dev/" + name, depth) if pid else None
+        found = _served(pid, {"qemu-nbd"}, "/dev/" + name, above) if pid else None
         return None if found == "other" else found
     slaves = _listdir(os.path.join(sysd, "slaves"))
     if slaves:  # device-mapper (LUKS, LVM): every device it is built on
-        below = [_device(s, depth + 1) for s in slaves]
-        return None if None in below else list(dict.fromkeys(sum(below, [])))
+        below = [_device(s, above) for s in slaves]
+        return None if None in below else _unique(sum(below, []))
     return [] if os.path.isdir(sysd) else None  # a disk; None: no such device
 
 
-def _file(path: str, depth: int) -> list[str] | None:
-    """A file's bottom: itself on storage of its own, else its mount's."""
+def _unique(chains: list[list[str]]) -> list[list[str]]:
+    return [c for i, c in enumerate(chains) if c not in chains[:i]]
+
+
+def _file(path: str, above: tuple) -> list[list[str]] | None:
+    """A file's chains: itself, then those of the mount holding it. A stream
+    an image tool decodes stands for the image it comes from. ``above`` are the
+    mounts followed down to here: a file at a path one of them covers is an
+    image mounted over its own folder, and what holds it can't be seen."""
     real = os.path.realpath(path)
     held = mnt_id(real)
-    below = None if held is None else source_files(held, depth + 1)
-    return below if below is None or below else [real]
+    if held in above:
+        return [[real]]
+    below = None if held is None else source_chains(held, above)
+    if below is None:
+        return None
+    if not below:
+        return [[real]]
+    fstype, source = next((t, s) for m, _p, t, s in mount_table() if m == held)
+    return below if _image_tool_mount(fstype, source) else [[real, *c] for c in below]
 
 
-def _served(pid: str, tools, serves: str, depth: int):
-    """The files process ``pid`` serves ``serves`` from, when it is one of
+def _served(pid: str, tools, serves: str, above: tuple):
+    """The chains of the files process ``pid`` serves ``serves`` from, when it is one of
     ``tools`` with ``serves`` on its command line; "other" when it isn't."""
     argv = (_read(os.path.join(PROC, pid, "cmdline")) or "").split("\0")[:-1]
     tool = os.path.basename(argv[0]) if argv else ""
@@ -232,7 +270,7 @@ def _served(pid: str, tools, serves: str, depth: int):
     if serves not in real + eq:
         return "other"
     flags = _FLAGS.get(tool, _NO_VALUE)
-    out: list[str] | None = None  # None until it names a file or device
+    out: list[list[str]] | None = None  # None until it names a file or device
     for i, a in enumerate(args):
         prev = args[i - 1] if i else ""
         value = prev.startswith("-") and "=" not in prev and prev not in flags
@@ -241,12 +279,12 @@ def _served(pid: str, tools, serves: str, depth: int):
         if real[i] is None:
             return None  # relative, and the process's folder can't be read
         if os.path.isfile(real[i]) or real[i].startswith("/dev/"):
-            below = (_device(os.path.basename(real[i]), depth + 1)
-                     if real[i].startswith("/dev/") else _file(real[i], depth))  # fmt: skip
+            below = (_device(os.path.basename(real[i]), above)
+                     if real[i].startswith("/dev/") else _file(real[i], above))  # fmt: skip
             if below is None:
                 return None
             out = (out or []) + below
-    return None if out is None else list(dict.fromkeys(out))
+    return None if out is None else _unique(out)
 
 
 def place(path) -> dict:

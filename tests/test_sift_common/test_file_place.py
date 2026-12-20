@@ -244,3 +244,88 @@ def test_a_layer_that_cant_be_followed_gives_none(tmp_path, monkeypatch):
     )  # fmt: skip
     got = [file_place.source_files(m) for m in (50, 51, 52, 53, 54, 55, 56, 99)]
     assert got == [None] * 8
+
+
+def test_an_image_on_a_mounted_container_file_is_in_the_chain(tmp_path, monkeypatch):
+    """The container is the bottom, but the image is a source of the mount too,
+    also when its stream is what the mount was made from."""
+    (vault, e01) = _files(tmp_path, "vault.img", "evidence/H.E01")
+    ewf = tmp_path / "case" / "mnt" / "ewf"
+    ewf.mkdir(parents=True)
+    (ewf / "ewf1").write_bytes(b"raw")
+    rows = [
+        f"50 22 7:1 / {tmp_path}/case/evidence rw - ext4 /dev/loop1 rw\n",
+        f"51 22 0:51 / {ewf} ro - fuse /dev/fuse ro\n",
+        f"52 22 0:52 / {tmp_path}/case/mnt/p1 ro - fuse {ewf}/ewf1 ro\n",
+    ]
+    _layers(
+        tmp_path,
+        monkeypatch,
+        rows,
+        {"loop1": {"loop/backing_file": vault + "\n"}},
+        [("700", ["ewfmount", e01, str(ewf)], None)],
+    )
+    assert file_place.source_chains(50) == [[vault]]
+    assert file_place.source_chains(51) == [[e01, vault]]
+    assert file_place.source_chains(52) == [[e01, vault]]
+    assert file_place.source_files(52) == [vault]
+
+
+def test_two_devices_under_one_volume_keep_a_chain_each(tmp_path, monkeypatch):
+    (a, b) = _files(tmp_path, "evidence/a.img", "work/b.img")
+    _layers(
+        tmp_path,
+        monkeypatch,
+        [f"50 22 253:0 / {tmp_path}/x ro - ext4 /dev/dm-0 ro\n"],
+        {
+            "loop1": {"loop/backing_file": a},
+            "loop2": {"loop/backing_file": b},
+            "dm-0": {"slaves/loop1": "", "slaves/loop2": ""},
+        },
+    )
+    assert file_place.source_chains(50) == [[a], [b]]
+
+
+@pytest.mark.parametrize(
+    "row",
+    ["fuse.vmhgfs-fuse vmhgfs-fuse", "vboxsf cases", "prl_fs cases", "fuse.rclone r:x"],
+)
+def test_a_shared_folder_stands_on_its_own(tmp_path, monkeypatch, row):
+    _layers(tmp_path, monkeypatch, [f"50 22 0:50 / {tmp_path}/a rw - {row} rw\n"])
+    assert file_place.source_chains(50) == []
+
+
+@pytest.mark.parametrize(
+    "row", ["fuse.mergerfs a:b", "overlay overlay", "fuse.bindfs /"]
+)
+def test_a_filesystem_that_shows_another_folder_cant_be_traced(
+    tmp_path, monkeypatch, row
+):
+    _layers(tmp_path, monkeypatch, [f"50 22 0:50 / {tmp_path}/a rw - {row} rw\n"])
+    assert file_place.source_chains(50) is None
+
+
+def test_only_the_zfs_pool_the_system_runs_from_is_storage(tmp_path, monkeypatch):
+    """Another pool can be one imported from an image."""
+    rows = [
+        f"50 22 0:50 / {tmp_path}/a rw - zfs rpool/cases rw\n",
+        f"51 22 0:51 / {tmp_path}/b rw - zfs seized/data rw\n",
+    ]
+    _layers(tmp_path, monkeypatch, rows)
+    assert file_place.source_chains(50) is None
+    _info(
+        tmp_path, monkeypatch, "22 1 0:22 / / rw - zfs rpool/ROOT rw\n" + "".join(rows)
+    )
+    assert file_place.source_chains(50) == []
+    assert file_place.source_chains(51) is None
+
+
+def test_an_image_mounted_over_its_own_folder_is_its_source(tmp_path, monkeypatch):
+    (img,) = _files(tmp_path, "evidence/disk.raw")
+    _layers(
+        tmp_path,
+        monkeypatch,
+        [f"50 22 7:1 / {tmp_path}/case/evidence ro - ext4 /dev/loop1 ro\n"],
+        {"loop1": {"loop/backing_file": img}},
+    )
+    assert file_place.source_chains(50) == [[img]]

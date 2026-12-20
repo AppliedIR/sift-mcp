@@ -123,6 +123,7 @@ def test_a_mount_records_its_image_and_the_point_it_mounted(case, sudo):
         "st_dev": os.stat(mnt).st_dev,
         "mnt_id": 71,
         "source_file": str(img.resolve()),
+        "source_chains": [[str(img.resolve())]],
     }
     assert "sha256" not in json.dumps(e["mount"])  # mount points are never hashed
 
