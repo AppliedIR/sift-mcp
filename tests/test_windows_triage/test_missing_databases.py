@@ -38,11 +38,16 @@ def _with_context_only(data: Path) -> Path:
     return data
 
 
-def _refused(data: Path, **paths) -> str:
+def _message(data: Path, **paths) -> str:
     config = Config(data_dir=data, **paths)
     with pytest.raises(DatabaseError) as raised:
         WindowsTriageServer(config=config)
     return str(raised.value)
+
+
+def _refused(data: Path, **paths) -> str:
+    """The message as one line, for its words."""
+    return " ".join(ln.strip() for ln in _message(data, **paths).splitlines())
 
 
 def test_a_missing_known_good_db_is_named_as_not_downloaded(
@@ -163,26 +168,42 @@ def test_the_downloader_form_says_to_start_it_after(tmp_path, path_without_the_c
     pointed = _refused(
         _with_context_only(tmp_path / "d2"), known_good_db=tmp_path / "x" / "kg.db"
     )
-    assert pointed.endswith(RESTART), pointed  # the restart starts it
+    assert pointed.endswith(f"{RESTART} {START}"), (
+        pointed
+    )  # a stopped one stays stopped
+
+
+def _commands(text: str) -> list[list[str]]:
+    """What the message gives to run: each line after one that ends in ":",
+    which is indented and, split as the shell does, the command alone."""
+    lines = text.splitlines()
+    found = [
+        ln for before, ln in zip(lines, lines[1:], strict=False) if before.endswith(":")
+    ]
+    assert all(ln.startswith("    ") for ln in found), text
+    return [shlex.split(ln) for ln in found]
 
 
 def _command(text: str) -> list[str]:
-    """What the message gives to run: from "run: " to the first ". "."""
-    return shlex.split(text.split("run: ", 1)[1].split(". ", 1)[0])
+    return _commands(text)[0]
 
 
 @pytest.mark.parametrize("folder", ["data", "my data"])
 def test_the_command_runs_as_given(tmp_path, path_without_the_command, folder):
     data = _with_context_only(tmp_path / folder)
-    words = _command(_refused(data))
+    words = _command(_message(data))
     assert words[1:] == [
         "-m",
         "windows_triage.scripts.download_databases",
         "--dest",
         str(data),
     ]
-    pointed = _command(_refused(data, known_good_db=tmp_path / "x" / "kg.db"))
-    assert pointed[-1] == str(tmp_path / "x") and "then:" not in pointed
+    pointed = _commands(_message(data, known_good_db=tmp_path / "x" / "kg.db"))
+    assert pointed[0][-1] == str(tmp_path / "x")
+    assert pointed[1:] == [
+        ["systemctl", "--user", "restart", "vhir-gateway"],
+        ["vhir", "service", "start", "windows-triage-mcp"],
+    ]
 
 
 def test_with_the_image_command_the_downloader_is_its_own_sentence(
@@ -193,10 +214,9 @@ def test_with_the_image_command_the_downloader_is_its_own_sentence(
     fetch.write_text("#!/bin/sh\n")
     fetch.chmod(0o755)
     monkeypatch.setenv("PATH", str(fetch.parent))
-    text = _refused(_with_context_only(tmp_path / "data"))
-    assert _command(text) == ["vhir-fetch-triage-db"]
-    rest = text.split("Without it, run: ", 1)[1]
-    assert shlex.split(rest.split(". ", 1)[0])[1] == "-m" and text.endswith(START)
+    commands = _commands(_message(_with_context_only(tmp_path / "data")))
+    assert commands[0] == ["vhir-fetch-triage-db"] and commands[1][1] == "-m"
+    assert commands[2] == ["vhir", "service", "start", "windows-triage-mcp"]
 
 
 RESTART = "then restart the gateway: systemctl --user restart vhir-gateway"
@@ -210,4 +230,15 @@ def test_only_the_missing_files_variable_is_named(tmp_path, path_without_the_com
     # context.db is there: its setting needs no change
     data = _with_context_only(tmp_path / "data")
     text = _refused(data, known_good_db=tmp_path / "big" / "baseline.db")
-    assert text.endswith(ONE) and "WT_CONTEXT_DB" not in text
+    assert text.endswith(f"{ONE} {START}") and "WT_CONTEXT_DB" not in text
+
+
+def test_each_command_is_alone_on_its_own_line(tmp_path, path_without_the_command):
+    data = _with_context_only(tmp_path / "data")
+    lines = _message(data).splitlines()
+    assert lines[1:] == [
+        f"    {shlex.quote(sys.executable)} {DOWNLOADER} {data}",
+        "Then start it:",
+        "    vhir service start windows-triage-mcp",
+    ]
+    assert lines[0].endswith("To download them, run:")

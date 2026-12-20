@@ -404,18 +404,30 @@ def download_advice(missing: list[Path], settings: list[str]) -> str:
         f"{shlex.quote(sys.executable)} -m windows_triage.scripts.download_databases"
         f" --dest {shlex.quote(str(folder))}"
     )
-    # the start is its own sentence: what follows "run: " is a command as it is
-    start = "Then start it: vhir service start windows-triage-mcp"
+    # each command alone on its own indented line, as it is to be run
+    start = ["Then start it:", "    vhir service start windows-triage-mcp"]
     own = {"known_good.db", "context.db"}
     if all(p.name in own for p in missing) and {p.parent for p in missing} == {folder}:
         if shutil.which(FETCH_COMMAND):  # it asks the gateway to start the server
-            return f"To download them, run: {FETCH_COMMAND}. Without it, run: {run}. {start}"
-        return f"To download them, run: {run}. {start}"
-    # the server's settings are the gateway's: a restart applies them, and starts it
-    return (
-        f"To download them, run: {run}. It writes known_good.db and context.db"
-        f" there: point {_point(settings)} in gateway.yaml,"
-        " then restart the gateway: systemctl --user restart vhir-gateway"
+            lines = [
+                "To download them, run:",
+                f"    {FETCH_COMMAND}",
+                "Without it, run:",
+            ]
+        else:
+            lines = ["To download them, run:"]
+        return "\n".join([*lines, f"    {run}", *start])
+    # the server's settings are the gateway's: a restart applies them; a
+    # backend the examiner stopped stays stopped across it
+    return "\n".join(
+        [
+            "To download them, run:",
+            f"    {run}",
+            "It writes known_good.db and context.db there: point"
+            f" {_point(settings)} in gateway.yaml, then restart the gateway:",
+            "    systemctl --user restart vhir-gateway",
+            *start,
+        ]
     )
 
 
