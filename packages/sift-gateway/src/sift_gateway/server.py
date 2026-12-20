@@ -14,7 +14,6 @@ import anyio
 from mcp.types import Tool
 from sift_common.audit import AuditWriter
 from starlette.applications import Starlette
-from starlette.responses import PlainTextResponse
 from starlette.routing import Mount
 
 from sift_gateway.auth import AuthMiddleware
@@ -1287,16 +1286,8 @@ class Gateway:
 
             routes.append(Mount("/portal", app=create_dashboard_v2_app()))
             routes.extend(retired_dashboard_routes())
-        except ImportError as e:  # installed, but it can't load here: say so
-            if (e.name or "").split(".")[0] != "case_dashboard":
-                logger.error("Examiner Portal not loaded: %s", e)
-                why = (
-                    "The Examiner Portal can't load with the Valhuntir installed "
-                    f"here ({e}). Update it: vhir update"
-                )
-                routes.append(
-                    Mount("/portal", app=PlainTextResponse(why, status_code=503))
-                )
+        except ImportError:
+            pass
 
         # Per-backend routes BEFORE aggregate (Starlette matches first)
         routes.extend(per_backend_routes)
