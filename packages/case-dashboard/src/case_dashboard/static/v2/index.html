@@ -1141,7 +1141,7 @@ function renderSigningHeader() {
   var s = caseMeta.signing || {};
   var v = caseMeta.verification || {};
   var parts = [];
-  if (s.fingerprint) parts.push('Your key: ' + s.fingerprint);
+  if (s.fingerprint) parts.push('Your public key fingerprint: ' + s.fingerprint);
   else if (s.message) parts.push(s.message);
   (v.heads || []).forEach(function(h) { parts.push(h); });
   if ((v.case_failures || []).length) {
@@ -4100,7 +4100,7 @@ function renderDashboard(summary) {
   html += '<div style="margin-bottom:4px"><strong>Audit trail</strong> \u2014 every tool execution, finding record, and approval decision is logged with timestamps and the examiner identity. The AI cannot modify or delete audit entries</div>';
   html += '<div style="margin-bottom:4px"><strong>Content hashing</strong> \u2014 findings are hashed at creation. If a finding is modified after you reviewed it, the hash changes and the approval is flagged as stale</div>';
   html += '<div style="margin-bottom:4px"><strong>Human-only approval</strong> \u2014 the AI stages findings as <span class="badge badge-draft">DRAFT</span>. Only a human examiner (via the Examiner Portal or the CLI) can move them to <span class="badge badge-approved">\u2713 APPROVED</span> or <span class="badge badge-rejected">\u2717 REJECTED</span>. The AI cannot approve its own work</div>';
-  html += '<div><strong>Signed decisions</strong> \u2014 when you sign, your passphrase unlocks your signing key in this browser, and each decision is signed over the exact content listed in the dialog. Verify checks every signature; compare the key fingerprint with a copy kept off this machine (any earlier report, export or backup) to confirm the key is yours</div>';
+  html += '<div><strong>Signed decisions</strong> \u2014 when you sign, your passphrase unlocks your signing key in this browser, and each decision is signed over the exact content listed in the dialog. Verify checks every signature; compare your public key fingerprint with a copy kept off this machine (any earlier report, export or backup) to confirm the key is yours</div>';
   html += '</div></details>';
 
   // --- The Platform ---

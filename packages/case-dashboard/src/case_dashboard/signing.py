@@ -36,7 +36,15 @@ from pathlib import Path
 
 import anyio
 from starlette.requests import Request
-from vhir_cli import approval_auth, approval_checks, credentials, decide, keys, ledger
+from vhir_cli import (
+    approval_auth,
+    approval_checks,
+    credentials,
+    decide,
+    keys,
+    ledger,
+    signer,
+)
 from vhir_cli.case_io import (
     case_id_of,
     compute_content_hash,
@@ -154,9 +162,17 @@ def signing_state(examiner: str | None, case_dir: Path | None = None) -> dict:
         return {**out, "signing_available": False, "reason": "NO_SIGNING_KEY",
                 "schema": "0.6" if state == "legacy" else None,
                 "message": no_key_text(examiner, state)}  # fmt: skip
-    entry = keys.active(keys.load(examiner))
+    s = signer.for_examiner(examiner)
+    if s.route != signer.BROWSER_UNWRAP:
+        return {**out, "signing_available": False, "reason": "EXTERNAL_SIGNER",
+                "schema": 3, "message": external_text(s)}  # fmt: skip
     return {**out, "signing_available": True, "reason": None, "schema": 3,
-            "fingerprint": keys.key_fingerprint(entry), "message": ""}  # fmt: skip
+            "fingerprint": s.fingerprint, "message": ""}  # fmt: skip
+
+
+def external_text(s: signer.FileSigner) -> str:
+    return (f"{s.refusal()} The Examiner Portal signs only with a key this browser can "
+            "unwrap: sign at the terminal with `vhir approve --review`.")  # fmt: skip
 
 
 def _copy_code(problem: str) -> str:
@@ -170,15 +186,18 @@ def _keys_invalid_text(examiner: str, e: Exception) -> str:
     )
 
 
-def _credential(examiner: str) -> tuple[dict | None, JSONResponse | None]:
-    """The examiner's schema-3 credential, or the refusal to send."""
+def _credential(examiner: str) -> tuple[signer.FileSigner | None, JSONResponse | None]:
+    """The signer of the examiner's schema-3 credential, or the refusal to send."""
     try:
         state = credentials.state(examiner, _config_path())
     except keys.KeysFileInvalid as e:
         return None, _error("KEYS_FILE_INVALID", _keys_invalid_text(examiner, e), 409)
     if state != "schema3":
         return None, _error("NO_SIGNING_KEY", no_key_text(examiner, state), 409)
-    return keys.load(examiner), None
+    s = signer.for_examiner(examiner)
+    if s.route != signer.BROWSER_UNWRAP:
+        return None, _error("EXTERNAL_SIGNER", external_text(s), 409)
+    return s, None
 
 
 def _lockout_left(examiner: str) -> int:
@@ -612,7 +631,7 @@ async def post_commit_plan(request: Request) -> JSONResponse:
     in_a_copy = decide.copy_problem(case_dir)
     if in_a_copy:  # another folder's chain, or one that can't be read
         return _error(_copy_code(in_a_copy), in_a_copy, 409)
-    data, refusal = _credential(examiner)
+    s, refusal = _credential(examiner)
     if refusal:
         return refusal
     left = _lockout_left(examiner)
@@ -647,7 +666,7 @@ async def post_commit_plan(request: Request) -> JSONResponse:
         prior["retries_left"] = 0
         retries_left = 0
     case_id = case_id_of(case_dir)
-    public = keys.active(data)["public_key"]
+    public = s.public_key
     try:  # a case with no identity yet gets it now, so the commit's replan binds it
         await anyio.to_thread.run_sync(decide.mint_identity, case_dir)
     except ledger.CaseCopy as e:
@@ -683,8 +702,7 @@ async def post_commit_plan(request: Request) -> JSONResponse:
         {
             "challenge_id": cid,
             "nonce": ch["nonce"],
-            "salt_auth": data["salt_auth"],
-            "iterations": data["kdf"]["iterations"],
+            **s.login_material(),
             "expires_in": CHALLENGE_SECONDS,
             "examiner": examiner,
             "case_id": case_id,
@@ -808,12 +826,12 @@ async def post_commit_key(request: Request) -> JSONResponse:
         return _error(
             "LOCKED_OUT", f"Too many failed attempts. Try again in {left}s.", 429
         )
-    data, refusal = _credential(examiner)
+    s, refusal = _credential(examiner)
     if refusal:
         return refusal
     response = body.get("response")
     expected = hmac.new(
-        bytes.fromhex(data["auth_hash"]), ch["nonce"].encode("ascii"), hashlib.sha256
+        bytes.fromhex(s.data["auth_hash"]), ch["nonce"].encode("ascii"), hashlib.sha256
     ).hexdigest()
     if not isinstance(response, str) or not hmac.compare_digest(expected, response):
         approval_auth._record_failure(examiner)
@@ -826,16 +844,8 @@ async def post_commit_key(request: Request) -> JSONResponse:
         return _error("BAD_PASSWORD", msg, 401)
     approval_auth._clear_failures(examiner)
     ch["login_ok"] = True
-    entry = keys.active(data)
     return JSONResponse(
-        {
-            "wrapped_private": entry["wrapped_private"],
-            "public_key": entry["public_key"],
-            "salt_ledger": data["salt_ledger"],
-            "iterations": data["kdf"]["iterations"],
-            "examiner": examiner,
-            "fingerprint": keys.key_fingerprint(entry),
-        }
+        {**s.browser_material(), "examiner": examiner, "fingerprint": s.fingerprint}
     )
 
 
@@ -851,8 +861,10 @@ def _commit_locked(ch: dict, sigs: dict, examiner: str) -> dict:
     pending-reviews.json. Raises _Refused with nothing written, except where
     the response says otherwise."""
     case_dir, case_id = Path(ch["case_dir"]), ch["case_id"]
-    data = keys.load(examiner)
-    public = keys.active(data)["public_key"] if data and keys.active(data) else ""
+    try:
+        public = signer.for_examiner(examiner).public_key
+    except credentials.CredentialError:
+        public = ""
     with ledger.case_lock(case_id, timeout=LOCK_SECONDS) as lock:
         if ledger.current_head(case_id) != ch["head"]:
             raise _Refused(_error("LEDGER_MOVED", "The ledger moved since this was planned.", 409))  # fmt: skip
