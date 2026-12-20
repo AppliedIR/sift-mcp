@@ -243,9 +243,13 @@ def check(dest_dir: str | Path) -> dict:
     dest = Path(dest_dir)
     release = _newest_release() or {}
     paths = [dest / name for name in release_manifest.default_databases()]
+    gone = [p.name for p in paths if not p.is_file() or p.stat().st_size == 0]
     return {
         "installed": read_installed_tag(dest) or "unknown",
-        "absent": all(not p.is_file() or p.stat().st_size == 0 for p in paths),
+        # all gone: a download replaces nothing (VHIR_ASSUME_DEFAULTS may run it)
+        "absent": len(gone) == len(paths),
+        # the server starts only with none gone: named, as absent can't say so
+        "missing": gone,
         "newest": release.get("tag_name"),
         "download_bytes": _sizes(
             release, [*ASSETS, release_manifest.LICENCE_ASSET, METADATA]

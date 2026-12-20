@@ -1,0 +1,114 @@
+"""A server without its databases says they aren't downloaded, and how to download them.
+
+Before this change a missing known_good.db (the 1.3 GB download, which an image doesn't
+ship) was opened anyway and failed as "SQLite error during validation: unable to open
+database file". Now the server checks the files first and names the download command:
+this package's own downloader, with the folder the server reads, and the
+vhir-fetch-triage-db command too where one is on PATH.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from windows_triage.config import Config
+from windows_triage.exceptions import DatabaseError
+from windows_triage.server import WindowsTriageServer
+
+DOWNLOADER = "-m windows_triage.scripts.download_databases --dest"
+
+
+@pytest.fixture
+def path_without_the_command(tmp_path, monkeypatch):
+    empty = tmp_path / "bin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    return empty
+
+
+def _with_context_only(data: Path) -> Path:
+    data.mkdir()
+    sqlite3.connect(data / "context.db").close()  # what an image keeps
+    return data
+
+
+def _refused(data: Path, **paths) -> str:
+    config = Config(data_dir=data, **paths)
+    with pytest.raises(DatabaseError) as raised:
+        WindowsTriageServer(config=config)
+    return str(raised.value)
+
+
+def test_a_missing_known_good_db_is_named_as_not_downloaded(
+    tmp_path, path_without_the_command
+):
+    data = _with_context_only(tmp_path / "data")
+    text = _refused(data)
+    assert "aren't downloaded" in text
+    assert "known_good.db" in text and "context.db" not in text
+    assert "SQLite" not in text and "unable to open" not in text
+    assert f"{DOWNLOADER} {data}" in text
+    assert "vhir-fetch-triage-db" not in text  # not on this PATH
+    assert not (data / "known_good.db").exists()  # nothing made in its place
+
+
+def test_where_vhir_fetch_triage_db_is_on_path_it_is_named_too(
+    tmp_path, path_without_the_command
+):
+    fetch = path_without_the_command / "vhir-fetch-triage-db"
+    fetch.write_text("#!/bin/sh\n")
+    fetch.chmod(0o755)
+    text = _refused(_with_context_only(tmp_path / "data"))
+    assert "vhir-fetch-triage-db" in text
+    assert DOWNLOADER in text
+
+
+def test_both_missing_are_both_named(tmp_path, path_without_the_command):
+    data = tmp_path / "empty"
+    data.mkdir()
+    text = _refused(data)
+    assert "known_good.db" in text and "context.db" in text
+    assert f"{DOWNLOADER} {data}" in text
+
+
+def test_a_known_good_db_set_elsewhere_names_its_own_folder(
+    tmp_path, path_without_the_command
+):
+    data = _with_context_only(tmp_path / "data")
+    elsewhere = tmp_path / "big" / "known_good.db"
+    text = _refused(data, known_good_db=elsewhere)
+    assert str(elsewhere) in text
+    assert f"{DOWNLOADER} {elsewhere.parent}" in text
+
+
+def test_the_server_process_says_so_on_stderr_and_exits_1(
+    tmp_path, path_without_the_command
+):
+    """As the gateway starts it: the one line the journal gets."""
+    data = _with_context_only(tmp_path / "data")
+    env = {**os.environ, "WT_DATA_DIR": str(data)}
+    env.pop("WT_SKIP_DB_VALIDATION", None)
+    r = subprocess.run(
+        [sys.executable, "-m", "windows_triage"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    assert r.returncode == 1, r.stderr
+    assert "Database error: The Windows triage databases aren't downloaded" in r.stderr
+    assert "SQLite error" not in r.stderr
+
+
+def test_with_both_files_there_the_check_lets_the_server_open_them(tmp_path):
+    from windows_triage.server import _check_downloaded
+
+    data = _with_context_only(tmp_path / "data")
+    sqlite3.connect(data / "known_good.db").close()
+    assert _check_downloaded(data / "known_good.db", data / "context.db") is None

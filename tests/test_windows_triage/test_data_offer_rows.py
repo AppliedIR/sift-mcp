@@ -118,6 +118,7 @@ def test_d2_check_reports_the_installed_release_as_the_newest(tmp_path, monkeypa
     assert _check()(dest) == {
         "installed": TAG,
         "absent": False,
+        "missing": [],
         "newest": TAG,
         "download_bytes": want,
     }
@@ -129,6 +130,31 @@ def test_d2_check_of_an_empty_dest_is_absent_and_unknown(tmp_path, monkeypatch):
     )
     got = _check()(tmp_path / "dest")
     assert (got["installed"], got["absent"], got["newest"]) == ("unknown", True, TAG)
+
+
+@pytest.mark.parametrize("gone", ["known_good.db", "context.db"])
+def test_d2_check_names_a_missing_database_the_server_needs(
+    tmp_path, monkeypatch, gone
+):
+    # as on an image built without known_good.db (context.db is kept): the server
+    # can't start. Not absent (the D-2 rows below), but named as missing.
+    dest, _ = _installed(tmp_path, monkeypatch)
+    (dest / gone).unlink()
+    (dest / dd.TAG_FILE).unlink(missing_ok=True)  # the image build removes it too
+    got = _check()(dest)
+    assert (got["installed"], got["absent"], got["missing"]) == (
+        "unknown",
+        False,
+        [gone],
+    )
+
+
+def test_d2_check_names_both_when_both_are_missing(tmp_path, monkeypatch):
+    _serve(
+        monkeypatch, _release_dir(tmp_path / "release", _fixture_dbs(tmp_path / "d"))
+    )
+    got = _check()(tmp_path / "dest")
+    assert (got["absent"], got["missing"]) == (True, ["known_good.db", "context.db"])
 
 
 def test_d2_check_prints_one_json_line(tmp_path, monkeypatch, capsys):

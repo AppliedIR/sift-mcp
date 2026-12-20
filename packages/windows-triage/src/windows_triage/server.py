@@ -46,7 +46,9 @@ import atexit
 import json
 import logging
 import re
+import shutil
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -367,6 +369,31 @@ def _bare_pipe_name(pipe_name: str) -> str:
     return pipe_name[1:] if pipe_name.startswith("\\") else pipe_name
 
 
+# The command the image installs to download the databases and set up the AI
+# clients for this server; named where it is on PATH
+FETCH_COMMAND = "vhir-fetch-triage-db"
+
+
+def _check_downloaded(known_good: Path, context: Path) -> None:
+    """Raise DatabaseError naming the databases that aren't there, and how to
+    download them, before anything opens them: SQLite's own error for a
+    missing file ("unable to open database file") names neither."""
+    missing = [p for p in (known_good, context) if not p.is_file()]
+    if not missing:
+        return
+    folder = missing[0].parent
+    names = " and ".join(str(p) for p in missing)
+    run = (
+        f"{sys.executable} -m windows_triage.scripts.download_databases --dest {folder}"
+    )
+    if shutil.which(FETCH_COMMAND):
+        run = f"{FETCH_COMMAND} (or: {run})"
+    raise DatabaseError(
+        f"The Windows triage databases aren't downloaded: no {names}. "
+        f"To download them, run: {run}"
+    )
+
+
 class WindowsTriageServer:
     """MCP server for forensic triage operations."""
 
@@ -410,6 +437,8 @@ class WindowsTriageServer:
         # and enable writes for populating temporary databases
         read_only = not self.config.skip_db_validation
         cache_size = self.config.cache_size
+        if not self.config.skip_db_validation:
+            _check_downloaded(kg_path, ctx_path)
 
         try:
             self.known_good_db = KnownGoodDB(
