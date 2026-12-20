@@ -379,36 +379,52 @@ def _check_downloaded(known_good: Path, context: Path) -> None:
     """Raise DatabaseError naming the databases that aren't there, and how to
     download them, before anything opens them: SQLite's own error for a
     missing file ("unable to open database file") names neither."""
-    missing = [p for p in (known_good, context) if not p.is_file()]
-    if not missing:
+    gone = [
+        (p, var)
+        for p, var in ((known_good, "WT_KNOWN_GOOD_DB"), (context, "WT_CONTEXT_DB"))
+        if not p.is_file()
+    ]
+    if not gone:
         return
+    missing = [p for p, _ in gone]
+    advice = download_advice(missing, [var for _, var in gone])
     raise DatabaseError(
         f"The Windows triage databases aren't downloaded: no "
-        f"{' and '.join(str(p) for p in missing)}. {download_advice(missing)}"
+        f"{' and '.join(str(p) for p in missing)}. {advice}"
     )
 
 
-def download_advice(missing: list[Path]) -> str:
-    """How to download the databases ``missing`` names. The downloader writes
-    its own file names into one folder: where those are the files missing,
-    in one folder, that is all; else the server is pointed at what it wrote."""
+def download_advice(missing: list[Path], settings: list[str]) -> str:
+    """How to download the databases ``missing`` names (``settings``: the
+    variable that sets each). The downloader writes its own file names into
+    one folder: where those are the files missing, in one folder, that is
+    all; else the server is pointed at what it wrote, by those variables."""
     folder = missing[0].parent
     run = (
         f"{shlex.quote(sys.executable)} -m windows_triage.scripts.download_databases"
         f" --dest {shlex.quote(str(folder))}"
     )
-    # the image's command asks the gateway to start the server; the downloader doesn't
-    start = "then: vhir service start windows-triage-mcp"
+    # the start is its own sentence: what follows "run: " is a command as it is
+    start = "Then start it: vhir service start windows-triage-mcp"
     own = {"known_good.db", "context.db"}
     if all(p.name in own for p in missing) and {p.parent for p in missing} == {folder}:
-        run = f"{run}; {start}"
-        if shutil.which(FETCH_COMMAND):
-            run = f"{FETCH_COMMAND} (or: {run})"
-        return f"To download them, run: {run}"
+        if shutil.which(FETCH_COMMAND):  # it asks the gateway to start the server
+            return f"To download them, run: {FETCH_COMMAND}. Without it, run: {run}. {start}"
+        return f"To download them, run: {run}. {start}"
+    # the server's settings are the gateway's: a restart applies them, and starts it
     return (
-        f"To download them, run: {run}; it writes known_good.db and context.db"
-        f" there; point WT_KNOWN_GOOD_DB and WT_CONTEXT_DB at them; {start}"
+        f"To download them, run: {run}. It writes known_good.db and context.db"
+        f" there: point {_point(settings)} in gateway.yaml,"
+        " then restart the gateway: systemctl --user restart vhir-gateway"
     )
+
+
+def _point(settings: list[str]) -> str:
+    """The variables to point at the download: only those of missing files."""
+    if len(settings) > 1:
+        return f"{' and '.join(settings)} at them"
+    name = {"WT_KNOWN_GOOD_DB": "known_good.db", "WT_CONTEXT_DB": "context.db"}
+    return f"{settings[0]} at the {name[settings[0]]}"
 
 
 class WindowsTriageServer:

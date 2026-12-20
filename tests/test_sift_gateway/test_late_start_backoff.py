@@ -190,6 +190,18 @@ async def test_a_restart_ends_the_back_off_too(rig, caplog):
     assert len(said) == 2 and "no database" in said[1], said
 
 
+async def test_a_restart_that_stops_before_the_next_pass_is_tried_on_it(rig):
+    await rig.begin()
+    await rig.passes_until(1000)  # backed off: the next try is at 1560 s
+    rig.backend.why = None
+    rig.clock.now = 1010
+    await rig.gw.restart_backend("b")
+    rig.backend._started = False  # it dies before the checker sees it running
+    rig.backend.why = "no database"
+    await rig.pass_at(1040)
+    assert rig.backend.tries[-2:] == [1010, 1040]
+
+
 async def test_a_backend_that_starts_on_a_late_pass_is_tried_from_scratch_next_time(
     rig,
 ):

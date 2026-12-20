@@ -10,6 +10,7 @@ vhir-fetch-triage-db command too where one is on PATH.
 from __future__ import annotations
 
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -114,7 +115,11 @@ def test_with_both_files_there_the_check_lets_the_server_open_them(tmp_path):
     assert _check_downloaded(data / "known_good.db", data / "context.db") is None
 
 
-NOTE = "it writes known_good.db and context.db there; point WT_KNOWN_GOOD_DB and WT_CONTEXT_DB at them"
+NOTE = (
+    "It writes known_good.db and context.db there: point WT_KNOWN_GOOD_DB and"
+    " WT_CONTEXT_DB at them in gateway.yaml, then restart the gateway:"
+    " systemctl --user restart vhir-gateway"
+)
 
 
 def test_missing_files_in_two_folders_say_where_to_point_the_server(
@@ -134,7 +139,7 @@ def test_a_custom_file_name_says_where_to_point_the_server(
     data = _with_context_only(tmp_path / "data")
     big = tmp_path / "big" / "baseline.db"
     text = _refused(data, known_good_db=big)
-    assert str(big) in text and f"{DOWNLOADER} {big.parent}" in text and NOTE in text
+    assert str(big) in text and f"{DOWNLOADER} {big.parent}" in text and ONE in text
 
 
 def test_the_files_own_folder_needs_no_pointing(tmp_path, path_without_the_command):
@@ -148,14 +153,61 @@ def test_a_folder_with_a_space_is_quoted(tmp_path, path_without_the_command):
     assert f"{DOWNLOADER} '{data}'" in text
 
 
-START = "then: vhir service start windows-triage-mcp"
+START = "Then start it: vhir service start windows-triage-mcp"
 
 
 def test_the_downloader_form_says_to_start_it_after(tmp_path, path_without_the_command):
     # the image's command asks the gateway to start it; the downloader doesn't
     text = _refused(_with_context_only(tmp_path / "data"))
-    assert text.endswith(START) or text.endswith(START + ")"), text
+    assert text.endswith(START), text
     pointed = _refused(
         _with_context_only(tmp_path / "d2"), known_good_db=tmp_path / "x" / "kg.db"
     )
-    assert pointed.endswith(START), pointed
+    assert pointed.endswith(RESTART), pointed  # the restart starts it
+
+
+def _command(text: str) -> list[str]:
+    """What the message gives to run: from "run: " to the first ". "."""
+    return shlex.split(text.split("run: ", 1)[1].split(". ", 1)[0])
+
+
+@pytest.mark.parametrize("folder", ["data", "my data"])
+def test_the_command_runs_as_given(tmp_path, path_without_the_command, folder):
+    data = _with_context_only(tmp_path / folder)
+    words = _command(_refused(data))
+    assert words[1:] == [
+        "-m",
+        "windows_triage.scripts.download_databases",
+        "--dest",
+        str(data),
+    ]
+    pointed = _command(_refused(data, known_good_db=tmp_path / "x" / "kg.db"))
+    assert pointed[-1] == str(tmp_path / "x") and "then:" not in pointed
+
+
+def test_with_the_image_command_the_downloader_is_its_own_sentence(
+    tmp_path, monkeypatch
+):
+    fetch = tmp_path / "bin" / "vhir-fetch-triage-db"
+    fetch.parent.mkdir()
+    fetch.write_text("#!/bin/sh\n")
+    fetch.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fetch.parent))
+    text = _refused(_with_context_only(tmp_path / "data"))
+    assert _command(text) == ["vhir-fetch-triage-db"]
+    rest = text.split("Without it, run: ", 1)[1]
+    assert shlex.split(rest.split(". ", 1)[0])[1] == "-m" and text.endswith(START)
+
+
+RESTART = "then restart the gateway: systemctl --user restart vhir-gateway"
+ONE = (
+    "It writes known_good.db and context.db there: point WT_KNOWN_GOOD_DB at the"
+    f" known_good.db in gateway.yaml, {RESTART}"
+)
+
+
+def test_only_the_missing_files_variable_is_named(tmp_path, path_without_the_command):
+    # context.db is there: its setting needs no change
+    data = _with_context_only(tmp_path / "data")
+    text = _refused(data, known_good_db=tmp_path / "big" / "baseline.db")
+    assert text.endswith(ONE) and "WT_CONTEXT_DB" not in text

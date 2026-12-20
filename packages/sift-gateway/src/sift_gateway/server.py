@@ -590,6 +590,7 @@ class Gateway:
                 if backend.started:
                     await asyncio.wait_for(in_own_task(backend.stop()), timeout=10.0)
                 await asyncio.wait_for(in_own_task(backend.start()), timeout=30.0)
+                self._late_waits.pop(name, None)  # a start ends the back-off
             finally:
                 await self._build_tool_map()
             await self.sync_case_after_start(backend)
