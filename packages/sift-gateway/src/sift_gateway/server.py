@@ -700,6 +700,8 @@ class Gateway:
                 for name, backend in list(self.backends.items()):
                     if name in self._pending_backends:
                         continue  # the loader is replacing it
+                    if backend.started:  # however it started: a restart, the loader
+                        self._late_waits.pop(name, None)
                     started = False  # whether this pass started it (and synced)
                     if not backend.started:
                         skip, wait, said = self._late_waits.get(name, (0, 0, ""))

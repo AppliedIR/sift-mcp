@@ -146,3 +146,16 @@ def test_a_folder_with_a_space_is_quoted(tmp_path, path_without_the_command):
     data = _with_context_only(tmp_path / "my data")
     text = _refused(data)
     assert f"{DOWNLOADER} '{data}'" in text
+
+
+START = "then: vhir service start windows-triage-mcp"
+
+
+def test_the_downloader_form_says_to_start_it_after(tmp_path, path_without_the_command):
+    # the image's command asks the gateway to start it; the downloader doesn't
+    text = _refused(_with_context_only(tmp_path / "data"))
+    assert text.endswith(START) or text.endswith(START + ")"), text
+    pointed = _refused(
+        _with_context_only(tmp_path / "d2"), known_good_db=tmp_path / "x" / "kg.db"
+    )
+    assert pointed.endswith(START), pointed

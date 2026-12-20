@@ -397,14 +397,17 @@ def download_advice(missing: list[Path]) -> str:
         f"{shlex.quote(sys.executable)} -m windows_triage.scripts.download_databases"
         f" --dest {shlex.quote(str(folder))}"
     )
+    # the image's command asks the gateway to start the server; the downloader doesn't
+    start = "then: vhir service start windows-triage-mcp"
     own = {"known_good.db", "context.db"}
     if all(p.name in own for p in missing) and {p.parent for p in missing} == {folder}:
+        run = f"{run}; {start}"
         if shutil.which(FETCH_COMMAND):
             run = f"{FETCH_COMMAND} (or: {run})"
         return f"To download them, run: {run}"
     return (
         f"To download them, run: {run}; it writes known_good.db and context.db"
-        " there; point WT_KNOWN_GOOD_DB and WT_CONTEXT_DB at them"
+        f" there; point WT_KNOWN_GOOD_DB and WT_CONTEXT_DB at them; {start}"
     )
 
 

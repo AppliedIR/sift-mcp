@@ -172,6 +172,24 @@ async def test_a_start_by_a_call_runs_at_once_and_ends_the_back_off(rig):
     assert rig.backend.tries[-2:] == [1040, 1070]
 
 
+async def test_a_restart_ends_the_back_off_too(rig, caplog):
+    # vhir service restart (and the loader's starts) start it without the
+    # start path that ends the back-off: the checker's next pass sees it running
+    caplog.set_level(logging.DEBUG, logger="sift_gateway")
+    await rig.begin()
+    await rig.passes_until(1000)  # backed off: the next try is at 1560 s
+    rig.backend.why = None
+    rig.clock.now = 1010
+    await rig.gw.restart_backend("b")
+    await rig.pass_at(1040)  # running
+    rig.backend._started = False  # it dies, for the same reason as before
+    rig.backend.why = "no database"
+    await rig.pass_at(1070)
+    assert rig.backend.tries[-2:] == [1010, 1070]
+    said = _warnings(caplog)
+    assert len(said) == 2 and "no database" in said[1], said
+
+
 async def test_a_backend_that_starts_on_a_late_pass_is_tried_from_scratch_next_time(
     rig,
 ):
