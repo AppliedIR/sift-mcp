@@ -112,3 +112,37 @@ def test_with_both_files_there_the_check_lets_the_server_open_them(tmp_path):
     data = _with_context_only(tmp_path / "data")
     sqlite3.connect(data / "known_good.db").close()
     assert _check_downloaded(data / "known_good.db", data / "context.db") is None
+
+
+NOTE = "it writes known_good.db and context.db there; point WT_KNOWN_GOOD_DB and WT_CONTEXT_DB at them"
+
+
+def test_missing_files_in_two_folders_say_where_to_point_the_server(
+    tmp_path, path_without_the_command
+):
+    a, b = tmp_path / "a", tmp_path / "b"
+    text = _refused(
+        tmp_path, known_good_db=a / "known_good.db", context_db=b / "context.db"
+    )
+    assert str(a / "known_good.db") in text and str(b / "context.db") in text
+    assert f"{DOWNLOADER} {a}" in text and NOTE in text
+
+
+def test_a_custom_file_name_says_where_to_point_the_server(
+    tmp_path, path_without_the_command
+):
+    data = _with_context_only(tmp_path / "data")
+    big = tmp_path / "big" / "baseline.db"
+    text = _refused(data, known_good_db=big)
+    assert str(big) in text and f"{DOWNLOADER} {big.parent}" in text and NOTE in text
+
+
+def test_the_files_own_folder_needs_no_pointing(tmp_path, path_without_the_command):
+    text = _refused(_with_context_only(tmp_path / "data"))
+    assert NOTE not in text
+
+
+def test_a_folder_with_a_space_is_quoted(tmp_path, path_without_the_command):
+    data = _with_context_only(tmp_path / "my data")
+    text = _refused(data)
+    assert f"{DOWNLOADER} '{data}'" in text

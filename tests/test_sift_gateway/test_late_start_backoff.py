@@ -209,3 +209,29 @@ async def test_a_stdio_backend_logs_the_same_start_failure_once(caplog):
     ]
     assert len(failed) == 3, [r.getMessage() for r in failed]
     assert [r.levelno for r in failed] == [logging.ERROR, logging.DEBUG, logging.DEBUG]
+
+
+async def test_an_initialize_timeout_is_logged_once_too(caplog, monkeypatch):
+    """A child that never answers initialize: the same timeout each start."""
+    import sys
+
+    from sift_gateway.backends import stdio_backend
+    from sift_gateway.backends.base import in_own_task
+    from sift_gateway.backends.stdio_backend import StdioMCPBackend
+
+    monkeypatch.setattr(stdio_backend, "_INITIALIZE_TIMEOUT", 0.5)
+    caplog.set_level(logging.DEBUG, logger="sift_gateway")
+    child = {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": ["-c", "import time; time.sleep(30)"],
+    }
+    backend = StdioMCPBackend("x", child)
+    for _ in range(2):
+        with pytest.raises(asyncio.TimeoutError):
+            await in_own_task(backend.start())
+    said = [r for r in caplog.records if "timed out" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.ERROR, logging.DEBUG], [
+        r.getMessage() for r in said
+    ]
+    assert "Backend x failed to start" in said[0].getMessage()

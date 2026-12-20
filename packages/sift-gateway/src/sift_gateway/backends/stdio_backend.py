@@ -326,10 +326,8 @@ class StdioMCPBackend(MCPBackend):
             self._failure_said = None
             logger.info("Backend %s started (stdio)", self.name)
         except asyncio.TimeoutError:
-            logger.error(
-                "Backend %s session.initialize() timed out after %ds",
-                self.name,
-                _INITIALIZE_TIMEOUT,
+            self._say_failure(
+                f"session.initialize() timed out after {_INITIALIZE_TIMEOUT}s"
             )
             await self._safe_cleanup(context="cleanup after initialize timeout")
             raise

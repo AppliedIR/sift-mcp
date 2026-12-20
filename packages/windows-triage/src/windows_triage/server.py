@@ -46,6 +46,7 @@ import atexit
 import json
 import logging
 import re
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -381,16 +382,29 @@ def _check_downloaded(known_good: Path, context: Path) -> None:
     missing = [p for p in (known_good, context) if not p.is_file()]
     if not missing:
         return
-    folder = missing[0].parent
-    names = " and ".join(str(p) for p in missing)
-    run = (
-        f"{sys.executable} -m windows_triage.scripts.download_databases --dest {folder}"
-    )
-    if shutil.which(FETCH_COMMAND):
-        run = f"{FETCH_COMMAND} (or: {run})"
     raise DatabaseError(
-        f"The Windows triage databases aren't downloaded: no {names}. "
-        f"To download them, run: {run}"
+        f"The Windows triage databases aren't downloaded: no "
+        f"{' and '.join(str(p) for p in missing)}. {download_advice(missing)}"
+    )
+
+
+def download_advice(missing: list[Path]) -> str:
+    """How to download the databases ``missing`` names. The downloader writes
+    its own file names into one folder: where those are the files missing,
+    in one folder, that is all; else the server is pointed at what it wrote."""
+    folder = missing[0].parent
+    run = (
+        f"{shlex.quote(sys.executable)} -m windows_triage.scripts.download_databases"
+        f" --dest {shlex.quote(str(folder))}"
+    )
+    own = {"known_good.db", "context.db"}
+    if all(p.name in own for p in missing) and {p.parent for p in missing} == {folder}:
+        if shutil.which(FETCH_COMMAND):
+            run = f"{FETCH_COMMAND} (or: {run})"
+        return f"To download them, run: {run}"
+    return (
+        f"To download them, run: {run}; it writes known_good.db and context.db"
+        " there; point WT_KNOWN_GOOD_DB and WT_CONTEXT_DB at them"
     )
 
 
