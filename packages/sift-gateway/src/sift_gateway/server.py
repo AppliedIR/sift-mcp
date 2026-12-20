@@ -1286,8 +1286,8 @@ class Gateway:
 
             routes.append(Mount("/portal", app=create_dashboard_v2_app()))
             routes.extend(retired_dashboard_routes())
-        except ImportError:
-            pass
+        except ImportError as exc:  # not installed, or a vhir older than it needs
+            logger.warning("Portal not loaded: %s", exc)
 
         # Per-backend routes BEFORE aggregate (Starlette matches first)
         routes.extend(per_backend_routes)
