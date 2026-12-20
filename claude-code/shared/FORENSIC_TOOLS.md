@@ -395,15 +395,19 @@ fiwalk -X image.dd > fiwalk.xml
 Mount an image with this one command, not a hand-built ewfmount → bdemount →
 ntfs-3g chain: it sets the FUSE options each layer needs, unlocks BitLocker
 from a recovery key file, and mounts every NTFS partition read-only.
+Mount evidence only through `run_command`, preferably with `vhir-mount-image`, into
+a folder inside the case: the mount is then recorded, and later steps (the backup
+among them) recognise it. A mount made in a plain shell isn't recorded.
 
 ```bash
-# E01, VHDX, VHD (or raw) -> every partition under mnt/: mnt/pN (BitLocker unlocked, NTFS read-only)
-vhir-mount-image evidence/HOST/HOST.E01 mnt --recovery-key-file "evidence/HOST/HOST BitLocker Key.txt"
+# E01, VHDX, VHD (or raw) -> every partition under <case>/mnt/HOST: mnt/HOST/pN (BitLocker
+# unlocked, NTFS read-only). Full paths: run_command runs in extractions/<audit_id>/
+vhir-mount-image <case>/evidence/HOST/HOST.E01 <case>/mnt/HOST --recovery-key-file "<case>/evidence/HOST/HOST BitLocker Key.txt"
 # Take it all down when finished (a busy layer is reported with what holds it)
-vhir-mount-image --unmount mnt
+vhir-mount-image --unmount <case>/mnt/HOST
 ```
-The raw disk (mnt/ewf/ewf1, or mnt/vhdi/vhdi1 for a VHDX or VHD) and an unlocked
-BitLocker volume (mnt/pN.bde/bde1) are whole disks: read them with offset-aware tools
+The raw disk (mnt/HOST/ewf/ewf1, or mnt/HOST/vhdi/vhdi1 for a VHDX or VHD) and an unlocked
+BitLocker volume (mnt/HOST/pN.bde/bde1) are whole disks: read them with offset-aware tools
 (mmls, fls -o), never copy them. Don't convert a VHDX to raw to read it.
 
 A KAPE triage VHDX can't be read by the Sleuth Kit or 7-Zip, even converted to raw:
@@ -672,8 +676,9 @@ cryptsetup luksOpen /dev/sda1 decrypted
 **Path:** `/usr/bin/dislocker`
 
 ```bash
-dislocker -V /dev/sda1 -u -- /mnt/bitlocker
-mount -o loop /mnt/bitlocker/dislocker-file /mnt/windows
+# Not dislocker and a hand mount: unlock a BitLocker image inside the case, through
+# run_command, with full paths (run_command runs in extractions/<audit_id>/)
+vhir-mount-image <case>/evidence/HOST/HOST.E01 <case>/mnt/HOST --recovery-key-file "<case>/evidence/HOST/HOST BitLocker Key.txt"
 ```
 
 ### ccrypt

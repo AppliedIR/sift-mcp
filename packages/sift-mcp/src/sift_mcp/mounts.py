@@ -1,8 +1,12 @@
 """The mount and umount records of a run_command call.
 
 A mount tool's run records the image it mounted and every mount point that
-appeared while it ran, each as ``/proc/self/mountinfo`` shows it:
-``mount: {image, points: [{target, realpath, st_dev, mnt_id}]}``. An umount's
+appeared while it ran, each as ``/proc/self/mountinfo`` shows it, with the
+real path of the file at its bottom, read at mount time (through loop, nbd,
+device-mapper and FUSE image layers; null on a disk or share, or when a layer
+can't be followed):
+``mount: {image, points: [{target, realpath, st_dev, mnt_id, source_file}]}``.
+Whether that file is evidence is for a reader to check when it reads. An umount's
 run records the mount it is about to remove, read before it runs:
 ``umount: {realpath, mnt_id}``. A reader pairs the two by realpath and mount
 id. Mount points are never hashed.
@@ -119,6 +123,7 @@ def mount_record(command, before: dict[int, str], inputs, registered, base=None)
         except OSError:
             p["st_dev"] = None
         p["mnt_id"] = mid
+        p["source_file"] = (file_place.source_files(mid) or [None])[0]
         points.append(p)
     if image is None and not points:
         return None

@@ -66,6 +66,14 @@ def case(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_MOUNTINFO", str(info))
     monkeypatch.setenv("KIND", "ntfs3")
     monkeypatch.setenv("SRC", "/dev/loop5")
+    # a stand-in /sys and /proc: loop5 is backed by the case's disk.E01, on sda1
+    sysb = tmp_path / "sys"
+    (sysb / "loop5" / "loop").mkdir(parents=True)
+    (sysb / "loop5" / "loop" / "backing_file").write_text(f"{d}/evidence/disk.E01\n")
+    (sysb / "sda1").mkdir()
+    (tmp_path / "proc").mkdir()
+    monkeypatch.setattr(file_place, "SYS_BLOCK", str(sysb))
+    monkeypatch.setattr(file_place, "PROC", str(tmp_path / "proc"))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in (
@@ -114,8 +122,19 @@ def test_a_mount_records_its_image_and_the_point_it_mounted(case, sudo):
         "realpath": str(mnt.resolve()),
         "st_dev": os.stat(mnt).st_dev,
         "mnt_id": 71,
+        "source_file": str(img.resolve()),
     }
     assert "sha256" not in json.dumps(e["mount"])  # mount points are never hashed
+
+
+def test_a_mount_of_a_device_records_the_file_the_device_is_backed_by(case):
+    img = _image(case)
+    mnt = case / "mnt"
+    mnt.mkdir()
+    e = run(case, ["mount", "-o", "ro", "/dev/loop5", str(mnt)])  # after losetup
+    assert e["mount"]["image"] is None  # no input is a file
+    assert [p["source_file"] for p in e["mount"]["points"]] == [str(img.resolve())]
+    assert "registered" not in json.dumps(e["mount"])  # evidence is checked when read
 
 
 def test_an_umount_records_the_mount_it_removed_and_pairs_with_it(case):
