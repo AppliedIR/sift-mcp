@@ -125,6 +125,19 @@ def test_the_block_signs_what_the_gateway_accepts(case):
     assert verify_case(case.dir).exit_code == 0
 
 
+def test_a_keys_file_naming_another_count_unwraps_and_signs_in_the_browser(case):
+    data = keys.load("steve")
+    data["kdf"]["iterations"] = (
+        keys.ITERATIONS + 1
+    )  # the key was wrapped with this release's
+    keys.save("steve", data)
+    entries = [dict(reviewed(case, "F-steve-001"), staged_by="steve")]
+    plan, key = _sign_in_node(case, entries)
+    signed = run("sign", password=PASSWORD, key=key, examiner="steve", plan=plan)
+    assert case.commit(plan, signed["sigs"]).status_code == 200, signed
+    assert verify_case(case.dir).exit_code == 0
+
+
 def test_a_wrong_passphrase_fails_the_login_and_opens_no_key(case):
     entries = [reviewed(case, "F-steve-001")]
     plan = case.plan(entries).json()
