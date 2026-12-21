@@ -908,6 +908,8 @@ def _approve(case, finding_id):
     Skipped with a vhir from before signed decisions."""
     approve = pytest.importorskip("vhir_cli.commands.approve")
     credentials = pytest.importorskip("vhir_cli.credentials")
+    from contextlib import nullcontext
+    from types import SimpleNamespace
     from unittest.mock import patch
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -920,7 +922,18 @@ def _approve(case, finding_id):
     ledger_dir = case_dir / "test-ledger"
     ledger_dir.mkdir(exist_ok=True)
     identity = {"examiner": "tester", "os_user": "tester", "analyst": "tester"}
+    try:  # vhir signs through the examiner's signer, when it has one
+        from vhir_cli import signer
+
+        def unlock(prompt):  # a function that signs body strings, and the public key
+            return (lambda bodies: [ledger.sign_body(b, key) for b in bodies]), pub
+
+        stand_in = SimpleNamespace(unlock=unlock)
+        signing = patch.object(signer, "for_examiner", return_value=stand_in)
+    except ImportError:
+        signing = nullcontext()
     with (
+        signing,
         patch.object(ledger, "LEDGER_DIR", ledger_dir),
         patch.object(credentials, "preflight", return_value=False),
         patch.object(credentials, "unlock", return_value=(key, pub)),

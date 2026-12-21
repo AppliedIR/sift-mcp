@@ -218,7 +218,8 @@ def _resolve_examiner(request: Request) -> str | None:
 # case summary, by id.
 
 VALID_NOTE = (
-    "Valid (not anchored): compare the fingerprint with a copy kept off this machine."
+    "Valid (not anchored): compare the public key fingerprint with a copy kept off "
+    "this machine."
 )
 LEGACY_NOTE = "Approved before 0.6.4, before signing: no signature covers it."
 _view_cache: dict = {"key": None, "value": None}

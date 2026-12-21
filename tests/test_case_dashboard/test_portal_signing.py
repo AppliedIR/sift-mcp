@@ -1118,7 +1118,7 @@ def test_badges_come_from_verify(case):
     served = {f["id"]: f for f in case.get("/api/findings").json()}
     assert served["F-steve-001"]["verification"] == "valid (not anchored)"
     note = case.get("/api/case").json()["verification"]["badge_notes"]["F-steve-001"]
-    assert note.startswith("Valid (not anchored): compare the fingerprint")
+    assert note.startswith("Valid (not anchored): compare the public key fingerprint")
     assert keys.key_fingerprint(keys.active(keys.load("steve"))) in note
     # an item served gains only keys its signed view leaves out
     from vhir_cli.case_io import VIEW_EXCLUDES
