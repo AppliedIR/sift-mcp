@@ -43,6 +43,13 @@ SQL = (
     "con = sqlite3.connect(sys.argv[1], uri=True)\n"
     "print(con.execute('select u from t').fetchone()[0])\n"
 )
+# the URIs are in the break's detail: the fix is fixed text
+UNNAMED_FIX = (
+    "a name in this run's command doesn't read as text, so its record can't name the file it "
+    "points to. Ask the examiner to place a copy under a name that reads as text. Register it "
+    "as evidence only if the examiner supplied it. Then run the command again on the copy's "
+    "plain path"
+)
 PROGRAM_BYTES = 1 << 20  # the largest script a run keeps a copy of
 
 
@@ -545,12 +552,7 @@ def test_a_uri_that_does_not_decode_breaks_the_run_beside_a_registered_file(case
     ]
     assert t.grade == "BROKEN" and uri in t.reason and "doesn't decode" in t.reason
     assert t.break_["kind"] == "unnamed-input"
-    assert t.break_["fix"] == (
-        f"the name in {uri} doesn't read as text, so this run's record can't name the file it "
-        "points to. Ask the examiner to place a copy of it under a name that reads as text. "
-        "Register it as evidence only if the examiner supplied it. Then run the command again "
-        "on the copy's plain path"
-    )
+    assert t.break_["fix"] == UNNAMED_FIX and uri in t.break_["detail"]
 
 
 @pytest.mark.parametrize(
@@ -568,7 +570,7 @@ def test_a_byte_where_no_file_is_read_is_not_said_to_name_one(case, arg):
     assert (
         t.grade == "BROKEN"
         and t.break_["kind"] == "no-inputs"
-        and t.break_["fix"] == ""
+        and t.break_["fix"] == pv._FIX_NO_INPUTS
     )
 
 
@@ -580,38 +582,24 @@ def test_a_localhost_uri_that_does_not_decode_is_said_to(case):
     assert t.grade == "BROKEN" and t.reason.endswith(
         f"recorded no inputs; {uri} doesn't decode, so it names no file"
     )
-    assert t.break_["fix"] == (
-        f"the name in {uri} doesn't read as text, so this run's record can't name the file it "
-        "points to. Ask the examiner to place a copy of it under a name that reads as text. "
-        "Register it as evidence only if the examiner supplied it. Then run the command again "
-        "on the copy's plain path"
-    )  # fmt: skip
+    assert t.break_["fix"] == UNNAMED_FIX and uri in t.break_["detail"]
 
 
-def test_two_uris_that_do_not_decode_are_both_named_in_the_fix(case):
+def test_two_uris_that_do_not_decode_are_both_named_in_the_detail(case):
     one, two = "file:/nonexistent-dir/x%FF.db", "file:/nonexistent-dir/y%FE.db"
     r = _run([sys.executable, "-I", "-c", "print('row read')", one, two])
     t = _grade(case, r["audit_id"], "row read")
     assert _bad(case, r["audit_id"]) == [one, two] and t.grade == "BROKEN"
-    assert t.break_["fix"] == (
-        f"the names in {one} and {two} don't read as text, so this run's record can't name "
-        "the files they point to. Ask the examiner to place a copy of each under a name that "
-        "reads as text. Register it as evidence only if the examiner supplied it. Then run "
-        "the command again on each copy's plain path"
-    )
+    assert t.break_["fix"] == UNNAMED_FIX
+    assert one in t.break_["detail"] and two in t.break_["detail"]
 
 
-def test_a_uri_given_twice_is_named_once_in_the_fix(case):
+def test_a_uri_given_twice_is_named_once(case):
     uri = "file:/nonexistent-dir/x%FF.db"
     r = _run([sys.executable, "-I", "-c", "print('row read')", uri, uri])
     t = _grade(case, r["audit_id"], "row read")
     assert t.grade == "BROKEN" and t.reason.count(uri) == 1
-    assert t.break_["fix"] == (
-        f"the name in {uri} doesn't read as text, so this run's record can't name the file it "
-        "points to. Ask the examiner to place a copy of it under a name that reads as text. "
-        "Register it as evidence only if the examiner supplied it. Then run the command again "
-        "on the copy's plain path"
-    )
+    assert t.break_["fix"] == UNNAMED_FIX and uri in t.break_["detail"]
 
 
 def test_the_ingest_gate_refuses_with_the_fix_and_its_caveat(case):

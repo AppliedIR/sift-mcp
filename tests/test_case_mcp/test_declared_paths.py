@@ -53,7 +53,8 @@ FIX_ORIGIN = (
     "or, for a finding only, declare how it was made with log_external_action, "
     "naming registered evidence or recorded outputs in input_files and this file "
     "in output_files. Declare first: reads made before the declaration don't link, "
-    "so re-run them after it or cite the declaration's audit_id"
+    "so re-run them after it or cite the declaration's audit_id. Never register a file "
+    "you or a tool made as evidence: only the examiner's originals are evidence"
 )
 
 

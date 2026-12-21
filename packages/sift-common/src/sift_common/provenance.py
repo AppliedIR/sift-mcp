@@ -34,11 +34,21 @@ _FIX_ORIGIN = (
     "or, for a finding only, declare how it was made with log_external_action, "
     "naming registered evidence or recorded outputs in input_files and this file "
     "in output_files. Declare first: reads made before the declaration don't link, "
-    "so re-run them after it or cite the declaration's audit_id"
+    "so re-run them after it or cite the declaration's audit_id. Never register a file "
+    "you or a tool made as evidence: only the examiner's originals are evidence"
 )
 _FIX_CLOCK = ("; this input names the step that made it, but the two times are on different clocks: the case's audit/wintools-mcp.jsonl has the Windows "
               "machine's time and the other logs in audit/ have this SIFT machine's. Ask the examiner to check the Windows machine's clock, then run the tool again")  # fmt: skip
-_FIX_UNHASHED = "once its hash job ends, run vhir evidence verify, then trace again"
+_FIX_UNHASHED = ("its hash job hasn't ended: wait for it (evidence_verify fills in a "
+                 "registered file's hash) before relying on this step")  # fmt: skip
+_FIX_EXAMINER = "Tell the examiner: {}. Don't retry it or repair anything yourself"
+_FIX_NO_INPUTS = ("cite the step that read the evidence this came from; if no recorded "
+                  "step did, tell the examiner")  # fmt: skip
+_FIX_QUOTE = ("quote, word for word, lines the cited operation's output holds that support "
+              "the same claim. If its saved output is too large to check, run a step with "
+              "smaller output and cite that; if it is missing or changed, tell the examiner "
+              "and don't retry")  # fmt: skip
+_FIX_REINGEST = "re-ingest its source with this version, then query again and cite that"
 
 
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -379,8 +389,10 @@ def _other_hash(real: str, recorded: str, registered: str) -> Trace | None:
         and (recorded != registered)
     ):
         return _broken("hash-mismatch", f"{real} was recorded with SHA-256 {recorded}, "
-                       f"but is registered with {registered}", "verify the evidence "
-                       "(vhir evidence verify), then run the step again")  # fmt: skip
+                       f"but is registered with {registered}", "call evidence_verify. If it "
+                       "reports the evidence unchanged, run the step again and cite that; "
+                       "otherwise tell the examiner the evidence changed, and don't retry "
+                       "or register anything")  # fmt: skip
     return None
 
 
@@ -532,7 +544,7 @@ def _job(case: Case, real: str, job_id: str) -> tuple[str, Trace | dict]:
         if e.get("tool") in ("hash_complete", "hash_failed") else []).get((job_id, real), [])  # fmt: skip
     if not closes:
         return "", _broken("hash-pending", f"hash pending (job {job_id}): {real}",
-                           "wait for the job to finish, then trace again")  # fmt: skip
+                           _FIX_UNHASHED)  # fmt: skip
     if len({(r.get("sha256"), r.get("error")) for _e, _l, r in closes}) > 1:
         named = [{"audit_id": e.get("audit_id", ""), "entry_sha256": _line_sha256(case, line),
                   "path": real, "sha256": r.get("sha256", "")} for e, line, r in closes]  # fmt: skip
@@ -608,8 +620,9 @@ def _mount_link(case, real, sha, st_dev, mnt_id, at, seen) -> Trace | None:
            if at is None else "")  # fmt: skip
     return _broken("mount-mismatch", f"{real} is under a recorded mount point, but not "
                    f"read from that mount's filesystem during its recorded life{why}",
-                   "read it through the recorded mount, or record the mount it was "
-                   "read from")  # fmt: skip
+                   "read it through a mount made with run_command and cite that read. "
+                   "A past mount can't be recorded after the fact: if no recorded mount "
+                   "tool can open this evidence, tell the examiner")  # fmt: skip
 
 
 def _folder_trace(case: Case, real: str, folder: dict, at, seen, linked=()) -> Trace:
@@ -874,7 +887,9 @@ def trace_op(case: Case, audit_id: str, _seen: frozenset = frozenset()) -> Trace
     """The registered evidence a recorded operation's inputs came from."""
     items = case.by_id.get(audit_id)
     if not items:
-        return _broken("no-entry", f"no audit entry records {audit_id}")
+        return _broken("no-entry", f"no audit entry records {audit_id}",
+                       _FIX_EXAMINER.format("the case's audit trail has no entry for "
+                                            "this id"))  # fmt: skip
     return _trace_entry(case, *items[0], _seen)
 
 
@@ -1043,7 +1058,8 @@ def _trace_entry(
     output being followed (else its saved stdout)."""
     aid = e["audit_id"]
     if aid in seen:
-        return _broken("cycle", f"{aid} is recorded as its own origin")
+        return _broken("cycle", f"{aid} is recorded as its own origin", _FIX_EXAMINER.format(
+            "the audit trail records a step as its own origin"))  # fmt: skip
     if (twice := _one_entry(case, aid)) is not None:
         return twice
     inputs = _inputs(case, e)
@@ -1056,10 +1072,9 @@ def _trace_entry(
     # what it read through such a URI has no origin, whatever else it read
     if bad or not inputs:
         said = "read a file it doesn't name" if inputs else "recorded no inputs"
-        names, do, files, of, on = ("names", "don't", "files they point", "each", "each") if len(bad) > 1 else ("name", "doesn't", "file it points", "it", "the")  # fmt: skip
-        fix = (f"the {names} in {' and '.join(bad)} {do} read as text, so this run's record can't name the {files} to. Ask the examiner to place a "
-               f"copy of {of} under a name that reads as text. Register it as evidence only if the examiner supplied it. Then run the command "
-               f"again on {on} copy's plain path") if bad else ""  # fmt: skip
+        fix = ("a name in this run's command doesn't read as text, so its record can't name the file it points to. Ask the examiner to place a "
+               "copy under a name that reads as text. Register it as evidence only if the examiner supplied it. Then run the command "
+               "again on the copy's plain path") if bad else _FIX_NO_INPUTS  # fmt: skip
         return _broken("unnamed-input" if inputs else "no-inputs", f"{aid} {said}{why}", fix)  # fmt: skip
     traces, used = [], []
     for i in inputs:
@@ -1081,7 +1096,9 @@ def _trace_entry(
         traces.append(t)
         used.append(i)
     if not traces:
-        return _broken("no-inputs", f"{aid} recorded no inputs but its program")
+        return _broken(
+            "no-inputs", f"{aid} recorded no inputs but its program", _FIX_NO_INPUTS
+        )
     rs = e.get("result_summary") if isinstance(e.get("result_summary"), dict) else {}
     first = used[0]
     real = first["realpath"] or os.path.realpath(first["path"])
@@ -1244,7 +1261,7 @@ def _in_values(quote: list[str], values: list[str], pairs=frozenset()) -> bool:
 def _unverified(why: str, links=()) -> Trace:
     return Trace("CITED-UNVERIFIED", links=list(links), reason=why,
                  break_={"kind": "cited-unverified", "detail": why,
-                         "fix": "quote the output the cited operation produced"})  # fmt: skip
+                         "fix": _FIX_QUOTE})  # fmt: skip
 
 
 def _run_missing(case: Case, e: dict, quote: list[str]) -> tuple[list[str], list[str]]:
@@ -1304,7 +1321,9 @@ def _reference(case: Case, e: dict, line: bytes) -> Trace:
     ref = e.get("reference") if isinstance(e.get("reference"), dict) else {}
     why = f"reference data from {ref.get('source') or e.get('tool', '')}, not evidence"
     return Trace("BROKEN", links=[link], reason=why,
-                 break_={"kind": "reference", "detail": why, "fix": ""})  # fmt: skip
+                 break_={"kind": "reference", "detail": why, "fix": "this is expected: reference "
+                         "data never stands in for evidence. Keep it, and also cite evidence that "
+                         "supports the claim"})  # fmt: skip
 
 
 def trace_artifact(case: Case, audit_id: str, content: str) -> Trace:
@@ -1327,7 +1346,7 @@ def trace_artifact(case: Case, audit_id: str, content: str) -> Trace:
         f"{t.reason}; {why}" if t.reason else why
     )  # a DECLARED's own reason stays first
     if t.grade in ("FULL", "DECLARED"):
-        fix = "make each log a readable regular file, then record the finding again"
+        fix = _FIX_EXAMINER.format("audit logs named here couldn't be read")
         return Trace("AMBIGUOUS", t.root, t.roots, t.links, t.candidates,
                      {"kind": "audit-unreadable", "detail": why, "fix": fix}, reason)  # fmt: skip
     t.reason = reason
@@ -1466,8 +1485,9 @@ def _summary_break(e: dict, params: dict) -> Trace | None:
     overflow = _count(params.get("result_ingests_overflow"))
     if missing:
         return _broken("ingests-unrecorded", f"{aid} counted {missing} documents with "
-                       "no recorded ingest", "query only records an ingest wrote, and "
-                       "cite that")  # fmt: skip
+                       "no recorded ingest", "query only records that carry "
+                       "vhir.ingest_audit_id (an ingest wrote them) and cite that; the "
+                       "finding then claims only the count that query returned")  # fmt: skip
     if overflow:
         return _broken("ingests-unrecorded", f"{aid}: ingests not fully listed "
                        f"({overflow})", "narrow the query so every ingest it counts "
@@ -2009,7 +2029,8 @@ def _match_back(
             d = by_key.get((r.get("_index"), r.get("_id")))
             if d is None:
                 return _broken("no-results-recorded", f"{aid} didn't record the "
-                               f"record {r.get('_id')} it returned")  # fmt: skip
+                               f"record {r.get('_id')} it returned", _FIX_EXAMINER.format(
+                                   "a query returned a record it didn't record"))  # fmt: skip
             key = (d.get("_index"), d.get("_id"))
             followed[key] = d
             if not ev:
@@ -2048,7 +2069,7 @@ def _reference_steps(
             if not ops:
                 return _broken("reference-not-recorded", f"{e['audit_id']}: record "
                                f"{d.get('_id')}'s {group} data names no step that wrote it",
-                               links=t.links)  # fmt: skip
+                               "enrich again, then query and cite that", links=t.links)  # fmt: skip
             for op in ops:
                 found = case.by_id.get(op) or []
                 if not found:
@@ -2094,7 +2115,8 @@ def _follow(
     for ingest, doc in follow:
         if ingest not in traced:
             traced[ingest] = trace_op(case, ingest, seen) if ingest else _broken(
-                "no-results-recorded", f"{e['audit_id']} returned a record with no ingest")  # fmt: skip
+                "no-results-recorded", f"{e['audit_id']} returned a record with no ingest",
+                _FIX_REINGEST)  # fmt: skip
         t = replace(traced[ingest])  # a record's own checks stay its own
         if (t.grade == "BROKEN" and (t.break_ or {}).get("kind") == "no-recorded-origin"
                 and doc is not None and not doc.get("content_hash")
@@ -2104,7 +2126,7 @@ def _follow(
             # recorded tools, but indexed with no provenance to follow
             old = _broken("recorded-before-0.6.4", f"record {doc.get('_id')} ({ingest}) "
                           "was indexed before 0.6.4 and carries no provenance",
-                          "re-ingest its source in 0.6.4 to trace it",
+                          _FIX_REINGEST,
                           reason=f"{BEFORE_064}: this record was indexed before 0.6.4 and "
                           "carries no provenance; re-ingest its source in 0.6.4 to trace it")  # fmt: skip
             t.break_, t.reason = old.break_, old.reason  # its links and roots stay
@@ -2121,7 +2143,8 @@ def _follow(
             if stamped - {""} and stamped not in (reached, by_folder):
                 t = _broken("stamp-mismatch", f"record {doc.get('_id')} is stamped as from "
                             f"{sorted(stamped)}, but its chain reaches {sorted(reached)}",
-                            links=t.links)  # fmt: skip
+                            _FIX_EXAMINER.format("a record's stamp names other evidence "
+                                                 "than its chain reaches"), links=t.links)  # fmt: skip
         traces.append(t)
         link = _link(
             "recorded-id",

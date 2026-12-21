@@ -978,7 +978,9 @@ def test_a_record_indexed_before_064_says_so_not_made_outside_recorded_tools(c):
     res, st = _cite(c, old, **{"vhir.content_hash": ""})
     a = st["artifacts"][0]
     assert g(res, st)[:2] == ("BROKEN", "recorded-before-0.6.4"), g(res, st)
-    assert a["provenance_break"]["fix"] == "re-ingest its source in 0.6.4 to trace it"
+    assert a["provenance_break"]["fix"] == (
+        "re-ingest its source with this version, then query again and cite that"
+    )
     assert "indexed before 0.6.4 and carries no provenance" in a["provenance_reason"]
 
 
@@ -2441,8 +2443,6 @@ def test_a_window_that_doesnt_record_records_with_no_event_time_isnt_full(c):
     aid = _found_nothing(c, window=WINDOW)  # indices with no untimed count
     res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
     assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
-
-
 # --- a run over a query's saved reply (extractions/<audit id>/response.json) ---
 
 RUN = "sift-tester-20261009-101"
