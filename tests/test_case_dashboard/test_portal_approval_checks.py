@@ -100,7 +100,7 @@ def test_a_clean_approval_is_planned_with_its_checks_in_a_v4_body(case):
     assert r.status_code == 200, r.text
     (b,) = bodies(r)
     assert (b["v"], b["view"], b["checks"]["result"]) == (4, 2, "ok")
-    assert {i["check"] for i in b["checks"]["items"]} == {"ENTRY", "ROOT"}
+    assert {i["check"] for i in b["checks"]["items"]} == {"ENTRY", "GRADE", "ROOT"}
     assert "approval_override_reason" not in b
 
 
@@ -258,6 +258,91 @@ def test_the_reason_is_never_an_entry_field(case):
 
 
 # --- The page ------------------------------------------------------------------
+
+
+# --- A BROKEN grade is a failed check -----------------------------------------
+
+UNLOGGED = "no recorded origin: made outside recorded tools"
+
+
+def broken(case) -> dict:
+    """F-steve-001 as the chain resolver stores a BROKEN chain: no root."""
+    fs = json.loads((case.dir / "findings.json").read_text())
+    f = fs[0]
+    f["provenance_grade"] = "BROKEN"
+    f["artifacts"][0].update(provenance_grade="BROKEN", provenance_reason=UNLOGGED,
+                             provenance_root=None,
+                             provenance_break={"kind": "no-recorded-origin"})  # fmt: skip
+    f["content_hash"] = compute_content_hash(f)
+    case.write("findings.json", fs)
+    return f
+
+
+def failed_codes(checks: dict) -> list[str]:
+    return [i["code"] for i in checks["items"] if i["status"] == "failed"]
+
+
+def test_a_broken_finding_without_a_reason_is_refused(case):
+    broken(case)
+    r = plan(case, [reviewed(case, "F-steve-001")])
+    assert r.status_code == 409 and r.json()["code"] == "CHECKS_FAILED"
+    (item,) = r.json()["items"]
+    assert failed_codes(item["checks"]) == ["GRADE_BROKEN"]
+    (g,) = [i for i in item["checks"]["items"] if i["check"] == "GRADE"]
+    assert (g["subject"], g["detail"]) == ("artifact 1 (sift-steve-001)", UNLOGGED)
+    lists, _ = signing._read_lists(case.dir)
+    p = signing.make_plan(case.dir, "C-1", [reviewed(case, "F-steve-001")], lists,
+                          "steve", public_key(), "2026-10-09T01:00:00+00:00", None)  # fmt: skip
+    assert [x["reason"] for x in p.refused] == ["CHECKS_FAILED"] and p.bodies == []
+
+
+def test_a_broken_finding_is_signed_with_its_reason_and_verifies(case):
+    broken(case)
+    entries = [reviewed(case, "F-steve-001")]
+    r = plan(case, entries, given(case))
+    assert r.status_code == 200, r.text
+    p = r.json()
+    c = case.commit(p, case.sign(p, case.login(p).json()))
+    assert c.status_code == 200, c.text
+    (line,) = case.chain()
+    assert line["approval_override_reason"] == REASON
+    assert failed_codes(line["checks"]) == ["GRADE_BROKEN"]
+    assert verify_case(case.dir).exit_code == 0
+    assert case.item("F-steve-001")["status"] == "APPROVED"
+
+
+def test_a_commit_can_t_drop_the_reason_for_a_broken_finding(case):
+    broken(case)
+    r = plan(case, [reviewed(case, "F-steve-001")], given(case))
+    p = r.json()
+    sigs = case.sign(p, case.login(p).json())
+    signing._challenges[p["challenge_id"]]["approval_override_reasons"] = {}
+    c = case.commit(p, sigs)
+    assert c.status_code == 409 and c.json()["code"] == "CHECKS_FAILED"
+    assert case.chain() == [] and case.item("F-steve-001")["status"] == "DRAFT"
+
+
+def test_the_dialog_shows_a_broken_grade_as_a_failed_check_hashed_as_the_server_does(
+    case,
+):
+    from vhir_cli import approval_checks
+
+    item = broken(case)
+    r = plan(case, [reviewed(case, "F-steve-001")])
+    (got,) = r.json()["items"]
+    node = shutil.which("node") or pytest.skip("node isn't installed")
+    script = ("var API_BASE = ''; function apiHeaders() { return {}; }\n" + block()
+              + "\nconst I = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+              "VHIR_SIGN._test.failedSha256(I.checks).then(h => process.stdout.write("
+              "JSON.stringify([h, VHIR_SIGN._test.provenanceLines(I.item, I.checks)])));")  # fmt: skip
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60,
+                         input=json.dumps({"item": item, "checks": got["checks"]}))  # fmt: skip
+    h, lines = json.loads(out.stdout)
+    assert h == got["failed_sha256"] == approval_checks.failed_sha256(got["checks"])
+    assert [
+        "check-failed",
+        f"check failed: GRADE_BROKEN artifact 1 (sift-steve-001): {UNLOGGED}",
+    ] in lines
 
 
 def frozen(case) -> dict:
