@@ -316,6 +316,31 @@ async def test_a_finding_that_takes_findings_json_past_16_mib_is_stored(rig):
     assert titles[1:] == ["padding", "one more"], titles  # every record kept
 
 
+def _says_what_is_stored(reply: list[dict], stored: dict) -> None:
+    """Each artifact in the reply has the grade, reason and break findings.json
+    holds; a fix it gave before reads "as for artifact N", N in the reply."""
+    arts, shown = stored["artifacts"], {g["artifact"] for g in reply}
+    assert [g["artifact"] for g in reply] == [
+        n for n, a in enumerate(arts, 1) if a["provenance_grade"] != "FULL"
+    ]
+    for g in reply:
+        a = arts[g["artifact"] - 1]
+        assert (g["grade"], g["reason"]) == (
+            a["provenance_grade"],
+            a["provenance_reason"],
+        )
+        brk = a.get("provenance_break")
+        assert ("break" in g) == bool(brk), g
+        if not brk:
+            continue
+        got = g["break"]
+        assert (got["kind"], got["detail"]) == (brk["kind"], brk["detail"]), g
+        if got["fix"] != brk["fix"]:
+            m = int(got["fix"].removeprefix("as for artifact "))
+            assert m < g["artifact"] and m in shown, g
+            assert arts[m - 1]["provenance_break"]["fix"] == brk["fix"], g
+
+
 async def test_the_reply_names_the_artifact_that_set_the_findings_grade(rig):
     d, record = rig
     unverified = art("rd09 line 99: not in the output")
@@ -333,21 +358,20 @@ async def test_the_reply_names_the_artifact_that_set_the_findings_grade(rig):
     ):  # fmt: skip
         res = await record(title, arts)
         (stored,) = _stored(d, title)
-        grades = [{"artifact": n, "grade": a["provenance_grade"],
-                   "reason": a["provenance_reason"]}
-                  for n, a in enumerate(stored["artifacts"], 1)]  # fmt: skip
-        # the reply says what findings.json holds
+        # the reply says what findings.json holds, the break included
         assert res["provenance_grade"] == stored["provenance_grade"] == grade, res
-        assert res["artifact_grades"] == [g for g in grades if g["grade"] != "FULL"], (
-            res
-        )
-        reason = grades[named - 1]["reason"]
-        assert says in reason, grades
+        _says_what_is_stored(res["artifact_grades"], stored)
+        assert res["repair"].startswith(f"{res['finding_id']} is staged and stays"), res
+        assert res["data_provenance"] == "tool_output_may_contain_untrusted_evidence"
+        reason = stored["artifacts"][named - 1]["provenance_reason"]
+        assert says in reason, stored
         assert res["message"] == f"Finding staged as {grade}: Artifact {named}" + (
             f": {reason}" if reason else "."
         ), res
     res = await record("all full", [art(), art(LINES[1])])
-    assert "artifact_grades" not in res and "message" not in res, res
+    assert not {"artifact_grades", "message", "repair", "data_provenance"} & set(res), (
+        res
+    )
     res = await record("no artifacts", audit_ids=[RUN_ID])
     assert res["message"] == "Finding staged as DECLARED.", res
 
@@ -401,3 +425,50 @@ async def test_the_tool_descriptions_state_the_artifact_rules(rig):
                  "A check's reason is up to 2,000 chars of text"):  # fmt: skip
         assert rule in said, rule
     assert "record_timeline_event(event={" in tools["record_timeline_event"]
+
+
+async def test_the_reply_gives_each_break_whole_or_cut_on_one_line(rig):
+    """A break's detail is cut in the reply, on one line, with where to read
+    it whole; findings.json keeps it whole. Ten artifacts with one break give
+    its fix once."""
+    d, record = rig
+    long = "rd09 line 99: " + "x" * 3000
+    res = await record("long quote", [art(long)])
+    (stored,) = _stored(d, "long quote")
+    (g,) = res["artifact_grades"]
+    fid = res["finding_id"]
+    whole = stored["artifacts"][0]["provenance_break"]["detail"]
+    assert len(whole) > 3000 and g["break"]["kind"] == "cited-unverified"
+    cut = f"… (cut: get_findings finding_id={fid} has it whole)"
+    assert g["break"]["detail"] == whole[:500] + cut, g
+    assert g["reason"].endswith(cut) and len(g["reason"]) == 500 + len(cut)
+    res = await record("ten alike", [art(f"rd09 line {n}: missing") for n in range(10)])
+    fixes = [g["break"]["fix"] for g in res["artifact_grades"]]
+    assert fixes[1:] == ["as for artifact 1"] * 9 and len(fixes[0]) > 20, fixes
+    assert len(json.dumps(res)) < 16 << 10
+
+
+def test_a_reply_line_shows_control_characters_as_question_marks():
+    from forensic_mcp.case.manager import _reply_line
+
+    assert _reply_line("a\nb\x07c\x9bd\u00e9", "detail", "F-x") == "a?b?c?d\u00e9"
+    assert _reply_line(None, "fix", "F-x") == ""
+    # bidi overrides, zero-width and line separators reorder or break the line
+    assert _reply_line("a\u202eb\u200bc\u2028d\u2029e", "fix", "F-x") == "a?b?c?d?e"
+
+
+def test_a_long_fix_is_cut_and_a_repeated_one_points_back():
+    from forensic_mcp.case.manager import _artifact_grades
+
+    def broken(fix):
+        return {"provenance_grade": "BROKEN", "provenance_reason": "r",
+                "provenance_break": {"kind": "k\n", "detail": "d", "fix": fix}}  # fmt: skip
+
+    full = {"provenance_grade": "FULL", "provenance_reason": ""}
+    long = "f" * 1500
+    got = _artifact_grades([full, broken(long), broken(long), broken("")], "F-x")
+    assert "break" not in got[0]
+    assert got[1]["break"] == {"kind": "k?", "detail": "d", "fix": "f" * 1000
+                               + "… (cut: get_findings finding_id=F-x has it whole)"}  # fmt: skip
+    assert got[2]["break"]["fix"] == "as for artifact 2"
+    assert got[3]["break"]["fix"] == ""  # no fix is never "as for" another

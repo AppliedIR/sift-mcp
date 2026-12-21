@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -280,6 +281,62 @@ def _scanned_logs(audit_dir: Path) -> list[Path]:
 
 _MAX_ARTIFACTS = 10
 _MAX_QUOTE = 64 << 10  # chars of an artifact's content or extraction; longer is refused
+# record_finding's reply: a break's texts, each on one line and cut at these
+# lengths (findings.json keeps them whole); what tells the AI how to repair
+_REPLY_CAPS = {"kind": 100, "reason": 500, "detail": 500, "fix": 1000}
+_UNSAFE = frozenset({"Cf", "Cs", "Zl", "Zp"})  # reorder or break the line
+_REPAIR = (
+    "{fid} is staged and stays as it is: don't record it again to change its grade. "
+    "An artifact's break, where it has one, says where its chain stops and what fixes it. "
+    "Where a fix leads to a new recorded step, record one corrected finding: each new step "
+    "takes the place of the broken artifact it repeats, and every other artifact {fid} "
+    "cited stays. Name {fid} in related_findings and say why, then tell the examiner {fid} "
+    "should be rejected. Where a fix says to tell the examiner, do only that. If the "
+    "corrected chain doesn't support the claim, change the claim, not the chain: never drop "
+    "an artifact no new step takes the place of, quote lines the cited output doesn't hold, "
+    "register a file you or a tool made, or declare a step that didn't happen"
+)
+
+
+def _reply_line(text, cap: str, finding_id: str) -> str:
+    """A break's text for the reply: one line, control, format (bidi,
+    zero-width) and line or paragraph separator characters shown as ?, cut at its cap with where to read it whole."""
+    s = "".join(
+        "?"
+        if ord(c) < 32 or 127 <= ord(c) < 160 or unicodedata.category(c) in _UNSAFE
+        else c
+        for c in str(text or "")
+    )
+    if len(s) > _REPLY_CAPS[cap]:
+        s = (
+            s[: _REPLY_CAPS[cap]]
+            + f"… (cut: get_findings finding_id={finding_id} has it whole)"
+        )
+    return s
+
+
+def _artifact_grades(artifacts: list[dict], finding_id: str) -> list[dict]:
+    """Each artifact's grade and reason, and for one that isn't FULL its
+    stored break: kind, detail and fix. A fix an earlier artifact's reply
+    already gave is "as for artifact N"."""
+    grades, given = [], {}
+    for n, a in enumerate(artifacts, 1):
+        g = {"artifact": n, "grade": a["provenance_grade"],
+             "reason": _reply_line(a["provenance_reason"], "reason", finding_id)}  # fmt: skip
+        brk = a.get("provenance_break")
+        if g["grade"] != "FULL" and isinstance(brk, dict) and brk:
+            fix = _reply_line(brk.get("fix"), "fix", finding_id)
+            if fix in given:
+                fix = f"as for artifact {given[fix]}"
+            elif fix:
+                given[fix] = n
+            g["break"] = {"kind": _reply_line(brk.get("kind"), "kind", finding_id),
+                          "detail": _reply_line(brk.get("detail"), "detail", finding_id),
+                          "fix": fix}  # fmt: skip
+        grades.append(g)
+    return grades
+
+
 _SEND = {  # what each artifact field holds, for the refusal that names it
     "source": "the evidence file or tool the content came from",
     "extraction": "the command or query that produced the content",
@@ -1636,11 +1693,11 @@ class CaseManager:
             "provenance_grade": finding_prov_grade,
             "source_evidence": sanitized.get("source_evidence", ""),
         }
-        grades = [{"artifact": n, "grade": a["provenance_grade"],
-                   "reason": a["provenance_reason"]}
-                  for n, a in enumerate(validated_artifacts, 1)]  # fmt: skip
+        grades = _artifact_grades(validated_artifacts, finding_id)
         if not_full := [g for g in grades if g["grade"] != "FULL"]:
             result["artifact_grades"] = not_full
+            # a reason or a detail can quote evidence
+            result["data_provenance"] = "tool_output_may_contain_untrusted_evidence"
         if finding_prov_grade != "FULL" or not_full:
             # the artifact that set the grade, among those finding_grade counts
             counted = [g for g, t in zip(grades, artifact_traces, strict=True)
@@ -1652,6 +1709,7 @@ class CaseManager:
                 else f": Artifact {first['artifact']}"
                 + (f": {first['reason']}" if first["reason"] else ".")
             )
+            result["repair"] = _REPAIR.format(fid=finding_id)
         if timeline_event_id:
             result["timeline_event_id"] = timeline_event_id
         if iocs_extracted:
