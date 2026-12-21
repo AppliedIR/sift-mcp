@@ -214,6 +214,9 @@ class StdioMCPBackend(MCPBackend):
         self._generation = 0  # bumped by each start: which session a call ran on
         self._stream = None  # the read stream of _session, stored with it
         self._stopped = weakref.WeakSet()  # sessions the gateway closed itself
+        # the start failure last logged as an error: the same one again is
+        # logged at debug, so a backend retried for hours logs it once
+        self._failure_said: str | None = None
 
     async def _reset_if_current(self, generation: int, *, context: str) -> None:
         """Reset after the child of session `generation` is gone. A newer
@@ -320,12 +323,11 @@ class StdioMCPBackend(MCPBackend):
             self._instructions = result.instructions
             self._server_version = _version_of(result)
             self._started = True
+            self._failure_said = None
             logger.info("Backend %s started (stdio)", self.name)
         except asyncio.TimeoutError:
-            logger.error(
-                "Backend %s session.initialize() timed out after %ds",
-                self.name,
-                _INITIALIZE_TIMEOUT,
+            self._say_failure(
+                f"session.initialize() timed out after {_INITIALIZE_TIMEOUT}s"
             )
             await self._safe_cleanup(context="cleanup after initialize timeout")
             raise
@@ -341,17 +343,16 @@ class StdioMCPBackend(MCPBackend):
                 if cause is None:
                     logger.debug("Backend %s start cancelled", self.name)
                     raise
-                logger.error(
-                    "Backend %s failed to start: %s: %s",
-                    self.name,
-                    type(cause).__name__,
-                    cause,
-                )
+                self._say_failure(f"{type(cause).__name__}: {cause}")
                 raise cause from None
-            logger.error(
-                "Backend %s failed to start: %s: %s", self.name, type(exc).__name__, exc
-            )
+            self._say_failure(f"{type(exc).__name__}: {exc}")
             raise
+
+    def _say_failure(self, why: str) -> None:
+        """A failed start's line: an error the first time, debug while it repeats."""
+        level = logging.DEBUG if why == self._failure_said else logging.ERROR
+        self._failure_said = why
+        logger.log(level, "Backend %s failed to start: %s", self.name, why)
 
     async def close(self) -> None:
         """The one close of a stdio session by the gateway: SB.stop() and the

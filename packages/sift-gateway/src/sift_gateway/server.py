@@ -75,6 +75,10 @@ _LOAD_RETRY_SECONDS = 10
 
 # How often the late-start checker runs, and retries a join that isn't loaded
 _LATE_START_SECONDS = 30
+# A backend that keeps failing to start is tried on fewer of the checker's
+# passes: the wait doubles from one pass up to this long. A call, or the
+# examiner's start, starts it at once.
+_LATE_START_MAX_SECONDS = 600
 
 # How long a stop waits for another stop of a retired copy already in flight
 _OTHER_STOP_WAIT = 10.0
@@ -83,6 +87,11 @@ _OTHER_STOP_WAIT = 10.0
 # endpoint exists from boot, so a first join is served there, never by the
 # aggregate endpoint.
 JOINABLE: tuple[str, ...] = ("wintools-mcp",)
+
+
+def _why(exc: BaseException) -> str:
+    """A failed start, as the late-start back-off compares them."""
+    return f"{type(exc).__name__}: {exc}"
 
 
 def _held_path() -> Path:
@@ -182,6 +191,10 @@ class Gateway:
         self._checker_stopping = False
         # Backends the boot start hasn't finished with: they read "starting"
         self._booting: set[str] = set()
+        # A backend that failed to start: the checker's passes to skip before
+        # it tries again, the wait in passes, and the error last logged
+        # (logged again only when it changes). A start by anyone ends it.
+        self._late_waits: dict[str, tuple[int, int, str]] = {}
         # Clear while the boot start runs: until it ends, a tool not in the
         # map may be one it is still listing
         self._boot_done = asyncio.Event()
@@ -259,6 +272,11 @@ class Gateway:
                 if self._checker_stopping:
                     return
                 logger.error("Failed to start backend %s: %s", name, exc)
+                self._late_waits[name] = (
+                    0,
+                    0,
+                    _why(exc),
+                )  # logged; the next pass tries
             finally:
                 self._booting.discard(name)
 
@@ -433,6 +451,7 @@ class Gateway:
                 why = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
                 text = f"Backend {backend_name} didn't start ({why})."
                 raise RuntimeError(text) from exc
+            self._late_waits.pop(backend_name, None)
             if starter == "call":
                 backend.last_tool_call = time.monotonic()
             await self._build_tool_map()
@@ -571,6 +590,7 @@ class Gateway:
                 if backend.started:
                     await asyncio.wait_for(in_own_task(backend.stop()), timeout=10.0)
                 await asyncio.wait_for(in_own_task(backend.start()), timeout=30.0)
+                self._late_waits.pop(name, None)  # a start ends the back-off
             finally:
                 await self._build_tool_map()
             await self.sync_case_after_start(backend)
@@ -650,6 +670,17 @@ class Gateway:
         task.cancel()
         await asyncio.wait({task})
 
+    def _late_start_failed(self, name: str, exc: BaseException) -> None:
+        """The checker's try of ``name`` failed: twice the wait before the
+        next (from one pass, at most _LATE_START_MAX_SECONDS of passes), and
+        the error logged unless it is the one last logged."""
+        _, wait, said = self._late_waits.get(name, (0, 0, ""))
+        wait = min(max(wait * 2, 1), _LATE_START_MAX_SECONDS // _LATE_START_SECONDS)
+        why = _why(exc)
+        self._late_waits[name] = (wait - 1, wait, why)
+        level = logging.DEBUG if why == said else logging.WARNING
+        logger.log(level, "Late-start failed for %s: %s", name, exc)
+
     async def _late_start_checker(self) -> None:
         """Periodically retry failed backends and re-sync case on started ones.
 
@@ -670,8 +701,14 @@ class Gateway:
                 for name, backend in list(self.backends.items()):
                     if name in self._pending_backends:
                         continue  # the loader is replacing it
+                    if backend.started:  # however it started: a restart, the loader
+                        self._late_waits.pop(name, None)
                     started = False  # whether this pass started it (and synced)
                     if not backend.started:
+                        skip, wait, said = self._late_waits.get(name, (0, 0, ""))
+                        if skip > 0:  # backing off: a later pass tries it
+                            self._late_waits[name] = (skip - 1, wait, said)
+                            continue
                         try:
                             _, started = await self.ensure_backend_started(
                                 name, "checker"
@@ -683,7 +720,7 @@ class Gateway:
                         ) as exc:
                             if self._checker_stopping:
                                 return
-                            logger.warning("Late-start failed for %s: %s", name, exc)
+                            self._late_start_failed(name, exc)
                             continue
                         if self._checker_stopping:
                             return
