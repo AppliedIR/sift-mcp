@@ -35,6 +35,7 @@ ROOT = {"path": f"{EV}/samples.7z", "sha256": H7Z, "label": "AI-registered"}
 IMG = {"path": f"{EV}/disk.E01", "sha256": HIMG, "label": "examiner-registered"}
 PRE = "recorded before 0.6.4"
 UNLOGGED = "no recorded origin: made outside recorded tools"
+COPY = f"{X}/manual/<script>x</script>.txt"  # a file name evidence chose
 QUERY_064 = f"{PRE}: opensearch-steve-009 records no results to follow"
 REFUSED = "opensearch-steve-20261010-01m4jqrv8a3pvvm7vnfq1t2g0c"
 
@@ -77,7 +78,9 @@ FINDINGS = [
         link("manifest", "opensearch-steve-002", ROOT["path"], H7Z, "mem2.raw", HM2),
         link("recorded-id", "opensearch-steve-003", "mem2.raw", HM2, "doc:vol/abc", HDOC)])),
     chained("F-steve-004", "BROKEN",
-            art("BROKEN", UNLOGGED, root=None, brk={"kind": "no-recorded-origin"})),
+            art("BROKEN", UNLOGGED, root=None, brk={"kind": "no-recorded-origin",
+                "detail": COPY + " (SHA-256 " + HOUT + ") has no recorded origin",
+                "fix": "re-make it with run_command"})),
     finding("F-steve-005", provenance_grade="IMPORTED",
             imported_from={"case_id": "case-A", "examiner": "alice",
                            "exported_at": "2026-10-08T09:00:00Z"},
@@ -232,6 +235,21 @@ def test_the_unlogged_bash_route_shows_broken_and_its_reason(shown):
     s = shown["F-steve-004"]
     assert ">BROKEN<" in s["card"] and UNLOGGED in s["card"]
     assert "BROKEN" in s["panel"] and UNLOGGED in s["panel"]
+
+
+def test_a_broken_artifact_names_where_its_chain_stops_and_what_the_ai_was_told(shown):
+    """The stored detail names the file, escaped; the stored fix is folded
+    away under what the AI was told. A FULL artifact shows neither."""
+    p = shown["F-steve-004"]["panel"]
+    assert "<script>" not in p and "&lt;script&gt;x&lt;/script&gt;.txt" in p
+    assert f"where the chain stops: {COPY} (SHA-256 {HOUT})" in text(p).replace(
+        "&lt;", "<"
+    ).replace("&gt;", ">")
+    assert (
+        "<summary>what the AI was told</summary>re-make it with run_command</details>"
+        in p
+    )
+    assert "where the chain stops" not in shown["F-steve-001"]["panel"]
 
 
 def test_every_method_is_shown(shown):
