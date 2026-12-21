@@ -587,6 +587,44 @@ def test_a_search_that_records_no_results_is_never_full(c):
     assert g(res, st)[:2] == ("BROKEN", "no-results-recorded"), g(res, st)
 
 
+def test_a_search_that_found_nothing_isnt_told_to_run_again_for_the_same_grade(c):
+    _ingested_samples(c)
+    aid = _search(
+        c, [], result_ingests=[], text=json.dumps({"total": 0, "results": []})
+    )
+    res, st = c.find([{"content": '"total": 0', "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "no-results-recorded"), g(res, st)
+    assert "same grade" in st["artifacts"][0]["provenance_break"]["fix"]
+
+
+def test_a_refused_query_is_broken_nothing_searched_not_recorded_before_064(c):
+    """From 0.6.4 a query with no results and no reply was refused (an index
+    pattern that matched no open index): not an older query."""
+    _ingested_samples(c)
+    aid = "opensearch-tester-20261009-01m9r5d7wjty2g01x7kqk0xk7y"
+    c.op("opensearch-mcp", aid, tool="idx_search",
+         params={"query": "evil.exe", "index": "case-x-nosuch-*", "scope": "case-x-nosuch-*"},
+         result_summary="no open index matched")  # fmt: skip
+    res, st = c.find([{"content": "evil.exe", "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "nothing-searched"), g(res, st)
+    assert "no open index matched" in st["artifacts"][0]["provenance_reason"]
+    assert "0.6.4" not in st["artifacts"][0]["provenance_reason"]
+
+
+def test_a_count_whose_matches_all_lack_an_ingest_says_so_not_no_results(c):
+    _ingested_samples(c)
+    aid = "opensearch-tester-20261009-072"
+    resp = c.file(f"extractions/{aid}/response.json", json.dumps({"count": 7}))
+    c.op("opensearch-mcp", aid, tool="idx_count",
+         params={"query": "4624", "result_ingests": [], "result_ingests_missing": 7},
+         result_summary="count=7", response={"path": resp, "sha256": sha(resp)})  # fmt: skip
+    res, st = c.find([{"content": "7", "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "ingests-unrecorded"), g(res, st)
+    assert (
+        "7 documents with no recorded ingest" in st["artifacts"][0]["provenance_reason"]
+    )
+
+
 def test_each_link_carries_its_entry_line_hash_and_the_root_hash(c):
     """What an approval signs: each link's line hash, and the root's hash."""
     z = _seven_zip(c)

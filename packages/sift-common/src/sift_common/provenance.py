@@ -1338,10 +1338,17 @@ def _trace_artifact(case: Case, audit_id: str, content: str) -> Trace:
     params = e.get("params") if isinstance(e.get("params"), dict) else {}
     if "result_docs" in params or "result_ingests" in params or "response" in e:
         return _trace_query(case, e, line, params, quote)
-    if e.get("tool") in _QUERIES:  # neither results nor a response: an older query
+    if e.get("tool") in _QUERIES and _COUNTER_ID.search(audit_id):
+        # neither results nor a response, and a counter id: an older query
         return _broken("recorded-before-0.6.4", f"{audit_id} was {BEFORE_064}: it "
                        "records no results to follow", "run the query again and cite that",
                        reason=f"{BEFORE_064}: {audit_id} records no results to follow")  # fmt: skip
+    if e.get("tool") in _QUERIES:  # from 0.6.4 a query with neither was refused
+        said = e.get("result_summary")
+        said = f": {said}" if isinstance(said, str) and said else ""
+        return _broken("nothing-searched", f"{audit_id} was refused before it searched "
+                       f"anything{said}", "check index= and the case, then search again "
+                       "and cite that")  # fmt: skip
     missing, skipped = _run_missing(case, e, quote)
     if missing and (said := _declared_summary(e)) is not None:
         missing = [q for q in missing if q not in said]
@@ -1373,8 +1380,13 @@ def _trace_query(
     docs = [d for d in params.get("result_docs") or [] if isinstance(d, dict)]
     ingests = [i for i in params.get("result_ingests") or [] if isinstance(i, str)]
     if not docs and not ingests:
-        return _broken("no-results-recorded", f"{aid} recorded no results to follow",
-                       "run the query again and cite that")  # fmt: skip
+        # it counted records, none with an ingest id: say that, not "no results"
+        if (unrecorded := _summary_break(e, params)) is not None:
+            return unrecorded
+        return _broken("no-results-recorded", f"{aid} found nothing, and records nothing "
+                       "that says what it searched", "running it again gives the same grade: "
+                       "record the rule-out, and the examiner gives a reason when approving "
+                       "it")  # fmt: skip
     resp = e.get("response") if isinstance(e.get("response"), dict) else {}
     shown: set = set()
     values, why = _saved_values(
