@@ -369,7 +369,9 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
           BROKEN: where the chain stops (e.g. a file made outside recorded tools,
             or reference data such as threat intel, which is never evidence).
           CITED-UNVERIFIED: the quote isn't in what the cited tool produced.
-        Cite the operation whose output you quote; register only originals.
+        Cite the operation whose output you quote; register only originals. A
+        search that found nothing traces through every record in the indices it
+        searched: to rule something out, search only the indices the claim is about.
 
         Tip: stage findings soon after analysis — audit_ids from earlier tool
         calls may be lost to context compaction.
