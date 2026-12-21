@@ -1383,10 +1383,12 @@ def _trace_query(
         # it counted records, none with an ingest id: say that, not "no results"
         if (unrecorded := _summary_break(e, params)) is not None:
             return unrecorded
-        return _broken("no-results-recorded", f"{aid} found nothing, and records nothing "
-                       "that says what it searched", "running it again gives the same grade: "
-                       "record the rule-out, and the examiner gives a reason when approving "
-                       "it")  # fmt: skip
+        if not isinstance(params.get("searched"), dict):
+            return _broken("no-results-recorded", f"{aid} found nothing, and records nothing "
+                           "that says what it searched", "run it again on an opensearch-mcp "
+                           "that records what a search covered, and cite the new audit_id; "
+                           "or record the rule-out, and the examiner gives a reason when "
+                           "approving it")  # fmt: skip
     resp = e.get("response") if isinstance(e.get("response"), dict) else {}
     shown: set = set()
     values, why = _saved_values(
@@ -1403,6 +1405,8 @@ def _trace_query(
     # a summary (or detections) counts records it can't trace: never FULL
     if (unrecorded := _summary_break(e, params)) is not None:
         return unrecorded
+    if not docs and not ingests:  # found nothing: traced through what it searched
+        return _searched_empty(case, e, line, params)
     follow = [(d.get("ingest_audit_id", ""), d) for d in docs] or [
         (i, None) for i in ingests
     ]
@@ -1427,6 +1431,115 @@ def _summary_break(e: dict, params: dict) -> Trace | None:
 
 def _count(value) -> int:
     return value if isinstance(value, int) and value > 0 else 0
+
+
+# where each query's saved reply says how many records matched
+_REPLY_TOTALS = {
+    "idx_search": "total",
+    "idx_count": "count",
+    "idx_aggregate": "total_docs",
+}
+
+
+def _n(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
+    """A query that found nothing, traced through what it searched
+    (`params.searched`, recorded from the query's own request): every record in
+    the indices it searched, not only those its query or window looked at.
+    FULL only when every shard answered in time, it counted exactly 0, as its
+    saved reply says too, and every record searched came from a listed,
+    recorded ingest; then the worst of those ingests. Anything else is BROKEN."""
+    aid, s = e["audit_id"], params["searched"]
+    hits = _n(s.get("hits"))
+    if hits != 0 or s.get("hits_relation") != "eq" or s.get("v") != 1:
+        if hits:
+            return _broken("no-results-recorded", f"{aid} counted {hits} records but "
+                           "returned none", "page with offset or narrow the query, and cite "
+                           "the reply that returned them")  # fmt: skip
+        return _broken("no-results-recorded", f"{aid} records what it searched in a form "
+                       "this version can't read", "run it again and cite that")  # fmt: skip
+    shards = s.get("shards") if isinstance(s.get("shards"), dict) else {}
+    total, done, skipped, failed = (
+        _n(shards.get(k)) for k in ("total", "successful", "skipped", "failed")
+    )
+    incomplete = _broken("search-incomplete", f"{aid}: {done} of {total} shards answered"
+                         f"{', timed out' if s.get('timed_out') is not False else ''}: a 0 "
+                         "from part of the indices isn't 'nothing found'", "repair the index "
+                         "its partial_warning names, or narrow index=, then search again and "
+                         "cite that")  # fmt: skip
+    if None in (total, done, skipped, failed) or failed or skipped or done != total:
+        return incomplete
+    if s.get("timed_out") is not False:
+        return incomplete
+    if total == 0:
+        return _broken("nothing-searched", f"{aid} searched no index", "check index= and "
+                       "the case, ingest the evidence, then search again and cite that")  # fmt: skip
+    resp = e.get("response") if isinstance(e.get("response"), dict) else {}
+    reply = _saved_reply(relocated(case, e, resp.get("path")), resp.get("sha256"))
+    said = _REPLY_TOTALS.get(e.get("tool", ""))
+    if (
+        not said
+        or not isinstance(reply, dict)
+        or _n(reply.get(said)) != 0
+        or reply.get("partial")
+    ):
+        return _broken("search-incomplete", f"{aid}'s saved reply doesn't say 0 from every "
+                       "shard", "search again and cite that")  # fmt: skip
+    indices = [i for i in s.get("indices") or [] if isinstance(i, dict)]
+    ingests = [i for i in s.get("ingests") or [] if isinstance(i, dict)]
+    records = _n(s.get("records"))
+    counts = [_n(i.get("records")) for i in indices + ingests]
+    ids = [i.get("id") for i in ingests]
+    named = all(isinstance(i, str) and i for i in ids) and all(
+        isinstance(i.get("index"), str) for i in indices
+    )
+    missing, over = (
+        _n(s.get("ingests_missing")),
+        [_n(s.get(k)) for k in ("indices_overflow", "ingests_overflow")],
+    )
+    if None in (records, missing, *over, *counts) or not named:
+        return _broken("ingests-unrecorded", f"{aid} doesn't fully record the records it "
+                       "searched", "search again and cite that")  # fmt: skip
+    if (
+        missing
+        or any(over)
+        or sum(counts[: len(indices)]) != records
+        or sum(counts[len(indices) :]) != records
+    ):
+        return _broken("ingests-unrecorded", f"{aid} searched {records} records, not all "
+                       f"from a listed ingest ({missing} with none)", "narrow index= to "
+                       "indices whose records Valhuntir ingested, then search again and "
+                       "cite that")  # fmt: skip
+    if not ingests:
+        return _broken("nothing-searched", f"{aid}: the indices it searched held no records",
+                       "check index= and the case, ingest the evidence, then search again "
+                       "and cite that")  # fmt: skip
+    t = _follow(case, e, line, [(i, None) for i in dict.fromkeys(ids)])
+    marker = {"hits": 0, "indices": [{"index": i["index"], "records": i["records"]}
+                                     for i in indices]}  # fmt: skip
+    window = {k: params[k] for k in ("time_from", "time_to") if params.get(k)}
+    if window:
+        marker["window"] = window
+    for link in t.links:
+        if link.get("method") == "recorded-id" and link.get("audit_id") == aid:
+            link["searched"] = marker
+    return t
+
+
+def _saved_reply(path, sha256):
+    """A saved reply decoded, when it still has its recorded SHA-256; else None."""
+    try:
+        if os.path.getsize(path) > _QUOTE_FILE_CAP:
+            return None
+        data = read_regular(path)
+        if not sha256 or hashlib.sha256(data).hexdigest() != sha256:
+            return None
+        return json.loads(data.decode("utf-8", errors="surrogateescape"))
+    except (OSError, TypeError, ValueError, NotRegularFile):
+        return None
 
 
 def _match_back(

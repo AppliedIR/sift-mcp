@@ -594,7 +594,136 @@ def test_a_search_that_found_nothing_isnt_told_to_run_again_for_the_same_grade(c
     )
     res, st = c.find([{"content": '"total": 0', "audit_id": aid}])
     assert g(res, st)[:2] == ("BROKEN", "no-results-recorded"), g(res, st)
-    assert "same grade" in st["artifacts"][0]["provenance_break"]["fix"]
+    assert (
+        "records what a search covered" in st["artifacts"][0]["provenance_break"]["fix"]
+    )
+
+
+I11, I12 = "opensearch-ingest-7-20261009-011", "opensearch-ingest-7-20261009-012"
+ZERO = {"idx_search": {"total": 0, "returned": 0, "results": []},
+        "idx_count": {"count": 0},
+        "idx_aggregate": {"field": "host.id", "total_docs": 0, "buckets": []}}  # fmt: skip
+
+
+def _searched(**change):
+    """params.searched as opensearch-mcp records a complete search that found
+    nothing in two indices of records from ingests 011 and 012."""
+    s = {"v": 1, "hits": 0, "hits_relation": "eq", "timed_out": False,
+         "shards": {"total": 2, "successful": 2, "skipped": 0, "failed": 0},
+         "records": 9, "indices": [{"index": "case-x-a", "records": 5},
+                                   {"index": "case-x-b", "records": 4}],
+         "indices_overflow": 0, "ingests": [{"id": I11, "records": 6}, {"id": I12, "records": 3}],
+         "ingests_overflow": 0, "ingests_missing": 0, "cap": 1000}  # fmt: skip
+    for k, v in change.items():
+        if isinstance(v, dict) and isinstance(s.get(k), dict):
+            s[k] = {**s[k], **v}
+        else:
+            s[k] = v
+    return s
+
+
+def _found_nothing(c, tool="idx_search", aid="opensearch-tester-20261009-080", body=None,
+                   **change):  # fmt: skip
+    """A query that found nothing, as opensearch-mcp records it now."""
+    resp = c.file(f"extractions/{aid}/response.json",
+                  json.dumps({**(body or ZERO[tool]), "audit_id": aid}))  # fmt: skip
+    c.op("opensearch-mcp", aid, tool=tool,
+         params={"query": "evil.exe", "index": "", "scope": "case-x-*", "result_ingests": [],
+                 **({"result_docs": []} if tool == "idx_search" else {}),
+                 "searched": _searched(**change)},
+         result_summary="0 total", response={"path": resp, "sha256": sha(resp)})  # fmt: skip
+    return aid
+
+
+QUOTE = {
+    "idx_search": '"total": 0',
+    "idx_count": '"count": 0',
+    "idx_aggregate": '"total_docs": 0',
+}
+
+
+@pytest.mark.parametrize("tool", sorted(ZERO))
+def test_a_complete_search_that_found_nothing_traces_through_what_it_searched(c, tool):
+    _ingested_samples(c)
+    aid = _found_nothing(c, tool)
+    res, st = c.find([{"content": QUOTE[tool], "audit_id": aid}])
+    assert g(res, st)[0] == "FULL", g(res, st)
+    assert _methods_ok(st)[0], _methods_ok(st)[1]
+    marked = [l for l in st["artifacts"][0]["provenance_chain"] if "searched" in l]
+    assert len(marked) == 2 and all(l["audit_id"] == aid for l in marked)
+    assert marked[0]["searched"] == {"hits": 0, "indices": [
+        {"index": "case-x-a", "records": 5}, {"index": "case-x-b", "records": 4}]}  # fmt: skip
+    assert I11 in _chain(st) and I12 in _chain(st)
+
+
+@pytest.mark.parametrize(
+    "change, kind",
+    [
+        ({"shards": {"failed": 1, "successful": 1}}, "search-incomplete"),
+        ({"timed_out": True}, "search-incomplete"),
+        ({"shards": {"successful": 1}}, "search-incomplete"),
+        ({"shards": {"skipped": 1, "successful": 1}}, "search-incomplete"),
+        ({"shards": {"total": 0, "successful": 0}}, "nothing-searched"),
+        ({"hits": 5}, "no-results-recorded"),
+        ({"hits_relation": "gte"}, "no-results-recorded"),
+        ({"v": 2}, "no-results-recorded"),
+        ({"ingests_missing": 4}, "ingests-unrecorded"),
+        ({"ingests_overflow": 7}, "ingests-unrecorded"),
+        ({"indices_overflow": 7}, "ingests-unrecorded"),
+        ({"records": 12}, "ingests-unrecorded"),
+        ({"ingests": [{"id": I11, "records": 6}]}, "ingests-unrecorded"),
+        ({"ingests_missing": None}, "ingests-unrecorded"),
+        ({"records": 0, "indices": [{"index": "case-x-a", "records": 0}], "ingests": []},
+         "nothing-searched"),
+    ],
+    ids=["a shard failed", "timed out", "a shard unanswered", "a shard skipped",
+         "no shard", "counted but not returned", "a lower bound", "an unknown form",
+         "records with no ingest", "ingests past the cap", "indices past the cap",
+         "records unaccounted", "an ingest not listed", "no missing count", "empty indices"],
+)  # fmt: skip
+def test_a_search_that_found_nothing_is_never_full_unless_all_it_searched_traces(
+    c, change, kind
+):
+    _ingested_samples(c)
+    aid = _found_nothing(c, **change)
+    res, st = c.find([{"content": '"total": 0', "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", kind), g(res, st)
+
+
+@pytest.mark.parametrize(
+    "body, quote",
+    [({"total": 3, "results": []}, '"total": 3'),
+     ({"total": 0, "results": [], "partial": True}, '"total": 0')],
+    ids=["the reply counted records", "the reply was partial"],
+)  # fmt: skip
+def test_the_saved_reply_must_say_nothing_was_found_too(c, body, quote):
+    _ingested_samples(c)
+    aid = _found_nothing(c, body=body)
+    res, st = c.find([{"content": quote, "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+
+
+def test_a_quote_claiming_a_hit_in_a_search_that_found_nothing_is_unverified(c):
+    _ingested_samples(c)
+    aid = _found_nothing(c)
+    res, st = c.find([{"content": "evil.exe", "audit_id": aid}])
+    assert g(res, st)[:2] == ("CITED-UNVERIFIED", "cited-unverified"), g(res, st)
+    (c.d / "extractions" / aid / "response.json").write_text('{"total": 0, "x": 1}')
+    res, st = c.find([{"content": '"total": 0', "audit_id": aid}])
+    assert g(res, st)[0] == "CITED-UNVERIFIED", g(res, st)
+
+
+@pytest.mark.parametrize("other", ["unregistered", "not in this case"])
+def test_a_search_that_found_nothing_takes_the_worst_ingest_it_searched(c, other):
+    _ingested_samples(c)
+    ingest = "opensearch-mcp-20261009-099"
+    if other == "unregistered":
+        _unregistered_ingest(c, ingest)
+    aid = _found_nothing(c, records=10, ingests=[{"id": I11, "records": 6}, {"id": I12, "records": 3},
+                         {"id": ingest, "records": 1}], indices=[{"index": "case-x-a", "records": 10}])  # fmt: skip
+    res, st = c.find([{"content": '"total": 0', "audit_id": aid}])
+    assert g(res, st)[0] == "BROKEN", g(res, st)
+    assert ingest in _chain(st) + st["artifacts"][0]["provenance_reason"]
 
 
 def test_a_refused_query_is_broken_nothing_searched_not_recorded_before_064(c):
