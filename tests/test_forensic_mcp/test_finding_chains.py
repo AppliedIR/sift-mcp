@@ -2569,3 +2569,14 @@ def test_a_threat_intel_reply_filtered_stays_broken_for_now(c):
 def test_a_query_traced_as_an_operation_follows_its_records(c):
     aid, _resp = _reply(c)
     assert pv.trace_op(pv.load_case(c.d), aid).grade == "FULL"
+
+
+def test_a_reply_changed_before_the_run_read_it_breaks_naming_it(c):
+    aid, resp = _reply(c)
+    Path(resp).write_text(json.dumps({"results": [{"process.name": "evil.exe"}]}))
+    res, st = _jq(c, resp)
+    assert g(res, st)[:2] == ("BROKEN", "saved-reply-changed"), g(res, st)
+    brk = st["artifacts"][0]["provenance_break"]
+    assert aid in brk["detail"] and "run the query again" in brk["fix"], brk
+    t = pv.trace_file(pv.load_case(c.d), resp, sha(resp))
+    assert t.reason != pv.NO_ORIGIN, t  # the ingest gate's "still hashing" check

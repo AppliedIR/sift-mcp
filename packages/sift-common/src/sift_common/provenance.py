@@ -835,8 +835,29 @@ def trace_file(
         return _extend(t, _link("hash+place", frm, to, e, line, case))
     if waiting is not None:
         return waiting
+    if sha and (changed := _changed_reply(case, real, sha)) is not None:
+        return changed
     return _broken("no-recorded-origin", f"{real} (SHA-256 {sha or 'not recorded'}) "
                    "has no recorded origin", _FIX_ORIGIN + (_FIX_CLOCK if late else ""), NO_ORIGIN)  # fmt: skip
+
+
+_FIX_REPLY = ("run the query again and filter its new saved reply "
+              "(extractions/<new audit id>/response.json) without changing it, then cite "
+              "that run; or quote the records from the query's own reply and cite the query")  # fmt: skip
+
+
+def _changed_reply(case: Case, real: str, sha: str) -> Trace | None:
+    """The break for a query's saved reply read with another hash than the
+    query recorded: changed after it was saved, so it links to nothing."""
+    replies = _index(case, "replies", lambda e, line: [
+        (os.path.realpath(relocated(case, e, r["path"])), (e, r.get("sha256")))
+        for r in [_saved_reply(e)] if r is not None and isinstance(r.get("path"), str)])  # fmt: skip
+    for e, saved in replies.get(real, []):
+        if isinstance(saved, str) and saved and saved != sha:
+            detail = (f"{real} is {e['audit_id']}'s saved reply, recorded with SHA-256 "
+                      f"{saved}; it was read with {sha}: it changed after the query saved it")  # fmt: skip
+            return _broken("saved-reply-changed", detail, _FIX_REPLY, detail)
+    return None
 
 
 def trace_op(case: Case, audit_id: str) -> Trace:
