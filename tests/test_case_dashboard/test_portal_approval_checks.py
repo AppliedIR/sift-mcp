@@ -296,6 +296,21 @@ def test_a_broken_finding_without_a_reason_is_refused(case):
     assert [x["reason"] for x in p.refused] == ["CHECKS_FAILED"] and p.bodies == []
 
 
+def test_a_cited_unverified_finding_without_a_reason_is_refused(case):
+    fs = json.loads((case.dir / "findings.json").read_text())
+    f = fs[0]
+    f["provenance_grade"] = "CITED-UNVERIFIED"
+    f["artifacts"][0].update(provenance_grade="CITED-UNVERIFIED",
+                             provenance_reason="the quote isn't in the cited output",
+                             provenance_root=None)  # fmt: skip
+    f["content_hash"] = compute_content_hash(f)
+    case.write("findings.json", fs)
+    r = plan(case, [reviewed(case, "F-steve-001")])
+    assert r.status_code == 409 and r.json()["code"] == "CHECKS_FAILED"
+    assert failed_codes(r.json()["items"][0]["checks"]) == ["GRADE_CITED_UNVERIFIED"]
+    assert plan(case, [reviewed(case, "F-steve-001")], given(case)).status_code == 200
+
+
 def test_a_broken_finding_is_signed_with_its_reason_and_verifies(case):
     broken(case)
     entries = [reviewed(case, "F-steve-001")]
