@@ -378,3 +378,21 @@ def test_with_no_relocation_entry_the_grades_are_todays(m):
     """A case restored before relocation entries were written."""
     m.run_record()
     assert m.grades() == ("BROKEN", "BROKEN", "CITED-UNVERIFIED")
+
+
+def test_a_saved_query_response_read_by_a_run_links_at_the_new_folder(m):
+    disk = m.at_old(m.disk)
+    m.op("opensearch-ingest-1", ING, tool="ingest_delimited", input_files=[disk],
+         input_sha256s=[""], input_detection_method="parsed")  # fmt: skip
+    doc = {"_index": "case-x-evtx", "_id": "d1", "msg": "line-a"}
+    resp = m.file(f"extractions/{QUERY}/response.json", json.dumps({"results": [doc]}))
+    m.op("opensearch-mcp", QUERY, tool="idx_search",
+         params={"query": "line-a", "result_ingests": [ING],
+                 "result_docs": [{"_index": "case-x-evtx", "_id": "d1",
+                                  "ingest_audit_id": ING, "content_hash": "h1",
+                                  "original_sha256": sha(m.disk)}]},
+         response={"path": m.at_old(resp), "sha256": sha(resp)})  # fmt: skip
+    m.relocate(m.old)
+    t = pv.trace_file(pv.load_case(m.d), resp, sha(resp))
+    assert t.grade == "FULL", t
+    assert any(k.get("audit_id") == QUERY for k in t.links), t.links

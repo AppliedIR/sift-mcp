@@ -491,8 +491,19 @@ def _outputs(case: Case, entry: dict) -> list[tuple[str, str]]:
     out += list(zip(files, shas, strict=False))
     if rs.get("output_file"):
         out.append((rs["output_file"], rs.get("output_sha256", "")))
+    if (resp := _saved_reply(entry)) is not None:  # a query's reply, as given
+        out.append((resp.get("path"), resp.get("sha256")))
     return [(relocated(case, entry, p), h) for p, h in out
             if isinstance(p, str) and isinstance(h, str) and h]  # fmt: skip
+
+
+def _saved_reply(entry: dict) -> dict | None:
+    """A query's saved reply ({path, sha256}, top level), never a reference
+    lookup's: one read by a later run is graded through the query's records."""
+    resp = entry.get("response")
+    if isinstance(resp, dict) and not isinstance(entry.get("reference"), dict):
+        return resp
+    return None
 
 
 def _index(case: Case, name: str, build) -> dict:
@@ -1007,6 +1018,8 @@ def _trace_entry(
     inputs = _inputs(case, e)
     bad = list(dict.fromkeys(map(str, e["undecodable"]))) if isinstance(e.get("undecodable"), list) else []  # fmt: skip
     why = "".join(f"; {u} doesn't decode, so it names no file" for u in bad)
+    if not inputs and not bad and _saved_reply(e) is not None:
+        return _reply_chain(case, e, line)  # a query: its reply, through its records
     # what it read through such a URI has no origin, whatever else it read
     if bad or not inputs:
         said = "read a file it doesn't name" if inputs else "recorded no inputs"
@@ -1427,6 +1440,75 @@ def _summary_break(e: dict, params: dict) -> Trace | None:
                        f"({overflow})", "narrow the query so every ingest it counts "
                        "is listed, and cite that")  # fmt: skip
     return None
+
+
+_FIX_CUT = ("narrow the query until its reply holds every record it counts, filter that "
+            "reply and cite the run; or quote the records from the query's reply and cite the query")  # fmt: skip
+
+
+def _reply_chain(case: Case, e: dict, line: bytes) -> Trace:
+    """A query's saved reply as a later run read it: a filter can keep any part
+    of it, so every record the query recorded is followed (a summary's, each
+    ingest it counted), and the worst grade stands. Never better than
+    AMBIGUOUS when the reply left records out, or can't be read as saved."""
+    aid = e["audit_id"]
+    params = e.get("params") if isinstance(e.get("params"), dict) else {}
+    docs = [d for d in params.get("result_docs") or [] if isinstance(d, dict)]
+    ingests = [i for i in params.get("result_ingests") or [] if isinstance(i, str)]
+    if not docs and not ingests:
+        return _broken("no-results-recorded", f"{aid} recorded no results to follow",
+                       "run the query again and cite that")  # fmt: skip
+    if (unrecorded := _summary_break(e, params)) is not None:
+        return unrecorded
+    t = _follow(case, e, line, [(d.get("ingest_audit_id", ""), d) for d in docs]
+                or [(i, None) for i in ingests])  # fmt: skip
+    resp = _saved_reply(e) or {}
+    cut = _cut_reply(
+        relocated(case, e, resp.get("path")), resp.get("sha256"), len(docs)
+    )
+    if cut and _WORST.index(t.grade) > _WORST.index("AMBIGUOUS"):
+        detail = (
+            f"{aid}'s saved reply {cut}: what a filter took from it isn't all traced"
+        )
+        return Trace("AMBIGUOUS", t.root, t.roots, t.links, t.candidates,
+                     {"kind": "reply-cut", "detail": detail, "fix": _FIX_CUT}, detail)  # fmt: skip
+    return t
+
+
+def _cut_reply(path, sha256, listed: int) -> str:
+    """Why a saved reply speaks for records it doesn't hold ("" when it holds
+    them all): it says it left some out, counts more than the records it
+    listed, or can't be read as saved, so that can't be checked."""
+    try:
+        if os.path.getsize(path) > _QUOTE_FILE_CAP:
+            return "is too large to check"
+        data = read_regular(path)
+    except (OSError, TypeError, NotRegularFile):
+        return "can't be read"
+    if not sha256 or hashlib.sha256(data).hexdigest() != sha256:
+        return "changed since the query saved it"
+    try:
+        reply = json.loads(data)
+    except ValueError:
+        return "isn't JSON"
+    if not isinstance(reply, dict):
+        return "isn't a JSON object"
+    left = [
+        k
+        for k in ("too_large", "not_returned", "page_note", "next_offset")
+        if k in reply
+    ]
+    if left or reply.get("truncated") is True:
+        return f"left records out ({', '.join(left or ['truncated'])})"
+    total = reply.get("total")
+    if (
+        listed
+        and isinstance(total, int)
+        and not isinstance(total, bool)
+        and total > listed
+    ):
+        return f"counted {total} records and listed {listed}"
+    return ""
 
 
 def _count(value) -> int:
