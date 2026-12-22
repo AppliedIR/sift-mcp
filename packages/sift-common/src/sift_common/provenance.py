@@ -860,12 +860,12 @@ def _changed_reply(case: Case, real: str, sha: str) -> Trace | None:
     return None
 
 
-def trace_op(case: Case, audit_id: str) -> Trace:
+def trace_op(case: Case, audit_id: str, _seen: frozenset = frozenset()) -> Trace:
     """The registered evidence a recorded operation's inputs came from."""
     items = case.by_id.get(audit_id)
     if not items:
         return _broken("no-entry", f"no audit entry records {audit_id}")
-    return _trace_entry(case, *items[0], frozenset())
+    return _trace_entry(case, *items[0], _seen)
 
 
 def _one_entry(case: Case, audit_id: str) -> Trace | None:
@@ -1040,7 +1040,9 @@ def _trace_entry(
     bad = list(dict.fromkeys(map(str, e["undecodable"]))) if isinstance(e.get("undecodable"), list) else []  # fmt: skip
     why = "".join(f"; {u} doesn't decode, so it names no file" for u in bad)
     if not inputs and not bad and _saved_reply(e) is not None:
-        return _reply_chain(case, e, line)  # a query: its reply, through its records
+        return _reply_chain(
+            case, e, line, seen
+        )  # a query: its reply, through its records
     # what it read through such a URI has no origin, whatever else it read
     if bad or not inputs:
         said = "read a file it doesn't name" if inputs else "recorded no inputs"
@@ -1467,11 +1469,12 @@ _FIX_CUT = ("narrow the query until its reply holds every record it counts, filt
             "reply and cite the run; or quote the records from the query's reply and cite the query")  # fmt: skip
 
 
-def _reply_chain(case: Case, e: dict, line: bytes) -> Trace:
+def _reply_chain(case: Case, e: dict, line: bytes, seen: frozenset) -> Trace:
     """A query's saved reply as a later run read it: a filter can keep any part
     of it, so every record the query recorded is followed (a summary's, each
-    ingest it counted), and the worst grade stands. Never better than
-    AMBIGUOUS when the reply left records out, or can't be read as saved."""
+    ingest it counted), with every enrichment group a record carries, and the
+    worst grade stands. A reply that lists records is never better than
+    AMBIGUOUS when it left some out, or can't be read as saved."""
     aid = e["audit_id"]
     params = e.get("params") if isinstance(e.get("params"), dict) else {}
     docs = [d for d in params.get("result_docs") or [] if isinstance(d, dict)]
@@ -1482,11 +1485,25 @@ def _reply_chain(case: Case, e: dict, line: bytes) -> Trace:
     if (unrecorded := _summary_break(e, params)) is not None:
         return unrecorded
     t = _follow(case, e, line, [(d.get("ingest_audit_id", ""), d) for d in docs]
-                or [(i, None) for i in ingests])  # fmt: skip
+                or [(i, None) for i in ingests], seen | {aid})  # fmt: skip
     resp = _saved_reply(e) or {}
-    cut = _cut_reply(
-        relocated(case, e, resp.get("path")), resp.get("sha256"), len(docs)
+    reply, unread = _read_reply(
+        relocated(case, e, resp.get("path")), resp.get("sha256")
     )
+    one = e.get("tool") == "idx_get_event"  # its reply is the record itself
+    shown = _shown_groups(reply, one)
+    followed, enriched = {}, {}
+    for d in docs:
+        key = (d.get("_index"), d.get("_id"))
+        said = d.get("enrichment") if isinstance(d.get("enrichment"), dict) else {}
+        if groups := (set(said) | shown.get(key, set())) & set(_ENRICHMENT):
+            followed[key], enriched[key] = d, groups
+    t = _reference_steps(case, e, t, followed, enriched)
+    if not docs or one:
+        # a summary counts only records its listed ingests wrote, and one
+        # event's reply is that record: what a filter takes from either is traced
+        return t
+    cut = unread or _cut_reply(reply, len(docs))
     if cut and _WORST.index(t.grade) > _WORST.index("AMBIGUOUS"):
         detail = (
             f"{aid}'s saved reply {cut}: what a filter took from it isn't all traced"
@@ -1496,38 +1513,60 @@ def _reply_chain(case: Case, e: dict, line: bytes) -> Trace:
     return t
 
 
-def _cut_reply(path, sha256, listed: int) -> str:
-    """Why a saved reply speaks for records it doesn't hold ("" when it holds
-    them all): it says it left some out, counts more than the records it
-    listed, or can't be read as saved, so that can't be checked."""
+def _read_reply(path, sha256) -> tuple[dict | None, str]:
+    """A saved reply as the query saved it, else None and why it can't be
+    read so."""
     try:
         if os.path.getsize(path) > _QUOTE_FILE_CAP:
-            return "is too large to check"
+            return None, "is too large to check"
         data = read_regular(path)
     except (OSError, TypeError, NotRegularFile):
-        return "can't be read"
+        return None, "can't be read"
     if not sha256 or hashlib.sha256(data).hexdigest() != sha256:
-        return "changed since the query saved it"
+        return None, "changed since the query saved it"
     try:
         reply = json.loads(data)
     except ValueError:
-        return "isn't JSON"
+        return None, "isn't JSON"
     if not isinstance(reply, dict):
-        return "isn't a JSON object"
-    left = [
-        k
-        for k in ("too_large", "not_returned", "page_note", "next_offset")
-        if k in reply
+        return None, "isn't a JSON object"
+    return reply, ""
+
+
+def _shown_groups(reply: dict | None, one: bool) -> dict:
+    """The enrichment groups each record in a saved reply shows, by its
+    (index, id): one event's reply is that record."""
+    if reply is None:
+        return {}
+    listed = reply.get("results")
+    records = [reply] if one else listed if isinstance(listed, list) else []
+    out: dict = {}
+    for r in records:
+        if isinstance(r, dict):
+            groups = {k.split(".")[0] for k in r if k.split(".")[0] in _ENRICHMENT}
+            out.setdefault((r.get("_index"), r.get("_id")), set()).update(groups)
+    return out
+
+
+def _cut_reply(reply: dict, docs: int) -> str:
+    """Why a saved reply speaks for records it doesn't hold ("" when it holds
+    them all): it says it left some out or answered from only some shards, or
+    counts more than it lists. What it lists is its own count (`returned`, its
+    list), not the records the query recorded: a detection's are its related
+    documents."""
+    left = [k for k in ("too_large", "not_returned", "page_note", "next_offset")
+            if k in reply]  # fmt: skip
+    left += [
+        k for k in ("truncated", "partial", "total_capped") if reply.get(k) is True
     ]
-    if left or reply.get("truncated") is True:
-        return f"left records out ({', '.join(left or ['truncated'])})"
+    if left:
+        return f"left records out ({', '.join(left)})"
+    listed = reply.get("returned")
+    if not isinstance(listed, int) or isinstance(listed, bool):
+        items = reply.get("results", reply.get("findings"))
+        listed = len(items) if isinstance(items, list) else docs
     total = reply.get("total")
-    if (
-        listed
-        and isinstance(total, int)
-        and not isinstance(total, bool)
-        and total > listed
-    ):
+    if isinstance(total, int) and not isinstance(total, bool) and total > listed:
         return f"counted {total} records and listed {listed}"
     return ""
 
@@ -1981,6 +2020,16 @@ def _match_back(
         t = Trace("AMBIGUOUS", t.root, t.roots, t.links, t.candidates, None,
                   f"{aid} counted {counted} records and returned {len(records)}: "
                   "the ones not returned aren't traced")  # fmt: skip
+    return _reference_steps(case, e, t, followed, enriched)
+
+
+def _reference_steps(
+    case: Case, e: dict, t: Trace, followed: dict, enriched: dict
+) -> Trace:
+    """Each followed record's enrichment groups (`enriched`: record key -> the
+    groups) linked to the step that wrote each: reference data, annotated,
+    never the grade. BROKEN when no recorded step wrote one, AMBIGUOUS when a
+    step's id is on several entries."""
     notes = []
     for key, groups in enriched.items():  # each record's own steps, per group matched
         d = followed[key]
@@ -2021,7 +2070,9 @@ def _group_ops(groups, group: str) -> list[str]:
     return [v] if isinstance(v, str) else [x for x in v or [] if isinstance(x, str)]
 
 
-def _follow(case: Case, e: dict, line: bytes, follow: list) -> Trace:
+def _follow(
+    case: Case, e: dict, line: bytes, follow: list, seen: frozenset = frozenset()
+) -> Trace:
     """Each followed record's ingest traced to its roots, its recorded original
     compared with them. Each ingest is traced once: its links, then the query's
     own link for each record that resolved through it, ingests in the order
@@ -2032,7 +2083,7 @@ def _follow(case: Case, e: dict, line: bytes, follow: list) -> Trace:
     traces, traced, records = [], {}, {}
     for ingest, doc in follow:
         if ingest not in traced:
-            traced[ingest] = trace_op(case, ingest) if ingest else _broken(
+            traced[ingest] = trace_op(case, ingest, seen) if ingest else _broken(
                 "no-results-recorded", f"{e['audit_id']} returned a record with no ingest")  # fmt: skip
         t = replace(traced[ingest])  # a record's own checks stay its own
         if (t.grade == "BROKEN" and (t.break_ or {}).get("kind") == "no-recorded-origin"
