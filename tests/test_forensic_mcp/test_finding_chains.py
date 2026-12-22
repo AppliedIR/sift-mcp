@@ -2441,6 +2441,8 @@ def test_a_window_that_doesnt_record_records_with_no_event_time_isnt_full(c):
     aid = _found_nothing(c, window=WINDOW)  # indices with no untimed count
     res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
     assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+
+
 # --- a run over a query's saved reply (extractions/<audit id>/response.json) ---
 
 RUN = "sift-tester-20261009-101"

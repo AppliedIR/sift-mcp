@@ -846,13 +846,23 @@ _FIX_REPLY = ("run the query again and filter its new saved reply "
               "that run; or quote the records from the query's own reply and cite the query")  # fmt: skip
 
 
+def _replies(case: Case) -> dict:
+    """Each query's saved reply by its real path: [(entry, recorded SHA-256)]."""
+    return _index(case, "replies", lambda e, line: [
+        (os.path.realpath(relocated(case, e, r["path"])), (e, r.get("sha256")))
+        for r in [_saved_reply(e)] if r is not None and isinstance(r.get("path"), str)])  # fmt: skip
+
+
+def saved_reply_of(case: Case, real: str) -> str:
+    """The audit id of the query whose saved reply is at `real` (a real path),
+    else "": the reply is the query's answer, never evidence of its own."""
+    return next((e["audit_id"] for e, _sha in _replies(case).get(real, [])), "")
+
+
 def _changed_reply(case: Case, real: str, sha: str) -> Trace | None:
     """The break for a query's saved reply read with another hash than the
     query recorded: changed after it was saved, so it links to nothing."""
-    replies = _index(case, "replies", lambda e, line: [
-        (os.path.realpath(relocated(case, e, r["path"])), (e, r.get("sha256")))
-        for r in [_saved_reply(e)] if r is not None and isinstance(r.get("path"), str)])  # fmt: skip
-    for e, saved in replies.get(real, []):
+    for e, saved in _replies(case).get(real, []):
         if isinstance(saved, str) and saved and saved != sha:
             detail = (f"{real} is {e['audit_id']}'s saved reply, recorded with SHA-256 "
                       f"{saved}; it was read with {sha}: it changed after the query saved it")  # fmt: skip
