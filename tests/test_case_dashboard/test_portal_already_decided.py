@@ -203,3 +203,81 @@ def test_an_entry_already_signed_and_cleared_elsewhere_is_never_signed_again(cas
     r = case.plan([stale, live])
     assert (r.status_code, r.json()["code"]) == (409, "ALREADY_DECIDED"), r.text
     assert _lines(case) == signed and _ids(case) == ["F-steve-002"]
+
+
+DIALOG = """
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const els = {}, posted = [], seen = [];
+let boxes = [];
+function el(id) {
+  return els[id] || (els[id] = {id: id, style: {}, value: '', innerHTML: '', textContent: '',
+    classList: {on: {}, add(c) { this.on[c] = 1; }, remove(c) { delete this.on[c]; }, contains(c) { return !!this.on[c]; }},
+    querySelectorAll() {
+      if (id !== 'commitOthers') return [];
+      boxes = [...this.innerHTML.matchAll(/data-other="(\\d+)"/g)].map(m => ({dataset: {other: m[1]}, checked: false}));
+      return boxes;
+    }});
+}
+global.document = {getElementById: el};
+global.window = {};
+global.fetch = async (path, o) => {
+  posted.push(JSON.parse(o.body).entries.map(e => e.id));
+  const r = input.replies.shift();
+  return {status: r.status, json: async () => r.data};
+};
+var caseMeta = {case_id: 'C-1', signing: {signing_available: true, examiner: 'steve'}};
+var findings = [], timelineEvents = [], iocsData = [], delta = {items: input.items}, buttons = 0;
+function escapeHtml(s) { return String(s); }
+function updateCommitButton() { buttons++; }
+const look = () => seen.push({said: el('commitError').textContent, others: el('commitOthers').innerHTML,
+  left: delta.items.map(e => e.id), sign: !el('commitSubmitBtn').disabled, buttons: buttons});
+(async () => {
+  await VHIR_SIGN.open(); look();
+  for (const i of input.ticks) { const b = boxes[i]; b.checked = true; await b.onchange(); look(); }
+  process.stdout.write(JSON.stringify({posted, seen}));
+})().catch(e => { process.stderr.write(String(e.stack || e)); process.exit(1); });
+"""
+
+
+def test_the_open_dialog_drops_what_was_already_decided():
+    """The page's own ALREADY_DECIDED handler: the named entries leave the page and
+    the open dialog, and an old tick never carries over to another entry."""
+
+    def e(n, by):
+        return {
+            "id": f"F-{by}-00{n}",
+            "type": "finding",
+            "action": "approve",
+            "staged_by": by,
+        }
+
+    def gone(*items):
+        return {"status": 409, "data": {"code": "ALREADY_DECIDED", "error": "gone",
+                "items": [{"id": x["id"], "staged_by": x["staged_by"]} for x in items]}}  # fmt: skip
+
+    s1, s2, a1, a2, a3 = (
+        e(1, "steve"),
+        e(2, "steve"),
+        e(1, "ana"),
+        e(2, "ana"),
+        e(3, "ana"),
+    )
+    replies = [{"status": 500, "data": {"error": "x"}}, gone(s1, a1), gone(a2, a3)]
+    script = (
+        "var API_BASE = ''; function apiHeaders() { return {}; }\n" + block() + DIALOG
+    )
+    r = subprocess.run([_node(), "-e", script], capture_output=True, text=True, timeout=60,
+                       input=json.dumps({"items": [s1, s2, a1, a2, a3], "replies": replies, "ticks": [0, 1]}))  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert out["posted"] == [
+        ["F-steve-001", "F-steve-002"],
+        ["F-steve-001", "F-steve-002", "F-ana-001"],
+        ["F-steve-002", "F-ana-003"],  # not F-ana-002, now where F-ana-001 was ticked
+    ]
+    _, first, second = out["seen"]
+    assert first["said"] == "ALREADY_DECIDED: gone" and not first["sign"]
+    assert first["left"] == ["F-steve-002", "F-ana-002", "F-ana-003"]
+    assert "F-ana-001" not in first["others"] and "F-ana-002" in first["others"]
+    assert first["buttons"] == 1  # the page's Commit button is judged again
+    assert second["left"] == ["F-steve-002"] and second["others"] == ""
