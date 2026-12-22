@@ -281,3 +281,28 @@ def test_the_open_dialog_drops_what_was_already_decided():
     assert "F-ana-001" not in first["others"] and "F-ana-002" in first["others"]
     assert first["buttons"] == 1  # the page's Commit button is judged again
     assert second["left"] == ["F-steve-002"] and second["others"] == ""
+
+
+def test_another_examiners_approve_before_the_lock_leaves_the_entry(case, monkeypatch):
+    """steve's leftover approve of F-steve-001 is judged already decided (his own
+    line). Before the plan takes the lock, ana signs the same approve, so the latest
+    valid line is hers: steve's entry stays and nothing is refused as decided."""
+    _sign(case)
+    leftover = dict(reviewed(case, "F-steve-001"), staged_by="steve")
+    theirs = dict(reviewed(case, "F-steve-001"), staged_by="ana")
+    case.stage(leftover, theirs)
+    signers, calls = decide.signers, []
+
+    def then_ana_signs(*a, **k):  # the plan's first read, before its lock
+        out = signers(*a, **k)
+        calls.append(1)
+        if len(calls) == 1:
+            r = case.sign_all([theirs], examiner="ana")
+            assert r.status_code == 200, r.text
+        return out
+
+    monkeypatch.setattr(decide, "signers", then_ana_signs)
+    r = case.plan([leftover])
+    assert r.json().get("code") != "ALREADY_DECIDED", r.text
+    assert verify_case(case.dir).verdict("F-steve-001").examiner == "ana"
+    assert _ids(case) == ["F-steve-001"]  # steve's entry; ana's left when she signed

@@ -774,7 +774,8 @@ def _plan_unlocked(case_dir, case_id, entries, include, examiner, public, reason
         try:
             with ledger.case_lock(case_id, timeout=LOCK_SECONDS):
                 fresh, refusal = _read_lists(case_dir)
-                if fresh is not None:
+                if fresh is not None:  # judged as the files and the chain are now
+                    signed_by = decide.signers(case_dir, own, fresh)
                     decide.drop_moot(case_dir, fresh, signed_by)
                     _, moot = decide.without_moot(moot, fresh, signed_by)
         except OSError as e:
