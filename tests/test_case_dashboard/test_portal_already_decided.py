@@ -170,3 +170,23 @@ def test_a_pending_file_that_cant_be_written_is_the_usual_refusal(case, monkeypa
     r = case.plan([leftover])
     assert (r.status_code, r.json()["code"]) == (500, "WRITE_FAILED"), r.text
     assert _ids(case) == ["F-steve-001"]
+
+
+def test_a_case_file_unreadable_under_the_lock_is_the_usual_refusal(case, monkeypatch):
+    """The plan never says an entry was removed when it couldn't remove it."""
+    _sign(case)
+    leftover = dict(reviewed(case, "F-steve-001"), staged_by="steve")
+    case.stage(leftover)
+    signers = decide.signers
+
+    def then_unreadable(*a, **k):  # between the plan's first read and the lock
+        out = signers(*a, **k)
+        path = case.dir / "findings.json"
+        path.chmod(0o644)  # a commit leaves it read-only
+        path.write_text("{not json")
+        return out
+
+    monkeypatch.setattr(decide, "signers", then_unreadable)
+    r = case.plan([leftover])
+    assert (r.status_code, r.json()["code"]) == (409, "CASE_FILE_UNREADABLE"), r.text
+    assert _ids(case) == ["F-steve-001"]

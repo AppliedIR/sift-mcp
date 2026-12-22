@@ -773,12 +773,19 @@ def _plan_unlocked(case_dir, case_id, entries, include, examiner, public, reason
     if moot:
         try:
             with ledger.case_lock(case_id, timeout=LOCK_SECONDS):
-                fresh, unreadable = decide._reload(case_dir)
-                if not unreadable:
+                fresh, refusal = _read_lists(case_dir)
+                gone = (
                     decide.drop_moot(case_dir, fresh, signed_by)
+                    if fresh is not None
+                    else []
+                )
         except OSError as e:
             logger.error("Failed to write the delta file: %s", e)
             raise _Refused(_error("WRITE_FAILED", "Write failed", 500)) from e
+        if refusal:
+            raise _Refused(refusal)
+        moot = [e for e in moot if e["id"] in gone]  # only what was removed is said
+    if moot:
         raise _Refused(_error(
             "ALREADY_DECIDED",
             ", ".join(f"{e['id']} (signed by {e['staged_by']})" for e in moot)
