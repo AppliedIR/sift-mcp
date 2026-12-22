@@ -3298,7 +3298,8 @@ async function loadToolInvocations(finding) {
       // a query that found nothing: what it searched, traced through its ingests
       var win = sr.window && typeof sr.window === 'object' ? ' in ' + escapeHtml(safeStr(sr.window.time_from || '...')) + ' to ' + escapeHtml(safeStr(sr.window.time_to || '...')) : '';
       var idx = sr.indices.map(function(i) { i = i || {}; return escapeHtml(safeStr(i.index || '?')) + ' (' + escapeHtml(safeStr(i.records)) + ' records)'; }).join(', ');
-      h += '<div style="font-size:10px;color:var(--text-muted);margin-left:12px">searched ' + sr.indices.length + ' indices' + win + ', 0 results: ' + idx + '</div>';
+      var what = typeof sr.query === 'string' ? ' for \u201c' + escapeHtml(sr.query) + '\u201d' : '';
+      h += '<div style="font-size:10px;color:var(--text-muted);margin-left:12px">searched ' + sr.indices.length + ' indices' + what + win + ', 0 results: ' + idx + '</div>';
     } else if (doc && typeof doc === 'object' && !(step.to && step.to.path)) {
       // a returned record: the query's link names it, not a file; a record
       // with no content hash (recorded before 0.6.4) reads "(no hash)"
