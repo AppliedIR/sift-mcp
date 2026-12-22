@@ -76,7 +76,7 @@ ENTRY_KEYS = frozenset(
 )  # fmt: skip
 _STAMPS = ("staged_by", "saved_unsigned", "review_again")
 _ACTIONS = ("approve", "reject", "edit", "todo")
-_STATUS_AFTER = {"approve": "APPROVED", "reject": "REJECTED"}
+_STATUS_AFTER = decide.STATUS_AFTER
 # An IOC's value and type are what the examiner decides; its tags and
 # description are the only fields the portal edits
 _IOC_EDITABLE = frozenset({"tags", "description"})
@@ -749,8 +749,8 @@ def _reasons_problem(reasons, entries) -> str:
 
 
 def _plan_unlocked(case_dir, case_id, entries, include, examiner, public, reasons=None):
-    """The plan `/plan` returns: read without the lock (nothing is written;
-    the commit plans again under it)."""
+    """The plan `/plan` returns: read without the lock (nothing is written but
+    the removal of entries already decided; the commit plans again under it)."""
     stored = _stored_entries(case_dir)
     chosen, refusal = _selection(entries, include, stored, examiner)
     if refusal:
@@ -765,6 +765,27 @@ def _plan_unlocked(case_dir, case_id, entries, include, examiner, public, reason
     lists, refusal = _read_lists(case_dir)
     if refusal:
         raise _Refused(refusal)
+    # an entry its item's own valid line already decided, signed by its stager:
+    # removed, never signed again (a status nothing valid backs signs, as repair)
+    own = [{**e, "staged_by": e.get("staged_by") or examiner} for e in chosen]
+    signed_by = decide.signers(case_dir, own, lists)
+    _, moot = decide.without_moot(own, lists, signed_by)
+    if moot:
+        try:
+            with ledger.case_lock(case_id, timeout=LOCK_SECONDS):
+                fresh, unreadable = decide._reload(case_dir)
+                if not unreadable:
+                    decide.drop_moot(case_dir, fresh, signed_by)
+        except OSError as e:
+            logger.error("Failed to write the delta file: %s", e)
+            raise _Refused(_error("WRITE_FAILED", "Write failed", 500)) from e
+        raise _Refused(_error(
+            "ALREADY_DECIDED",
+            ", ".join(f"{e['id']} (signed by {e['staged_by']})" for e in moot)
+            + ": already decided, so it was removed from pending reviews. Nothing was signed. "
+            "Close this dialog and sign the others again.",
+            409, items=[{"id": e["id"], "staged_by": e["staged_by"]} for e in moot],
+        ))  # fmt: skip
     plan = make_plan(case_dir, case_id, chosen, lists, examiner, public, now, head,
                      approval_override_reasons=reasons)  # fmt: skip
     if plan.refused:
@@ -916,6 +937,11 @@ def _commit_locked(ch: dict, sigs: dict, examiner: str) -> dict:
             try:  # exactly the signed entries leave pending-reviews.json
                 delta = _load_delta_locked(case_dir)
                 delta["items"] = remove_signed(delta["items"], ch["entries"], examiner)
+                # and any other entry this commit decided as well
+                signed_by = {d.id: examiner for d in plan.every}
+                delta["items"], _ = decide.without_moot(
+                    delta["items"], lists, signed_by
+                )
                 delta["modified_at"] = _now()
                 decide._write_delta(_delta_path(case_dir), delta)
                 todos = sum(
