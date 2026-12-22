@@ -1018,6 +1018,26 @@ def test_a_stamped_record_with_no_origin_is_still_made_outside_recorded_tools(c)
     assert g(res, st)[:2] == ("BROKEN", "no-recorded-origin"), g(res, st)
 
 
+@pytest.mark.parametrize("old_first", [True, False])
+def test_a_record_indexed_before_064_never_hides_a_new_record_s_break(c, old_first):
+    """A search that returned a record indexed before 0.6.4 and a record with
+    no recorded origin: the artifact is stored with the second's break, in
+    either order, so approving it asks for a reason."""
+    old, new = (
+        "opensearch-tester-20261003-004",
+        "opensearch-tester-20261010-01m4jqrv8a3pvvm7vnfq1t2g0c",
+    )
+    _unregistered_ingest(c, old)
+    _unregistered_ingest(c, new)
+    docs = [
+        _doc("o1", old, **{"event.code": "4624", "vhir.content_hash": ""}),
+        _doc("o2", new, **{"event.code": "4624", "vhir.content_hash": ""}),
+    ]
+    aid = _search(c, docs if old_first else docs[::-1])
+    res, st = c.find([{"content": "4624", "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "no-recorded-origin"), g(res, st)
+
+
 def test_a_file_in_a_registered_folder_links_by_its_manifest(c):
     f1 = c.file(
         "evidence/kape/C/Windows/System32/winevt/Logs/System.evtx", "kape system evtx"

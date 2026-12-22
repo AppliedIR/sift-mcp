@@ -1972,7 +1972,9 @@ def _follow(case: Case, e: dict, line: bytes, follow: list) -> Trace:
                                 "content_hash": doc.get("content_hash", "")}  # fmt: skip
         records.setdefault(ingest, []).append(link)
     links = [link for ingest, t in traced.items() for link in t.links + records[ingest]]
-    worst = min(traces, key=lambda t: _WORST.index(t.grade))
+    # of equally bad records, one indexed before 0.6.4 never hides another break
+    worst = min(traces, key=lambda t: (_WORST.index(t.grade),
+                                       (t.break_ or {}).get("kind") == "recorded-before-0.6.4"))  # fmt: skip
     roots = list({r["path"]: r for t in traces for r in t.roots}.values())
     if worst.grade != "FULL":
         return Trace(worst.grade, worst.root, roots, links, worst.candidates,
