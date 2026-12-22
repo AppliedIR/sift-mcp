@@ -1450,8 +1450,10 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
     (`params.searched`, recorded from the query's own request): every record in
     the indices it searched, not only those its query or window looked at.
     FULL only when every shard answered in time, it counted exactly 0, as its
-    saved reply says too, and every record searched came from a listed,
-    recorded ingest; then the worst of those ingests. Anything else is BROKEN."""
+    saved reply says too, no index was closed, every record searched came from
+    a listed, recorded ingest that finished with as many records as it counted
+    and lost none, and a window left none out for having no @timestamp; then
+    the worst of those ingests. Anything else is BROKEN."""
     aid, s = e["audit_id"], params["searched"]
     hits = _n(s.get("hits"))
     if hits != 0 or s.get("hits_relation") != "eq" or s.get("v") != 1:
@@ -1477,6 +1479,18 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
     if total == 0:
         return _broken("nothing-searched", f"{aid} searched no index", "check index= and "
                        "the case, ingest the evidence, then search again and cite that")  # fmt: skip
+    closed = s.get("closed")
+    if not isinstance(closed, list) or closed:
+        left = f"left out closed {', '.join(map(str, closed[:5]))}" if closed else (
+            "doesn't record whether it left out a closed index")  # fmt: skip
+        return _broken("search-incomplete", f"{aid} {left}: a 0 from part of the indices "
+                       "isn't 'nothing found'", "open the closed index, or narrow index= to "
+                       "open indices, then search again and cite that")  # fmt: skip
+    if untraceable := s.get("untraceable"):
+        return _broken("ingests-unrecorded", f"{aid} searched {', '.join(map(str, untraceable[:5]))}, "
+                       "which keep vhir.ingest_audit_id other than as a keyword, so their "
+                       "records can't be traced", "narrow index= to indices whose records "
+                       "Valhuntir ingested, then search again and cite that")  # fmt: skip
     resp = e.get("response") if isinstance(e.get("response"), dict) else {}
     reply = _saved_reply(relocated(case, e, resp.get("path")), resp.get("sha256"))
     said = _REPLY_TOTALS.get(e.get("tool", ""))
@@ -1517,16 +1531,80 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
         return _broken("nothing-searched", f"{aid}: the indices it searched held no records",
                        "check index= and the case, ingest the evidence, then search again "
                        "and cite that")  # fmt: skip
+    window = {k: params[k] for k in ("time_from", "time_to") if params.get(k)}
+    if window:
+        untimed = [(i["index"], _n(i.get("untimed"))) for i in indices]
+        if any(n is None for _, n in untimed):
+            return _broken("search-incomplete", f"{aid} doesn't record which records its "
+                           "window left out for having no @timestamp", "search again and "
+                           "cite that")  # fmt: skip
+        if out := [f"{n} in {i}" for i, n in untimed if n]:
+            return _broken("search-incomplete", f"{aid}'s window left out records with no "
+                           f"@timestamp, so it never looked at them: {', '.join(out[:5])}",
+                           "search those indices without time_from and time_to, by their "
+                           "own time field, then cite that")  # fmt: skip
+    for ingest in ingests:
+        if lost := _ingest_outcome(case, aid, ingest["id"], _n(ingest["records"])):
+            return lost
     t = _follow(case, e, line, [(i, None) for i in dict.fromkeys(ids)])
     marker = {"hits": 0, "indices": [{"index": i["index"], "records": i["records"]}
                                      for i in indices]}  # fmt: skip
-    window = {k: params[k] for k in ("time_from", "time_to") if params.get(k)}
+    if isinstance(params.get("query"), str):
+        marker["query"] = params["query"]
     if window:
         marker["window"] = window
-    for link in t.links:
+    for link in t.links:  # once: on the query's first link
         if link.get("method") == "recorded-id" and link.get("audit_id") == aid:
             link["searched"] = marker
+            break
     return t
+
+
+# An ingest's outcome, as each route writes it after the records: "N indexed"
+# (hayabusa's "N alerts indexed"), and records it lost: "N bulk failed", the
+# files of it "not read"
+_INDEXED = re.compile(r"^(\d+) (?:alerts )?indexed\b")
+_BULK = re.compile(r"(\d+) bulk failed")
+_UNREAD = re.compile(r"(\d+) not read")
+
+
+def _ingest_outcome(
+    case: Case, aid: str, ingest: str, counted: int | None
+) -> Trace | None:
+    """None when the ingest's own later entries (its outcome, `about` it) say it
+    finished, lost no record, and indexed as many as the search counted of it;
+    else BROKEN search-incomplete naming it: a 0 from an ingest still indexing,
+    or one that lost records, rules nothing out. Its first entry is written
+    before any of its records, so it can't say."""
+    about = _index(case, "about", lambda e, line: [(e["about"], e)]
+                   if isinstance(e.get("about"), str) else [])  # fmt: skip
+    fix = ("let the ingest finish, or ingest again the file whose records it lost, then "
+           "search again and cite that")  # fmt: skip
+    outcomes = about.get(ingest, [])
+    if not outcomes:
+        return _broken("search-incomplete", f"{aid} searched ingest {ingest}, which records "
+                       "no outcome: it may still have been indexing", fix)  # fmt: skip
+    indexed = None
+    for o in outcomes:
+        said = str(o.get("result_summary") or "")
+        p = o.get("params") if isinstance(o.get("params"), dict) else {}
+        # a route that writes "N bulk failed" also records params.bulk_failed: once
+        bulk = max(
+            [int(n) for n in _BULK.findall(said)] + [_n(p.get("bulk_failed")) or 0]
+        )
+        lost = bulk + sum(int(n) for n in _UNREAD.findall(said))
+        if said.startswith("FAILED") or lost:
+            what = "failed" if said.startswith("FAILED") else f"lost {lost} records"
+            return _broken("search-incomplete", f"{aid} searched ingest {ingest}, which "
+                           f"{what}: {' '.join(said.split())[:160]}", fix)  # fmt: skip
+        if m := _INDEXED.match(said):
+            indexed = int(m[1])
+    if indexed is None or indexed != counted:
+        n = "an unrecorded number" if indexed is None else str(indexed)
+        return _broken("search-incomplete", f"{aid} counted {counted} records of ingest "
+                       f"{ingest}, which indexed {n}: it was still indexing, or lost records",
+                       fix)  # fmt: skip
+    return None
 
 
 def _saved_reply(path, sha256):

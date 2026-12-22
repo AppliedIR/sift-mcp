@@ -613,7 +613,7 @@ def _searched(**change):
          "records": 9, "indices": [{"index": "case-x-a", "records": 5},
                                    {"index": "case-x-b", "records": 4}],
          "indices_overflow": 0, "ingests": [{"id": I11, "records": 6}, {"id": I12, "records": 3}],
-         "ingests_overflow": 0, "ingests_missing": 0, "cap": 1000}  # fmt: skip
+         "ingests_overflow": 0, "ingests_missing": 0, "cap": 1000, "closed": []}  # fmt: skip
     for k, v in change.items():
         if isinstance(v, dict) and isinstance(s.get(k), dict):
             s[k] = {**s[k], **v}
@@ -622,15 +622,25 @@ def _searched(**change):
     return s
 
 
+def _outcome(c, ingest, summary, n=0, **params):
+    """An ingest's outcome, the later entry about it that its route writes."""
+    c.op("opensearch-ingest-7", f"opensearch-ingest-7-20261009-09{n}", tool="ingest_vol3_pslist",
+         params={"run_id": "run-m", **params}, result_summary=summary, about=ingest)  # fmt: skip
+
+
 def _found_nothing(c, tool="idx_search", aid="opensearch-tester-20261009-080", body=None,
-                   **change):  # fmt: skip
-    """A query that found nothing, as opensearch-mcp records it now."""
+                   outcomes=True, window=None, **change):  # fmt: skip
+    """A query that found nothing, as opensearch-mcp records it now; with the
+    sample ingests' outcomes (011 indexed 6, 012 indexed 3)."""
+    if outcomes:
+        _outcome(c, I11, "6 indexed", 1)
+        _outcome(c, I12, "3 indexed", 2)
     resp = c.file(f"extractions/{aid}/response.json",
                   json.dumps({**(body or ZERO[tool]), "audit_id": aid}))  # fmt: skip
     c.op("opensearch-mcp", aid, tool=tool,
          params={"query": "evil.exe", "index": "", "scope": "case-x-*", "result_ingests": [],
                  **({"result_docs": []} if tool == "idx_search" else {}),
-                 "searched": _searched(**change)},
+                 **(window or {}), "searched": _searched(**change)},
          result_summary="0 total", response={"path": resp, "sha256": sha(resp)})  # fmt: skip
     return aid
 
@@ -650,8 +660,8 @@ def test_a_complete_search_that_found_nothing_traces_through_what_it_searched(c,
     assert g(res, st)[0] == "FULL", g(res, st)
     assert _methods_ok(st)[0], _methods_ok(st)[1]
     marked = [l for l in st["artifacts"][0]["provenance_chain"] if "searched" in l]
-    assert len(marked) == 2 and all(l["audit_id"] == aid for l in marked)
-    assert marked[0]["searched"] == {"hits": 0, "indices": [
+    assert len(marked) == 1 and marked[0]["audit_id"] == aid  # once, not per ingest
+    assert marked[0]["searched"] == {"hits": 0, "query": "evil.exe", "indices": [
         {"index": "case-x-a", "records": 5}, {"index": "case-x-b", "records": 4}]}  # fmt: skip
     assert I11 in _chain(st) and I12 in _chain(st)
 
@@ -675,11 +685,15 @@ def test_a_complete_search_that_found_nothing_traces_through_what_it_searched(c,
         ({"ingests_missing": None}, "ingests-unrecorded"),
         ({"records": 0, "indices": [{"index": "case-x-a", "records": 0}], "ingests": []},
          "nothing-searched"),
+        ({"closed": ["case-x-c"]}, "search-incomplete"),
+        ({"closed": None}, "search-incomplete"),
+        ({"untraceable": ["case-x-old"]}, "ingests-unrecorded"),
     ],
     ids=["a shard failed", "timed out", "a shard unanswered", "a shard skipped",
          "no shard", "counted but not returned", "a lower bound", "an unknown form",
          "records with no ingest", "ingests past the cap", "indices past the cap",
-         "records unaccounted", "an ingest not listed", "no missing count", "empty indices"],
+         "records unaccounted", "an ingest not listed", "no missing count", "empty indices",
+         "a closed index left out", "closed indices unread", "an ingest id kept as text"],
 )  # fmt: skip
 def test_a_search_that_found_nothing_is_never_full_unless_all_it_searched_traces(
     c, change, kind
@@ -2054,3 +2068,77 @@ def test_a_response_over_the_cap_says_its_too_large(c, monkeypatch):
     res, st = c.find([{"content": "120", "audit_id": aid}])
     assert g(res, st)[0] == "CITED-UNVERIFIED", g(res, st)
     assert "too large to check" in st["artifacts"][0]["provenance_reason"]
+
+
+@pytest.mark.parametrize(
+    "outcomes, said",
+    [
+        ([], "records no outcome"),
+        ([(I11, "1 indexed", {})], "counted 6 records of ingest " + I11 + ", which indexed 1"),
+        ([(I11, "6 indexed, 2 bulk failed", {"bulk_failed": 2})], "lost 2 records"),
+        ([(I11, "6 indexed", {"bulk_failed": 3})], "lost 3 records"),
+        ([(I11, "4 indexed, 1 not read", {})], "lost 1 records"),
+        ([(I11, "FAILED: connection reset", {})], "which failed"),
+        ([(I11, "recorded before its records were indexed", {})], "an unrecorded number"),
+    ],
+    ids=["no outcome: still indexing", "fewer indexed than counted: still indexing",
+         "rejected in bulk", "rejected, from params", "files not read", "failed",
+         "no count"],
+)  # fmt: skip
+def test_a_search_that_found_nothing_in_an_unfinished_or_lossy_ingest_isnt_full(
+    c, outcomes, said
+):
+    # an ingest's first entry is written before its records: only its outcome
+    # says whether all of them were there to be searched
+    _ingested_samples(c)
+    _outcome(c, I12, "3 indexed", 2)
+    for n, (ingest, summary, params) in enumerate(outcomes, 3):
+        _outcome(c, ingest, summary, n, **params)
+    aid = _found_nothing(c, outcomes=False)
+    res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+    detail = st["artifacts"][0]["provenance_break"]["detail"]
+    assert said in detail and I11 in detail, detail
+
+
+def test_an_ingest_that_skipped_records_by_design_still_traces(c):
+    # evtx skips the records its time or event-id filters leave out: not lost
+    _ingested_samples(c)
+    _outcome(c, I11, "6 indexed, 40 skipped", 1)
+    _outcome(c, I12, "3 indexed", 2)
+    aid = _found_nothing(c, outcomes=False)
+    res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
+    assert g(res, st)[0] == "FULL", g(res, st)
+
+
+WINDOW = {"time_from": "2015-03-20", "time_to": "2015-03-25"}
+
+
+def test_a_window_over_records_with_no_event_time_isnt_full(c):
+    # the window's range filter can't match a record with no @timestamp: the
+    # MFT's records were never looked at
+    _ingested_samples(c)
+    indices = [{"index": "case-x-a", "records": 5, "untimed": 0},
+               {"index": "case-x-mft", "records": 4, "untimed": 4}]  # fmt: skip
+    aid = _found_nothing(c, window=WINDOW, indices=indices)
+    res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+    assert "4 in case-x-mft" in st["artifacts"][0]["provenance_break"]["detail"]
+
+
+def test_a_window_over_records_that_all_have_an_event_time_traces_with_it(c):
+    _ingested_samples(c)
+    indices = [{"index": "case-x-a", "records": 5, "untimed": 0},
+               {"index": "case-x-b", "records": 4, "untimed": 0}]  # fmt: skip
+    aid = _found_nothing(c, window=WINDOW, indices=indices)
+    res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
+    assert g(res, st)[0] == "FULL", g(res, st)
+    marked = [l for l in st["artifacts"][0]["provenance_chain"] if "searched" in l]
+    assert marked[0]["searched"]["window"] == WINDOW
+
+
+def test_a_window_that_doesnt_record_records_with_no_event_time_isnt_full(c):
+    _ingested_samples(c)
+    aid = _found_nothing(c, window=WINDOW)  # indices with no untimed count
+    res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
