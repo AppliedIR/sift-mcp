@@ -622,10 +622,16 @@ def _searched(**change):
     return s
 
 
-def _outcome(c, ingest, summary, n=0, **params):
-    """An ingest's outcome, the later entry about it that its route writes."""
-    c.op("opensearch-ingest-7", f"opensearch-ingest-7-20261009-09{n}", tool="ingest_vol3_pslist",
-         params={"run_id": "run-m", **params}, result_summary=summary, about=ingest)  # fmt: skip
+def _outcome(c, ingest, count, n=0, log="opensearch-ingest-7", **change):
+    """An ingest's outcome, the later entry about it opensearch-mcp writes
+    after its records (params.outcome): `count` sent and stored, unless
+    `change` says otherwise."""
+    o = {"v": 1, "sent": count, "stored": count, "lost": 0, "bulk_failed": 0,
+         "unreadable": 0, "incomplete": [], "indices": ["case-x-a", "case-x-b"], "failed": "",
+         **change}  # fmt: skip
+    c.op(log, f"opensearch-ingest-7-20261009-09{n}", tool="ingest_vol3_pslist",
+         params={"run_id": "run-m", "outcome": o}, result_summary=f"{count} stored",
+         about=ingest)  # fmt: skip
 
 
 def _found_nothing(c, tool="idx_search", aid="opensearch-tester-20261009-080", body=None,
@@ -633,8 +639,8 @@ def _found_nothing(c, tool="idx_search", aid="opensearch-tester-20261009-080", b
     """A query that found nothing, as opensearch-mcp records it now; with the
     sample ingests' outcomes (011 indexed 6, 012 indexed 3)."""
     if outcomes:
-        _outcome(c, I11, "6 indexed", 1)
-        _outcome(c, I12, "3 indexed", 2)
+        _outcome(c, I11, 6, 1)
+        _outcome(c, I12, 3, 2)
     resp = c.file(f"extractions/{aid}/response.json",
                   json.dumps({**(body or ZERO[tool]), "audit_id": aid}))  # fmt: skip
     c.op("opensearch-mcp", aid, tool=tool,
@@ -2071,29 +2077,30 @@ def test_a_response_over_the_cap_says_its_too_large(c, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "outcomes, said",
+    "outcome, said",
     [
-        ([], "records no outcome"),
-        ([(I11, "1 indexed", {})], "counted 6 records of ingest " + I11 + ", which indexed 1"),
-        ([(I11, "6 indexed, 2 bulk failed", {"bulk_failed": 2})], "lost 2 records"),
-        ([(I11, "6 indexed", {"bulk_failed": 3})], "lost 3 records"),
-        ([(I11, "4 indexed, 1 not read", {})], "lost 1 records"),
-        ([(I11, "FAILED: connection reset", {})], "which failed"),
-        ([(I11, "recorded before its records were indexed", {})], "an unrecorded number"),
+        (None, "records no outcome"),
+        ({"stored": 1}, "counted 6 records of ingest " + I11 + ", which stored 1"),
+        ({"lost": 2, "bulk_failed": 2}, "lost 2 records"),
+        ({"lost": 5, "unreadable": 5}, "lost 5 records"),
+        ({"incomplete": ["truncated: chunk 3 of 9"]}, "never read part of its input: truncated"),
+        ({"failed": "FAILED: connection reset"}, "failed: FAILED: connection reset"),
+        ({"stored": None}, "doesn't record what became of its records"),
+        ({"v": 2}, "in a form this version can't read"),
     ],
-    ids=["no outcome: still indexing", "fewer indexed than counted: still indexing",
-         "rejected in bulk", "rejected, from params", "files not read", "failed",
-         "no count"],
+    ids=["no outcome: still indexing", "fewer stored than counted", "rejected in bulk",
+         "unreadable to its parser", "input truncated", "failed", "nothing stored counted",
+         "an unknown form"],
 )  # fmt: skip
 def test_a_search_that_found_nothing_in_an_unfinished_or_lossy_ingest_isnt_full(
-    c, outcomes, said
+    c, outcome, said
 ):
     # an ingest's first entry is written before its records: only its outcome
     # says whether all of them were there to be searched
     _ingested_samples(c)
-    _outcome(c, I12, "3 indexed", 2)
-    for n, (ingest, summary, params) in enumerate(outcomes, 3):
-        _outcome(c, ingest, summary, n, **params)
+    _outcome(c, I12, 3, 2)
+    if outcome is not None:
+        _outcome(c, I11, 6, 3, **outcome)
     aid = _found_nothing(c, outcomes=False)
     res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
     assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
@@ -2101,12 +2108,59 @@ def test_a_search_that_found_nothing_in_an_unfinished_or_lossy_ingest_isnt_full(
     assert said in detail and I11 in detail, detail
 
 
-def test_an_ingest_that_skipped_records_by_design_still_traces(c):
-    # evtx skips the records its time or event-id filters leave out: not lost
+def test_an_outcome_in_a_log_no_backend_writes_isnt_trusted(c):
     _ingested_samples(c)
-    _outcome(c, I11, "6 indexed, 40 skipped", 1)
-    _outcome(c, I12, "3 indexed", 2)
+    _outcome(c, I11, 6, 1, log="notes")
+    _outcome(c, I12, 3, 2)
     aid = _found_nothing(c, outcomes=False)
+    res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+    assert "records no outcome" in st["artifacts"][0]["provenance_break"]["detail"]
+
+
+I13 = "opensearch-ingest-7-20261009-013"
+
+
+@pytest.mark.parametrize(
+    "outcome, said",
+    [
+        ({"failed": "FAILED: bad header", "indices": ["case-x-a"]}, "failed"),
+        ({"lost": 23, "bulk_failed": 23, "stored": 0, "indices": ["case-x-b"]}, "lost 23"),
+        ({"stored": 4, "indices": ["case-x-a"]}, "stores 4 records there that the search"),
+    ],
+    ids=["failed before its first record", "every record rejected", "stored but not counted"],
+)  # fmt: skip
+def test_an_ingest_into_a_searched_index_that_the_search_didnt_list_is_checked_too(
+    c, outcome, said
+):
+    # an ingest with no record in the index never shows in what the search
+    # counted: a file that failed, or lost every record, is still missing
+    _ingested_samples(c)
+    _outcome(c, I13, 0, 3, **outcome)
+    aid = _found_nothing(c)
+    res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+    detail = st["artifacts"][0]["provenance_break"]["detail"]
+    assert said in detail and I13 in detail, detail
+
+
+def test_an_ingest_into_another_index_doesnt_count(c):
+    _ingested_samples(c)
+    _outcome(c, I13, 0, 3, failed="FAILED: bad header", indices=["case-x-other"])
+    aid = _found_nothing(c)
+    res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
+    assert g(res, st)[0] == "FULL", g(res, st)
+
+
+def test_a_failed_ingest_that_a_later_ingest_of_the_same_file_replaced_doesnt_count(c):
+    _ingested_samples(c)
+    s = c.file("evidence/extracted/later.jsonl", "{}\n")
+    for n, ts in ((13, "2026-10-09T00:00:01Z"), (14, "2026-10-09T00:00:03Z")):
+        c.op("opensearch-ingest-7", f"opensearch-ingest-7-20261009-0{n}", tool="ingest_json",
+             params={"run_id": "run-m"}, input_files=[s], input_sha256s=[sha(s)], ts=ts)  # fmt: skip
+    _outcome(c, I13, 0, 3, failed="FAILED: connection reset", indices=["case-x-a"])
+    _outcome(c, "opensearch-ingest-7-20261009-014", 0, 4, indices=["case-x-a"])
+    aid = _found_nothing(c)
     res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
     assert g(res, st)[0] == "FULL", g(res, st)
 
@@ -2135,6 +2189,31 @@ def test_a_window_over_records_that_all_have_an_event_time_traces_with_it(c):
     assert g(res, st)[0] == "FULL", g(res, st)
     marked = [l for l in st["artifacts"][0]["provenance_chain"] if "searched" in l]
     assert marked[0]["searched"]["window"] == WINDOW
+
+
+def test_a_window_in_the_query_over_records_with_no_event_time_isnt_full(c):
+    # idx_count and idx_aggregate have no time_from: the window is in the query
+    _ingested_samples(c)
+    indices = [{"index": "case-x-a", "records": 5, "untimed": 0},
+               {"index": "case-x-mft", "records": 4, "untimed": 4}]  # fmt: skip
+    aid = _found_nothing(c, "idx_count", indices=indices)
+    c.op("opensearch-mcp", "opensearch-tester-20261009-081", tool="noop")  # unrelated
+    st_query = "@timestamp:[2024-01-01 TO 2024-01-31] AND FileName:x"
+    path = c.d / "audit" / "opensearch-mcp.jsonl"
+    path.write_text(
+        path.read_text().replace('"query": "evil.exe"', f'"query": "{st_query}"')
+    )
+    res, st = c.find([{"content": QUOTE["idx_count"], "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+    assert "4 in case-x-mft" in st["artifacts"][0]["provenance_break"]["detail"]
+
+
+def test_a_count_that_couldnt_trace_an_index_says_so_whatever_it_counted(c):
+    _ingested_samples(c)
+    aid = _found_nothing(c, "idx_count", hits=7, untraceable=["case-x-old"])
+    res, st = c.find([{"content": QUOTE["idx_count"], "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "ingests-unrecorded"), g(res, st)
+    assert "page with offset" not in st["artifacts"][0]["provenance_break"]["fix"]
 
 
 def test_a_window_that_doesnt_record_records_with_no_event_time_isnt_full(c):

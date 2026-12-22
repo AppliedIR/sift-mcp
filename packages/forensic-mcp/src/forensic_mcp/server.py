@@ -371,7 +371,9 @@ def create_server(reference_mode: str = "resources") -> FastMCP:
           CITED-UNVERIFIED: the quote isn't in what the cited tool produced.
         Cite the operation whose output you quote; register only originals. A
         search that found nothing traces through every record in the indices it
-        searched: to rule something out, search only the indices the claim is about.
+        searched, and is FULL only if every ingest into them finished and lost no
+        record: FULL says nothing about evidence never ingested. To rule something
+        out, search only the indices the claim is about.
 
         Tip: stage findings soon after analysis — audit_ids from earlier tool
         calls may be lost to context compaction.
