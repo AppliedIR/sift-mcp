@@ -183,6 +183,28 @@ def get_tool_def(name: str) -> ToolDefinition | None:
     return None
 
 
+PINS_FILE = "pins.yaml"  # beside the catalog files; it has no tools key
+
+
+def load_pins() -> list[dict]:
+    """The versions `vhir update` offers on the Valhuntir Workstation (pins.yaml
+    in the catalog folder): each entry with a name and a version, as written.
+    [] when the file or the catalog folder is missing or unreadable, which the
+    log says."""
+    try:
+        with open(_find_catalog_dir() / PINS_FILE, encoding="utf-8") as f:
+            doc = yaml.safe_load(f)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        logger.warning("Failed to read pinned versions %s: %s", PINS_FILE, e)
+        return []
+    pins = doc.get("pins") if isinstance(doc, dict) else None
+    return [
+        p
+        for p in (pins if isinstance(pins, list) else [])
+        if isinstance(p, dict) and p.get("name") and p.get("version")
+    ]
+
+
 def list_tools_in_catalog(category: str | None = None) -> list[dict]:
     """List catalog tools, optionally by category."""
     catalog = load_catalog()

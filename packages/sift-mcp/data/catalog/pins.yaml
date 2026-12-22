@@ -1,0 +1,24 @@
+# The versions `vhir update` offers on the Valhuntir Workstation, kept equal to its
+# versions.env (version, both sha256s) by its build check; a url only where its tool
+# update can use it. Quote versions and sha256s: YAML reads all-digit ones as numbers.
+
+pins:
+  - name: hayabusa
+    version: "4.5.2"
+    artifacts:
+      amd64:
+        url: https://github.com/Yamato-Security/hayabusa/releases/download/v4.5.2/hayabusa-4.5.2-lin-x64-gnu.zip
+        sha256: "2e8b61c3ec33bb28648c8449a312a8cf83883052be8994cec6e811a65f12680f"
+      arm64:
+        url: https://github.com/Yamato-Security/hayabusa/releases/download/v4.5.2/hayabusa-4.5.2-lin-aarch64-gnu.zip
+        sha256: "8a410dc682d3e45b776f00213bdfaee968d8e6ea17df598f43efc1d622dce4a8"
+  - name: chainsaw
+    version: "2.18.1"
+    artifacts:
+      amd64: {sha256: "903c993dcf43455992863437b0215e6d79a7746d6a362c50401ed3373073f901"}
+      arm64: {sha256: "207b2c2f1533b04f84c5ab337e5bc9c00527be21635106e747e9191f9772a6d0"}
+  - name: capa
+    version: "10.0.0"
+    artifacts:
+      amd64: {sha256: "96cb5115f495024a478b0e9f9f77f9027058155589235fbd4c50e7382055fcca"}
+      arm64: {sha256: "1da5512f75220c79e2f9f59609673af7329828f91b1d020ada60b859221d9793"}
