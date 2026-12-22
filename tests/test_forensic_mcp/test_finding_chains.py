@@ -1038,6 +1038,23 @@ def test_a_record_indexed_before_064_never_hides_a_new_record_s_break(c, old_fir
     assert g(res, st)[:2] == ("BROKEN", "no-recorded-origin"), g(res, st)
 
 
+@pytest.mark.parametrize("old_first", [True, False])
+def test_an_unstamped_record_never_hides_a_stamped_one_s_break_from_one_ingest(
+    c, old_first
+):
+    """One ingest from before 0.6.4, one record it wrote unstamped and one
+    stamped since: the stamped record's break is stored, in either order."""
+    old = "opensearch-tester-20261003-004"
+    _unregistered_ingest(c, old)
+    docs = [
+        _doc("o1", old, **{"event.code": "4624", "vhir.content_hash": ""}),
+        _doc("o2", old, **{"event.code": "4624"}),
+    ]
+    aid = _search(c, docs if old_first else docs[::-1])
+    res, st = c.find([{"content": "4624", "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "no-recorded-origin"), g(res, st)
+
+
 def test_a_file_in_a_registered_folder_links_by_its_manifest(c):
     f1 = c.file(
         "evidence/kape/C/Windows/System32/winevt/Logs/System.evtx", "kape system evtx"
@@ -1832,6 +1849,47 @@ def test_a_summarys_quote_is_matched_against_its_decoded_response(c):
                    {"top": [{"key": r"C:\Windows\evil.exe", "count": 3}]})  # fmt: skip
     res, st = c.find([{"content": r"C:\Windows\evil.exe", "audit_id": aid}])
     assert g(res, st)[0] == "FULL", g(res, st)
+
+
+def test_an_old_query_beside_a_lookup_is_approved_with_no_reason_naming_both(c):
+    """End to end: as recorded, then as the approval checks read it. Both are
+    stored BROKEN; neither counts, and the signed ok line says so."""
+    checks = pytest.importorskip("vhir_cli.approval_checks")
+    old, intel = "opensearch-tester-20261009-060", "opencti-tester-20261009-002"
+    c.op("opensearch-mcp", old, tool="idx_search",
+         params={"query": "evil.exe", "index": "case-x-*", "limit": 10},
+         result_summary="1 total, 1 returned")  # fmt: skip
+    resp = c.file("extractions/opencti-2.json", json.dumps({"ioc": "evil.exe"}))
+    c.op("opencti-mcp", intel, tool="lookup_ioc", params={"ioc": "evil.exe"},
+         result_summary="found", reference={"source": "opencti", "source_version": "6.4",
+         "response": {"path": resp, "sha256": sha(resp)}})  # fmt: skip
+    res, st = c.find(
+        [
+            {"content": "evil.exe", "audit_id": old},
+            {"content": "evil.exe", "audit_id": intel},
+        ]
+    )
+    assert st["provenance_grade"] == "BROKEN", res
+    got = checks.check_item(c.d, st, "finding")
+    assert got["result"] == "ok", got
+    assert [i["detail"] for i in got["items"] if i["check"] == "GRADE"] == [
+        "no evidence artifact graded BROKEN or CITED-UNVERIFIED; not counted: "
+        f"artifact 1 ({old}) (recorded before 0.6.4), artifact 2 ({intel}) (reference data)"
+    ]
+
+
+def test_a_search_refused_from_0_6_4_on_needs_a_reason_at_approval(c):
+    """A query with no results and an id with no counter: whatever break it
+    is stored with, approving it asks for a reason."""
+    checks = pytest.importorskip("vhir_cli.approval_checks")
+    aid = "opensearch-tester-20261010-01m4jqrv8a3pvvm7vnfq1t2g0c"
+    c.op("opensearch-mcp", aid, tool="idx_search",
+         params={"query": "evil.exe", "index": "case-x-*", "limit": 10},
+         result_summary="index case-x-* not found")  # fmt: skip
+    res, st = c.find([{"content": "evil.exe", "audit_id": aid}])
+    assert g(res, st)[0] == "BROKEN", g(res, st)
+    got = checks.check_item(c.d, st, "finding")
+    assert checks.failed_codes(got) == ["GRADE_BROKEN"], got
 
 
 def test_a_reference_responses_quote_is_matched_decoded(c):
