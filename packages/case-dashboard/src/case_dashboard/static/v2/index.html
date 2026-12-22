@@ -1480,8 +1480,18 @@ function selectFinding(id) {
    before it, read "recorded before 0.6.4", never a grade; an import names
    the case its chain lives in. vhir's provenance_view has the same rules. */
 var PROV_LEGACY = 'recorded before 0.6.4';
+/* Stored as recorded before 0.6.4, and truly so. A query that records no
+   results was once stored this way whatever its age, so a search refused
+   from 0.6.4 on (its own audit id ends in no counter) is not. */
+var PROV_COUNTER_ID = /-[0-9]{3,}$/;
 function provBefore064(a) {
-  return !!(a && a.provenance_break && a.provenance_break.kind === 'recorded-before-0.6.4');
+  if (!(a && a.provenance_break && a.provenance_break.kind === 'recorded-before-0.6.4')) return false;
+  var aid = String(a.audit_id || '');
+  var queryForm = String(a.provenance_break.detail || '').indexOf(aid + ' was ' + PROV_LEGACY) === 0;
+  return !(queryForm && !PROV_COUNTER_ID.test(aid));
+}
+function provKind(a) {
+  return a && a.provenance_break && typeof a.provenance_break === 'object' ? String(a.provenance_break.kind || '') : '';
 }
 function provGrade(f, a) {
   var imp = f && f.imported_from, src = a || f || {};
@@ -1501,7 +1511,11 @@ function provGrade(f, a) {
   }
   var arts = (f.artifacts || []).filter(function(x) { return x && typeof x === 'object'; });
   var g = f.provenance_grade || '?';
-  var broken = arts.filter(function(x) { return x.provenance_grade === 'BROKEN'; });
+  /* evidence as the finding's grade picks it: reference data left out unless
+     the finding cites nothing else */
+  var evidence = arts.filter(function(x) { return provKind(x) !== 'reference'; });
+  if (!evidence.length) evidence = arts;
+  var broken = evidence.filter(function(x) { return x.provenance_grade === 'BROKEN'; });
   var text = g === 'BROKEN' && broken.length && broken.every(provBefore064) ? PROV_LEGACY : g;
   var reasons = [];
   arts.forEach(function(x) {

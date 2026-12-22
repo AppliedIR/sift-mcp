@@ -36,6 +36,7 @@ IMG = {"path": f"{EV}/disk.E01", "sha256": HIMG, "label": "examiner-registered"}
 PRE = "recorded before 0.6.4"
 UNLOGGED = "no recorded origin: made outside recorded tools"
 QUERY_064 = f"{PRE}: opensearch-steve-009 records no results to follow"
+REFUSED = "opensearch-steve-20261010-01m4jqrv8a3pvvm7vnfq1t2g0c"
 
 
 def link(method, aid, fp, fh, tp, th, **extra):
@@ -118,6 +119,18 @@ FINDINGS = [
             "entry_sha256": "e" * 64, "from": {"path": "", "sha256": ""},
             "to": {"path": f"{X}/g/response.json", "sha256": "7" * 64},
             "reference": {"source": "opencti-mcp", "source_version": "1.30.0"}}])),
+    # an old query beside a lookup: stored BROKEN, neither counts
+    chained("F-steve-040", "BROKEN",
+            art("BROKEN", QUERY_064, root=None, brk={"kind": "recorded-before-0.6.4"},
+                label="old query"),
+            art("BROKEN", "reference data from opencti-mcp, not evidence", root=None,
+                brk={"kind": "reference"}, label="intel")),
+    # a search refused from 0.6.4 on, stored as older before that was fixed
+    chained("F-steve-041", "BROKEN", {**art(
+        "BROKEN", f"{PRE}: {REFUSED} records no results to follow", root=None,
+        brk={"kind": "recorded-before-0.6.4",
+             "detail": f"{REFUSED} was {PRE}: it records no results to follow"},
+        label="refused"), "audit_id": REFUSED}),
 ]  # fmt: skip
 
 DRIVER = r"""
@@ -248,6 +261,15 @@ def test_a_query_logged_before_0_6_4_shows_so_never_broken(shown):
     s = shown["F-steve-008"]
     assert f">{PRE}<" in s["card"] and "BROKEN" not in s["card"] + s["panel"]
     assert "opensearch-steve-009 records no results to follow" in s["panel"]
+
+
+def test_an_old_query_beside_a_lookup_reads_before_0_6_4(shown):
+    assert f">{PRE}<" in shown["F-steve-040"]["card"]
+
+
+def test_a_refused_search_stored_as_older_reads_broken(shown):
+    s = shown["F-steve-041"]
+    assert ">BROKEN<" in s["card"] and f">{PRE}<" not in s["card"]
 
 
 def test_a_mixed_finding_reads_before_0_6_4_and_each_artifact_its_own_grade(shown):
