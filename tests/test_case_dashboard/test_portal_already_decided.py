@@ -190,3 +190,16 @@ def test_a_case_file_unreadable_under_the_lock_is_the_usual_refusal(case, monkey
     r = case.plan([leftover])
     assert (r.status_code, r.json()["code"]) == (409, "CASE_FILE_UNREADABLE"), r.text
     assert _ids(case) == ["F-steve-001"]
+
+
+def test_an_entry_already_signed_and_cleared_elsewhere_is_never_signed_again(case):
+    """The page still holds an approve its examiner signed and cleared meanwhile
+    (`vhir approve`, another tab): posting it signs nothing."""
+    _sign(case)  # signed, and gone from pending reviews
+    signed = _lines(case)
+    stale = dict(reviewed(case, "F-steve-001"), staged_by="steve")
+    live = dict(reviewed(case, "F-steve-002"), staged_by="steve")
+    case.stage(live)
+    r = case.plan([stale, live])
+    assert (r.status_code, r.json()["code"]) == (409, "ALREADY_DECIDED"), r.text
+    assert _lines(case) == signed and _ids(case) == ["F-steve-002"]
