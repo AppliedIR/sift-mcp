@@ -1890,6 +1890,8 @@ def test_a_search_refused_from_0_6_4_on_needs_a_reason_at_approval(c):
     assert g(res, st)[0] == "BROKEN", g(res, st)
     got = checks.check_item(c.d, st, "finding")
     assert checks.failed_codes(got) == ["GRADE_BROKEN"], got
+    (failed,) = checks.failed_items(got)
+    assert not failed["detail"].startswith("recorded before 0.6.4"), failed
 
 
 def test_a_reference_responses_quote_is_matched_decoded(c):

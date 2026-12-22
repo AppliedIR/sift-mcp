@@ -477,6 +477,49 @@ def test_the_dialog_shows_the_root_grade_and_failed_checks(case):
     assert any(t.startswith("check failed: ROOT_CHANGED") for t in lines)
 
 
+def test_the_dialog_reads_grades_as_the_finding_page_does():
+    """A query from before 0.6.4 beside a lookup reads LEGACY, never BROKEN;
+    a search refused later but stored as older reads BROKEN, not older."""
+    import shutil
+    import subprocess
+
+    pre = "recorded before 0.6.4"
+    refused = "opensearch-steve-20261010-01m4jqrv8a3pvvm7vnfq1t2g0c"
+
+    def art(aid, grade, kind, reason, detail=""):
+        return {"audit_id": aid, "provenance_grade": grade, "provenance_reason": reason,
+                "provenance_break": {"kind": kind, "detail": detail}}  # fmt: skip
+
+    old = {"title": "t", "provenance_schema": 2, "provenance_grade": "BROKEN", "artifacts": [
+        art("opensearch-steve-009", "BROKEN", "recorded-before-0.6.4",
+            f"{pre}: opensearch-steve-009 records no results to follow",
+            f"opensearch-steve-009 was {pre}: it records no results to follow"),
+        art("opencti-steve-001", "BROKEN", "reference", "reference data, not evidence")]}  # fmt: skip
+    new = {"title": "t", "provenance_schema": 2, "provenance_grade": "BROKEN", "artifacts": [
+        art(refused, "BROKEN", "recorded-before-0.6.4",
+            f"{pre}: {refused} records no results to follow",
+            f"{refused} was {pre}: it records no results to follow")]}  # fmt: skip
+    node = shutil.which("node") or pytest.skip("node isn't installed")
+    script = ("var API_BASE = ''; function apiHeaders() { return {}; }\n" + block()
+              + "\nconst I = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+              "process.stdout.write(JSON.stringify(I.map(i => "
+              "VHIR_SIGN._test.provenanceLines(i, {}).map(l => l[1]))));")  # fmt: skip
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60,
+                         input=json.dumps([old, new]))  # fmt: skip
+    assert out.returncode == 0, out.stderr[-2000:]
+    old_lines, new_lines = json.loads(out.stdout)
+    assert f"provenance: {pre}" in old_lines
+    assert f"  {pre}: opensearch-steve-009 records no results to follow" in old_lines
+    # the lookup keeps its own grade, as on the finding page; the finding doesn't
+    assert "provenance: BROKEN" not in old_lines
+    assert "  BROKEN: reference data, not evidence" in old_lines
+    assert "provenance: BROKEN" in new_lines
+    assert (
+        f"  BROKEN: {refused} records no results to follow (stored as {pre}, "
+        "but its audit id is from a later release)"
+    ) in new_lines
+
+
 def test_the_dialog_plans_again_with_the_reasons_not_as_a_retry():
     text = block()
     fn = re.search(r"function renderFailed\(items\) \{(.*?)\n  \}\n", text, re.S).group(

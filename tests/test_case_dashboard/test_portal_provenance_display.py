@@ -270,6 +270,9 @@ def test_an_old_query_beside_a_lookup_reads_before_0_6_4(shown):
 def test_a_refused_search_stored_as_older_reads_broken(shown):
     s = shown["F-steve-041"]
     assert ">BROKEN<" in s["card"] and f">{PRE}<" not in s["card"]
+    shown_text = text(s["card"] + s["panel"])
+    assert f"{PRE}: {REFUSED}" not in shown_text
+    assert "but its audit id is from a later release" in shown_text
 
 
 def test_a_mixed_finding_reads_before_0_6_4_and_each_artifact_its_own_grade(shown):
