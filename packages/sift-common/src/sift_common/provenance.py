@@ -1510,6 +1510,10 @@ def _reply_chain(case: Case, e: dict, line: bytes, seen: frozenset) -> Trace:
     docs = [d for d in params.get("result_docs") or [] if isinstance(d, dict)]
     ingests = [i for i in params.get("result_ingests") or [] if isinstance(i, str)]
     if not docs and not ingests:
+        if (unrecorded := _summary_break(e, params)) is not None:
+            return unrecorded
+        if isinstance(params.get("searched"), dict):  # as when the search is cited
+            return _searched_empty(case, e, line, params, seen)
         return _broken("no-results-recorded", f"{aid} recorded no results to follow",
                        "run the query again and cite that")  # fmt: skip
     if (unrecorded := _summary_break(e, params)) is not None:
@@ -1617,7 +1621,9 @@ def _n(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
+def _searched_empty(
+    case: Case, e: dict, line: bytes, params: dict, seen: frozenset = frozenset()
+) -> Trace:
     """A query that found nothing, traced through what it searched
     (`params.searched`, recorded from the query's own request): every record in
     the indices it searched, not only those its query or window looked at.
@@ -1724,7 +1730,8 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
     if isinstance(again, Trace):
         return again
     # an ingest run again is traced beside the one it stands for
-    t = _follow(case, e, line, [(i, None) for i in dict.fromkeys(ids + again)])
+    t = _follow(case, e, line, [(i, None) for i in dict.fromkeys(ids + again)],
+                seen | {aid})  # fmt: skip
     marker = {"hits": 0, "indices": [{"index": i["index"], "records": i["records"]}
                                      for i in indices]}  # fmt: skip
     if isinstance(params.get("query"), str):

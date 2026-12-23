@@ -518,6 +518,13 @@ def test_the_dialog_reads_grades_as_the_finding_page_does():
         f"  BROKEN: {refused} records no results to follow (stored as {pre}, "
         "but its audit id is from a later release)"
     ) in new_lines
+    # nor does the line under it say it is older; one that is keeps its detail
+    assert not any(f"was {pre}" in t for t in new_lines)
+    assert any(
+        "where the chain stops: opensearch-steve-009 was" in t for t in old_lines
+    )
+
+
 def test_the_dialog_names_where_a_broken_chain_stops_when_the_reason_doesn_t(case):
     node = shutil.which("node") or pytest.skip("node isn't installed")
     item = case.item("F-steve-001")

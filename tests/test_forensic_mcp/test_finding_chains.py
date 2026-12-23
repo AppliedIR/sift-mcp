@@ -2443,6 +2443,8 @@ def test_a_window_that_doesnt_record_records_with_no_event_time_isnt_full(c):
     aid = _found_nothing(c, window=WINDOW)  # indices with no untimed count
     res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
     assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+
+
 # --- a run over a query's saved reply (extractions/<audit id>/response.json) ---
 
 RUN = "sift-tester-20261009-101"
@@ -2549,6 +2551,47 @@ def test_a_filtered_status_reply_records_no_results(c):
     aid = _search(c, [], with_results=False, tool="idx_status")
     res, st = _jq(c, str(c.d / "extractions" / aid / "response.json"))
     assert g(res, st)[:2] == ("BROKEN", "no-results-recorded"), g(res, st)
+
+
+@pytest.mark.parametrize("tool", sorted(ZERO))
+def test_a_filtered_reply_of_a_search_that_found_nothing_traces_what_it_searched(
+    c, tool
+):
+    """As when the search itself is cited: the run read that nothing was found."""
+    _ingested_samples(c)
+    aid = _found_nothing(c, tool)
+    res, st = _jq(c, str(c.d / "extractions" / aid / "response.json"), "0\n")
+    assert g(res, st)[0] == "FULL", g(res, st)
+    assert I11 in _chain(st) and I12 in _chain(st) and aid in _chain(st)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"hits": 5}, {"ingests_overflow": 7}, {"timed_out": True}],
+    ids=["found records, returned none", "past the ingest limit", "timed out"],
+)
+def test_a_filtered_empty_reply_that_doesnt_show_nothing_is_there_isnt_full(c, change):
+    _ingested_samples(c)
+    aid = _found_nothing(c, **change)
+    res, st = _jq(c, str(c.d / "extractions" / aid / "response.json"), "0\n")
+    assert g(res, st)[0] == "BROKEN", g(res, st)
+
+
+def test_an_empty_search_of_a_file_filtered_from_its_own_reply_is_a_cycle(c):
+    _ingested_samples(c)
+    ingest = "opensearch-ingest-7-20261009-090"
+    aid = _found_nothing(c, outcomes=False, records=4,
+                         ingests=[{"id": ingest, "records": 4}],
+                         indices=[{"index": "case-x-a", "records": 4}])  # fmt: skip
+    resp = str(c.d / "extractions" / aid / "response.json")
+    c.run(RUN, ["jq", ".total", resp], [resp], "0\n", ts=LATER)
+    out = str(c.d / "extractions" / f"{RUN}.txt")
+    c.op("opensearch-ingest-7", ingest, tool="ingest_delimited", params={"run_id": "r"},
+         input_files=[out], input_sha256s=[sha(out)], input_detection_method="parsed",
+         ts="2026-10-09T00:02:00Z")  # fmt: skip
+    _outcome(c, ingest, 4, 5, indices=["case-x-a"])
+    res, st = c.find([{"content": "0", "audit_id": RUN}])
+    assert g(res, st)[:2] == ("BROKEN", "cycle"), g(res, st)
 
 
 def test_a_reply_changed_after_the_run_read_it_cant_be_checked_for_cuts(c):
