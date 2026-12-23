@@ -2646,6 +2646,7 @@ var VHIR_SIGN = (function() {
       delta.items = withoutDecided(delta.items, r.data.items, s.frozen.examiner);
       s.frozen.items = withoutDecided(s.frozen.items, r.data.items, s.frozen.examiner);
       s.include = {};
+      (r.data.items || []).forEach(function(x) { delete s.reasons[x.id]; });
       el('commitOthers').innerHTML = '';
       renderOthers();
       updateCommitButton();

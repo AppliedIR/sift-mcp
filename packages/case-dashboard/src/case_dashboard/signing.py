@@ -765,19 +765,18 @@ def _plan_unlocked(case_dir, case_id, entries, include, examiner, public, reason
     lists, refusal = _read_lists(case_dir)
     if refusal:
         raise _Refused(refusal)
-    # an entry its item's own valid line already decided, signed by its stager:
-    # removed, never signed again (a status nothing valid backs signs, as repair)
-    own = [{**e, "staged_by": e.get("staged_by") or examiner} for e in chosen]
-    signed_by = decide.signers(case_dir, own, lists)
-    _, moot = decide.without_moot(own, lists, signed_by)
+    # an entry its item's own valid line already decided, by its stager (this
+    # examiner, when it names none): removed, never signed again
+    signed_by = decide.signers(case_dir, chosen, lists, background=True)
+    _, moot = decide.without_moot(chosen, lists, signed_by, examiner)
     if moot:
         try:
             with ledger.case_lock(case_id, timeout=LOCK_SECONDS):
                 fresh, refusal = _read_lists(case_dir)
                 if fresh is not None:  # judged as the files and the chain are now
-                    signed_by = decide.signers(case_dir, own, fresh)
-                    decide.drop_moot(case_dir, fresh, signed_by)
-                    _, moot = decide.without_moot(moot, fresh, signed_by)
+                    signed_by = decide.signers(case_dir, chosen, fresh, background=True)
+                    decide.drop_moot(case_dir, fresh, signed_by, examiner)
+                    _, moot = decide.without_moot(moot, fresh, signed_by, examiner)
         except OSError as e:
             logger.error("Failed to write the delta file: %s", e)
             raise _Refused(_error("WRITE_FAILED", "Write failed", 500)) from e
@@ -786,10 +785,10 @@ def _plan_unlocked(case_dir, case_id, entries, include, examiner, public, reason
     if moot:
         raise _Refused(_error(
             "ALREADY_DECIDED",
-            ", ".join(f"{e['id']} (signed by {e['staged_by']})" for e in moot)
+            ", ".join(f"{e['id']} (signed by {signed_by[e['id']]})" for e in moot)
             + ": already decided, so it was removed from pending reviews. Nothing was signed. "
             "Close this dialog and sign the others again.",
-            409, items=[{"id": e["id"], "staged_by": e["staged_by"]} for e in moot],
+            409, items=[{"id": e["id"], "staged_by": signed_by[e["id"]]} for e in moot],
         ))  # fmt: skip
     plan = make_plan(case_dir, case_id, chosen, lists, examiner, public, now, head,
                      approval_override_reasons=reasons)  # fmt: skip
@@ -943,9 +942,9 @@ def _commit_locked(ch: dict, sigs: dict, examiner: str) -> dict:
                 delta = _load_delta_locked(case_dir)
                 delta["items"] = remove_signed(delta["items"], ch["entries"], examiner)
                 # and any other entry this commit decided as well
-                signed_by = {d.id: examiner for d in plan.every}
+                signed_by = decide.just_decided(plan.every, examiner)
                 delta["items"], _ = decide.without_moot(
-                    delta["items"], lists, signed_by
+                    delta["items"], lists, signed_by, examiner
                 )
                 delta["modified_at"] = _now()
                 decide._write_delta(_delta_path(case_dir), delta)
