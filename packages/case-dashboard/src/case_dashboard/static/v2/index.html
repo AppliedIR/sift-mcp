@@ -940,6 +940,7 @@ function setFilter(value) {
   if (btn) btn.classList.add('active');
 }
 let previousFindingIds = new Set();
+let shownHashes = {};       // each finding's content hash as its card last showed it
 let newFindingsCount = 0;
 let batchSelected = new Set();
 let timelineEvents = [];
@@ -1961,6 +1962,7 @@ function renderFinding(id) {
 
   card.innerHTML = html;
   selectedId = id;
+  shownHashes[id] = f.content_hash;
 
   // Load evidence + timeline + tool invocations async
   if (f.audit_ids && f.audit_ids.length > 0) loadEvidencePanel(f);
@@ -2190,10 +2192,25 @@ function snapshotFields(obj) {
 }
 
 /* === Actions === */
+// A refresh loads the findings but leaves the card on screen as it is, so a
+// finding can have changed since the examiner read it. A decision records the
+// text that was read: never one the card hasn't shown.
+function changedSinceShown(f) {
+  return f.id in shownHashes && shownHashes[f.id] !== f.content_hash;
+}
+// True, with the card drawn as the finding is now, when it changed on screen
+function redrawnIfChanged(f) {
+  if (!changedSinceShown(f)) return false;
+  editingField = null;
+  renderFinding(f.id);
+  showToast('This finding changed while it was on screen. Nothing was recorded: read it as it is now, then decide.', 'error');
+  return true;
+}
+
 function doApprove() {
   if (!selectedId) return;
   const f = findings.find(x => x.id === selectedId);
-  if (!f) return;
+  if (!f || redrawnIfChanged(f)) return;
 
   const existing = getDeltaEntry(selectedId);
   setDeltaEntry({
@@ -2244,6 +2261,7 @@ function submitReject() {
 
   const f = findings.find(x => x.id === selectedId);
   if (!f) return;
+  if (redrawnIfChanged(f)) { closeRejectDialog(); return; }
 
   const existing = getDeltaEntry(selectedId);
   setDeltaEntry({
@@ -3057,7 +3075,18 @@ function updateBatchToolbar() {
   }
 }
 
+// Unticks each selected finding that changed since its card was shown, and
+// names them: they are left undecided
+function dropChangedFromBatch() {
+  const changed = findings.filter(f => batchSelected.has(f.id) && changedSinceShown(f)).map(f => f.id);
+  if (!changed.length) return;
+  changed.forEach(id => batchSelected.delete(id));
+  showToast('Left out, changed since you read ' + (changed.length === 1 ? 'it: ' : 'them: ') +
+    changed.join(', ') + '. Read again, then decide.', 'error');
+}
+
 function batchApprove() {
+  dropChangedFromBatch();
   batchSelected.forEach(id => {
     const f = findings.find(x => x.id === id);
     if (!f) return;
@@ -3079,6 +3108,7 @@ function batchApprove() {
 function batchReject() {
   const reason = prompt('Rejection reason for all selected:');
   if (!reason) return;
+  dropChangedFromBatch();
   batchSelected.forEach(id => {
     const f = findings.find(x => x.id === id);
     if (!f) return;
@@ -3106,6 +3136,8 @@ function batchClear() {
 /* === Inline editing === */
 function startEdit(field) {
   if (!selectedId) return;
+  const f = findings.find(x => x.id === selectedId);
+  if (f && redrawnIfChanged(f)) return;
   editingField = field;
   renderFinding(selectedId);
   // Focus the edit input after render
@@ -3123,6 +3155,10 @@ function cancelEdit() {
 function saveEdit(field) {
   const f = findings.find(x => x.id === selectedId);
   if (!f) return;
+  if (changedSinceShown(f)) {  // the box stays open: the typed text isn't lost
+    showToast('This finding changed while you were editing it. Not saved: copy your text, press Cancel and read the finding again.', 'error');
+    return;
+  }
 
   let newValue;
   if (field === 'confidence') {

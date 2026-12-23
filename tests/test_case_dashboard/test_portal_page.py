@@ -115,6 +115,14 @@ async function test() {
     }
     if (s.do === 'reload') { await loadAll(); await ready(); }
     if (s.do === 'approve') { doApprove(); clearTimeout(saveTimer); await saveDelta(); }
+    if (s.do === 'reject') {
+      el('rejectReason').value = 'no'; submitReject(); clearTimeout(saveTimer); await saveDelta();
+    }
+    if (s.do === 'batch') {
+      s.ids.forEach(i => batchSelected.add(i)); batchApprove(); clearTimeout(saveTimer); await saveDelta();
+    }
+    if (s.do === 'edit') { startEdit('observation'); el('editInput-observation').value = s.text; }
+    if (s.do === 'save_edit') { saveEdit('observation'); clearTimeout(saveTimer); await saveDelta(); }
     if (s.do === 'replan') { globalThis.typedReason = s.reason; await el('commitReplan').onclick(); }
     if (s.do === 'sign') { el('commitPassword').value = process.env.PASSWORD; await VHIR_SIGN.submit(); }
     if (s.do === 'move_and_reopen_before_commit') {
@@ -144,6 +152,7 @@ async function test() {
       await VHIR_SIGN.open();
       await first;
     }
+    if (s.do === 'card') out[s.as] = el('findingCard').innerHTML;
     if (s.do === 'snap') out[s.as] = { selected: selectedId, caseId: caseMeta.case_id, findings: findings.map(f => [f.id, f.observation, f.status]),
       list: el('commitList').innerHTML, error: el('commitError').textContent,
       signButton: el('commitSubmitBtn').textContent, signDisabled: el('commitSubmitBtn').disabled,
@@ -317,6 +326,57 @@ def test_a_refresh_in_the_same_case_doesnt_reload_the_page(case, live):
                 {"do": "snap", "as": "s"}])  # fmt: skip
     assert "reloads" not in out
     assert out["s"]["findings"][0][1] == "changed while the dialog was open"
+
+
+CHANGED = [{"do": "server", "what": "change"}, {"do": "reload"}]
+
+
+def _staged(portal) -> list:
+    return [
+        (e["id"], e["action"]) for e in portal.read("pending-reviews.json")["items"]
+    ]
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_finding_that_changed_on_screen_is_shown_again_not_decided(
+    case, live, decision
+):
+    """The refresh loads its new text but leaves the card with the old one."""
+    case.stage()
+    out = live([*CHANGED, {"do": decision}, {"do": "card", "as": "card"}])
+    assert _staged(case) == []
+    assert "changed while the dialog was open" in out["card"]
+    assert any("changed while it was on screen" in t for t in out["toasts"])
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_once_shown_again_or_unchanged_it_is_decided(case, live, decision):
+    case.stage()
+    live([*CHANGED, {"do": decision}, {"do": decision}])
+    assert _staged(case) == [("F-steve-001", decision)]
+
+
+def test_a_refresh_with_no_change_leaves_approve_as_it_was(case, live):
+    case.stage()
+    out = live([{"do": "reload"}, {"do": "approve"}])
+    assert _staged(case) == [("F-steve-001", "approve")]
+    assert "Finding approved" in out["toasts"]
+
+
+def test_a_batch_leaves_out_and_names_a_finding_that_changed_since_it_was_read(
+    case, live
+):
+    case.stage()
+    out = live([*CHANGED, {"do": "batch", "ids": ["F-steve-001", "F-steve-002"]}])
+    assert _staged(case) == [("F-steve-002", "approve")]
+    assert any("Left out" in t and "F-steve-001" in t for t in out["toasts"])
+
+
+def test_an_edit_begun_on_the_old_text_isnt_saved_over_the_new(case, live):
+    case.stage()
+    out = live([{"do": "edit", "text": "mine"}, *CHANGED, {"do": "save_edit"}])
+    assert _staged(case) == []
+    assert any("changed while you were editing it" in t for t in out["toasts"])
 
 
 def test_a_moved_ledger_is_retried_once_with_no_second_passphrase(case, live):
