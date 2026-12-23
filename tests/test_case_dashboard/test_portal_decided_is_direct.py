@@ -286,12 +286,17 @@ def test_an_entry_decided_while_signing_leaves_nothing_to_sign(case):
     assert (after["sign"], after["list"], every["list"]) == (False, "", "")
 
 
-@pytest.mark.parametrize("action", ["approve", "reject"])
-def test_an_indicator_decided_at_the_terminal_is_removed_here_too(case, action):
+@pytest.mark.parametrize(
+    "action,mark",
+    [("approve", {"manually_reviewed": False}), ("reject", {"manually_reviewed": False}),
+     ("approve", {})],
+    ids=["approve", "reject", "imported"],
+)  # fmt: skip
+def test_an_indicator_decided_at_the_terminal_is_removed_here_too(case, action, mark):
     """Staged here with its hash, then decided directly: that decision marks the
-    indicator as reviewed by hand, which its hash covers."""
+    indicator as reviewed by hand, which its hash covers. An import drops the mark."""
     ioc = {"id": "IOC-steve-001", "value": "10.0.0.7", "type": "ipv4", "status": "DRAFT",
-           "manually_reviewed": False, "source_findings": []}  # fmt: skip
+           "source_findings": [], **mark}  # fmt: skip
     case.write("iocs.json", [ioc])
     extra = {"rejection_reason": "noise"} if action == "reject" else {}
     leftover = _mine(case, "IOC-steve-001", action, **extra)
