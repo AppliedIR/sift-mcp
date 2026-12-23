@@ -1557,10 +1557,11 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
         marker["query"] = params["query"]
     if window:
         marker["window"] = window
-    for link in t.links:  # once: on the query's first link
-        if link.get("method") == "recorded-id" and link.get("audit_id") == aid:
-            link["searched"] = marker
-            break
+    # each step once, ingests of one source sharing its steps, and the query
+    # once, last: with no record to name, its link is the same for every ingest
+    own = [k for k in t.links if k.get("audit_id") == aid]
+    t.links = _once([k for k in t.links if k.get("audit_id") != aid])
+    t.links.append({**own[0], "searched": marker})
     return t
 
 

@@ -678,6 +678,10 @@ def test_a_complete_search_that_found_nothing_traces_through_what_it_searched(c,
     assert marked[0]["searched"] == {"hits": 0, "query": "evil.exe", "indices": [
         {"index": "case-x-a", "records": 5}, {"index": "case-x-b", "records": 4}]}  # fmt: skip
     assert I11 in _chain(st) and I12 in _chain(st)
+    # each step once, though the two ingests share some; the search itself last
+    links = st["artifacts"][0]["provenance_chain"]
+    assert len({json.dumps(k, sort_keys=True) for k in links}) == len(links)
+    assert [k["audit_id"] for k in links].count(aid) == 1 and links[-1] == marked[0]
 
 
 @pytest.mark.parametrize(
