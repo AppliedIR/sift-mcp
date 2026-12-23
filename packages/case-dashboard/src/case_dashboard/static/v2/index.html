@@ -1494,6 +1494,15 @@ function provBefore064(a) {
 function provKind(a) {
   return a && a.provenance_break && typeof a.provenance_break === 'object' ? String(a.provenance_break.kind || '') : '';
 }
+/* Where an artifact's chain stops and the fix the AI was given, as stored
+   when it was recorded: an old finding shows its own advice, not today's. */
+function provBreak(a) {
+  var b = a && a.provenance_break;
+  if (!b || typeof b !== 'object' || !a.provenance_grade || a.provenance_grade === 'FULL') return null;
+  // stored as older, but it isn't (provGrade says so): its detail would say it again
+  var older = provKind(a) === 'recorded-before-0.6.4' && !provBefore064(a);
+  return {kind: String(b.kind || ''), detail: older ? '' : String(b.detail || ''), fix: String(b.fix || '')};
+}
 function provGrade(f, a) {
   var imp = f && f.imported_from, src = a || f || {};
   if (imp && typeof imp === 'object' && src.provenance_grade === 'IMPORTED') {
@@ -2747,6 +2756,11 @@ var VHIR_SIGN = (function() {
           if (a && typeof a === 'object' && a.provenance_grade && a.provenance_grade !== 'FULL') {
             var g = gradeOf(item, a);
             lines.push(['', '  ' + g[0] + ': ' + g[1]]);
+            var brk = a.provenance_break;  // where its chain stops, when the reason doesn't say
+            var older = breakKind(a) === 'recorded-before-0.6.4' && !before064(a);  // it says older; it isn't
+            if (brk && typeof brk === 'object' && brk.detail && !older && String(brk.detail) !== a.provenance_reason) {
+              lines.push(['', '    where the chain stops: ' + String(brk.detail)]);
+            }
           }
         });
       }
@@ -3415,6 +3429,9 @@ async function loadToolInvocations(finding) {
       grp.records.forEach(function(s) { steps.push(s); });
     });
     var h = '<div style="padding:2px 0 2px 8px;margin:2px 0">';
+    var brk = provBreak(art);
+    if (brk && brk.detail && brk.detail !== String(art.provenance_reason || '')) h += '<div class="prov-break-detail" style="font-size:10px;color:var(--amber);margin-left:12px">where the chain stops: ' + escapeHtml(brk.detail) + '</div>';
+    if (brk && brk.fix) h += '<details class="prov-break-fix" style="font-size:10px;color:var(--text-muted);margin-left:12px"><summary>what the AI was told</summary>' + escapeHtml(brk.fix) + '</details>';
     steps.forEach(function(step) { h += renderStep(step); });
     (art.provenance_candidates || []).forEach(function(c) {  // what made it AMBIGUOUS
       if (c && typeof c === 'object') h += '<div style="font-size:10px;color:var(--amber);margin-left:12px">candidate: ' + escapeHtml(provCandidate(c)) + '</div>';

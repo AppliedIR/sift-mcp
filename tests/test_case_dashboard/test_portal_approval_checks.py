@@ -518,6 +518,34 @@ def test_the_dialog_reads_grades_as_the_finding_page_does():
         f"  BROKEN: {refused} records no results to follow (stored as {pre}, "
         "but its audit id is from a later release)"
     ) in new_lines
+    # nor does the line under it say it is older; one that is keeps its detail
+    assert not any(f"was {pre}" in t for t in new_lines)
+    assert any(
+        "where the chain stops: opensearch-steve-009 was" in t for t in old_lines
+    )
+
+
+def test_the_dialog_names_where_a_broken_chain_stops_when_the_reason_doesn_t(case):
+    node = shutil.which("node") or pytest.skip("node isn't installed")
+    item = case.item("F-steve-001")
+    item["provenance_grade"] = "BROKEN"
+    item["artifacts"][0].update(
+        provenance_grade="BROKEN", provenance_reason="no recorded origin: made outside recorded tools",
+        provenance_break={"kind": "no-recorded-origin", "detail": "/x/copy.txt has no recorded origin",
+                          "fix": "re-make it"})  # fmt: skip
+    script = ("var API_BASE = ''; function apiHeaders() { return {}; }\n" + block()
+              + "\nconst I = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+              "process.stdout.write(JSON.stringify(VHIR_SIGN._test.provenanceLines(I.item, null)));")  # fmt: skip
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60,
+                         input=json.dumps({"item": item}))  # fmt: skip
+    lines = [text for _, text in json.loads(out.stdout)]
+    i = lines.index("  BROKEN: no recorded origin: made outside recorded tools")
+    assert (
+        lines[i + 1] == "    where the chain stops: /x/copy.txt has no recorded origin"
+    )
+    assert not any(
+        "re-make it" in t for t in lines
+    )  # the fix is the AI's, not the signer's
 
 
 def test_the_dialog_plans_again_with_the_reasons_not_as_a_retry():

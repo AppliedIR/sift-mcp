@@ -42,7 +42,8 @@ FOLDER_FIX = "give the tool the files themselves, or a folder holding exactly wh
 FILE_FIX = ("re-make it with run_command from registered evidence or a recorded output; or, for a finding only, declare how it "
             "was made with log_external_action, naming registered evidence or recorded outputs in input_files and this file in "
             "output_files. Declare first: reads made before the declaration don't link, so re-run them after it or cite the "
-            "declaration's audit_id")  # fmt: skip
+            "declaration's audit_id. Never register a file you or a tool made as evidence: only the examiner's originals are "
+            "evidence")  # fmt: skip
 JOB = "hash-00000000000000aa"
 T0 = datetime(2026, 11, 1, 0, 0, 0, tzinfo=timezone.utc)
 
@@ -336,7 +337,8 @@ def test_with_clocks_that_agree_a_staging_hashed_in_the_background_is_the_origin
 
 
 @pytest.mark.parametrize(("off", "fix"), [
-    (-1.5, "wait for the job to finish, then trace again"),  # the staging's own break
+    (-1.5, "its hash job hasn't ended: wait for it (evidence_verify fills in a registered "
+           "file's hash) before relying on this step"),  # the staging's own break
     (-360.0, FOLDER_FIX),  # set aside by the time test: no origin
 ])  # fmt: skip
 def test_a_staging_whose_job_hasnt_closed_gets_no_clock_advice(c, off, fix):

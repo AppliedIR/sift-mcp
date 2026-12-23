@@ -35,7 +35,10 @@ draft, shows it to the examiner and records it: an agent doesn't record.
   skeptic's checks on exactly as they were produced, never retyped or
   summarized. When record_finding grades an artifact other than FULL, or
   stores a challenge as not_challenged, tell the examiner which artifact or
-  check and why, and read the reason it gives. Ask the agent or the skeptic
+  check and why, and read the reason it gives, and each such artifact's
+  break: its detail names where the chain stops, its fix what to do. Follow
+  the reply's repair line: a staged finding is never recorded again to
+  change its grade. Ask the agent or the skeptic
   again, rather than mending the text yourself, when the reason names
   something they can fix: a quote the cited run didn't produce, an audit id
   no entry records, or a malformed challenge. Some grades are expected for
