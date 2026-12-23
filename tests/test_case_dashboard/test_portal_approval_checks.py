@@ -555,7 +555,7 @@ def test_the_dialog_plans_again_with_the_reasons_not_as_a_retry():
     )
     assert "data-reason" in fn and "planAndShow(null)" in fn and "retry" not in fn
     assert (
-        "if (!retryOf && Object.keys(s.reasons).length) body.approval_override_reasons"
+        "if (!retryOf && Object.keys(reasons).length) body.approval_override_reasons"
         in text
     )
 
@@ -619,7 +619,7 @@ def test_a_retry_sends_no_reason_and_shows_its_failures_again():
     plan_fn = re.search(
         r"async function planAndShow\(retryOf\) \{(.*?)\n  \}\n", text, re.S
     ).group(1)
-    assert "if (!retryOf && Object.keys(s.reasons).length)" in plan_fn
+    assert "if (!retryOf && Object.keys(reasons).length)" in plan_fn
     assert "r.data.code === 'CHECKS_FAILED') {" in plan_fn  # a retry's too
     assert "checkPlan(s.frozen, r.data, selected, retryOf ? {} : s.reasons)" in plan_fn
 

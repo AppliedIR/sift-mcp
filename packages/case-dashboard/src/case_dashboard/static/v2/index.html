@@ -2667,6 +2667,14 @@ var VHIR_SIGN = (function() {
   // Every step after an await first checks that the dialog it started for
   // is still the open one: a dialog closed and opened again meanwhile is
   // another dialog, and nothing of it is touched.
+  // `items` without the entries an ALREADY_DECIDED refusal names ({id, staged_by});
+  // an entry with no staged_by is the examiner's own
+  function withoutDecided(items, gone, examiner) {
+    return items.filter(function(e) {
+      return !(gone || []).some(function(x) { return x.id === e.id && x.staged_by === (e.staged_by || examiner); });
+    });
+  }
+
   async function planAndShow(retryOf) {
     var s = state;
     if (!s) return false;
@@ -2675,8 +2683,10 @@ var VHIR_SIGN = (function() {
     if (!selected.length) { say('Nothing of yours is staged to sign.'); return false; }
     var body = { entries: selected, include_others: selected.filter(function(e) { return !own(e); }).map(function(e) { return e.id; }) };
     if (retryOf) body.retry_of = retryOf;
-    // a reason goes only with a plan the examiner asked for: never reused by a retry
-    if (!retryOf && Object.keys(s.reasons).length) body.approval_override_reasons = s.reasons;
+    // a reason goes only with its own entry, in a plan the examiner asked for: never reused by a retry
+    var reasons = {};
+    selected.forEach(function(e) { if (s.reasons[e.id]) reasons[e.id] = s.reasons[e.id]; });
+    if (!retryOf && Object.keys(reasons).length) body.approval_override_reasons = reasons;
     var r = await signFetch('/api/commit/plan', body);
     if (state !== s) return false;
     if (r.status === 409 && r.data.code === 'CHECKS_FAILED') {
@@ -2684,6 +2694,19 @@ var VHIR_SIGN = (function() {
       s.shown = null;
       renderFailed(r.data.items || []);
       say('CHECKS_FAILED: ' + (r.data.error || 'An approval check failed.'));
+      return false;
+    }
+    if (r.status === 409 && r.data.code === 'ALREADY_DECIDED') {
+      // already signed, so the server removed them: drop them here too, as done()
+      // does for signed entries, so signing again sends only the others
+      delta.items = withoutDecided(delta.items, r.data.items, s.frozen.examiner);
+      s.frozen.items = withoutDecided(s.frozen.items, r.data.items, s.frozen.examiner);
+      s.include = {};
+      s.plan = s.shown = null;
+      el('commitList').innerHTML = el('commitOthers').innerHTML = el('commitSummary').textContent = '';
+      renderOthers();
+      updateCommitButton();
+      say('ALREADY_DECIDED: ' + (r.data.error || 'Already decided.'));
       return false;
     }
     if (r.status !== 200) {
@@ -3016,7 +3039,7 @@ var VHIR_SIGN = (function() {
       signedView: signedView, afterEntry: afterEntry, fingerprint: fingerprint,
       VIEW1_EXCLUDES: VIEW1_EXCLUDES, VIEW2_EXCLUDES: VIEW2_EXCLUDES, IOC_DERIVED: IOC_DERIVED,
       EDITABLE: EDITABLE, provenanceLines: provenanceLines, failedSha256: failedSha256,
-      IOC_EDITABLE: IOC_EDITABLE } };
+      IOC_EDITABLE: IOC_EDITABLE, withoutDecided: withoutDecided } };
 })();
 
 function openCommitDialog() { VHIR_SIGN.open(); }
