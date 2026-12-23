@@ -87,6 +87,8 @@ PROFILES: dict[str, dict] = {
         "description": "Management briefing (1-2 pages, non-technical)",
         "data_keys": ["metadata", "findings", "todos", "summary"],
         "findings_mode": "all",
+        # the raw evidence quotes: most of a finding's size, and not for a briefing
+        "findings_omit": ["artifacts"],
         "timeline_mode": "count",
         "sections": [
             {"name": "Situation Summary", "type": "narrative"},

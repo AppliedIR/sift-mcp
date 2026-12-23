@@ -263,6 +263,7 @@ class TestGenerateReport:
         path = case_dir / "findings.json"
         findings = json.loads(path.read_text())
         first = next(f for f in findings if f["status"] == "APPROVED")
+        first["artifacts"] = [{"source": "/evidence/disk.E01", "raw": "x" * 30_000}]
         for n in range(101, 109):
             findings.append({**first, "id": f"F-tester-{n}", "title": f"Finding {n}"})
         path.write_text(json.dumps(findings))
@@ -275,9 +276,11 @@ class TestGenerateReport:
         assert len(ids) == 11
         assert ids == [f["id"] for f in full["report_data"]["findings"]]
         assert result["report_data"]["summary"]["findings_approved"] == 11
-        assert "how many the report leaves out" in " ".join(
-            result["writing_guidance"].split()
-        )
+        # without the raw evidence quotes, which the full report keeps
+        assert not any("artifacts" in f for f in result["report_data"]["findings"])
+        assert "artifacts" in full["report_data"]["findings"][-1]
+        assert all(f["title"] for f in result["report_data"]["findings"])
+        assert '"Not covered in this briefing:"' in result["writing_guidance"]
 
     def test_status_profile(self, case_dir):
         from report_mcp.server import create_server

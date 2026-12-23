@@ -116,9 +116,13 @@ _WRITING_GUIDANCE = """Report Writing Guidance (forensic-specific):
 
 6. AUDIENCE: Executive summary uses business impact language, no technical
    jargon. Technical sections use forensic precision. Adjust vocabulary
-   per section, not per report. For executive profile, report_data holds
-   every approved finding: lead with the ones that matter most, and say how
-   many approved findings there are and how many the report leaves out.
+   per section, not per report. For executive profile,
+   report_data.findings holds every approved finding, without its raw
+   evidence quotes. Account for all of them: lead with the findings that
+   carry the business impact, cover the rest in a sentence or two, and state
+   the total (summary.findings_approved). If the briefing does not cover a
+   finding, end with a line "Not covered in this briefing:" listing each by
+   id and title.
 
 7. CONTEXT FIELD: When a finding includes a 'context' field with examiner
    notes, incorporate that context into the narrative. These are
@@ -1186,6 +1190,8 @@ def _generate(
     stripped_findings = []
     for f in report_findings:
         out = _strip_finding(f)
+        for key in profile.get("findings_omit", ()):
+            out.pop(key, None)
         if f.get("id") in view["labels"]:
             out["verification"] = view["labels"][f["id"]]
         stripped_findings.append(out)
