@@ -895,6 +895,7 @@ body {
     </div>
     <div class="dialog-actions" style="margin-top:12px">
       <button class="btn-cancel" onclick="closeCommitDialog()">Cancel</button>
+      <button class="btn-primary" type="button" id="commitReplan" style="display:none">Plan again with these reasons</button>
       <button class="btn-primary" id="commitSubmitBtn" onclick="submitCommit()" disabled
         style="display:none">Sign 0 decisions</button>
     </div>
@@ -2587,6 +2588,7 @@ var VHIR_SIGN = (function() {
     var signing = caseMeta.signing || {};
     el('commitDialog').classList.add('visible');
     el('commitList').innerHTML = '';
+    el('commitReplan').style.display = 'none';
     el('commitOthers').innerHTML = '';
     el('commitPassword').value = '';
     canSign(false, 0);
@@ -2681,6 +2683,7 @@ var VHIR_SIGN = (function() {
       }
     } else {
       s.shown = shown;
+      el('commitReplan').style.display = 'none';
       render(r.data);
     }
     s.plan = r.data;
@@ -2794,8 +2797,8 @@ var VHIR_SIGN = (function() {
         '<textarea class="commit-reason" maxlength="2000" data-reason="' + escapeRaw(f.id) + '">' +
         '</textarea></label></div>';
     });
-    html += '<button type="button" id="commitReplan">Plan again with these reasons</button>';
     el('commitList').innerHTML = html;
+    el('commitReplan').style.display = '';  // beside Cancel, in view however long the list is
     el('commitSummary').textContent = 'An approval check failed. Nothing can be signed until you ' +
       'type a reason for each failed item, or close this dialog.';
     el('commitReplan').onclick = function() {

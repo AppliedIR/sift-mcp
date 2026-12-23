@@ -146,6 +146,7 @@ async function test() {
       list: el('commitList').innerHTML, error: el('commitError').textContent,
       signButton: el('commitSubmitBtn').textContent, signDisabled: el('commitSubmitBtn').disabled,
       signShown: el('commitSubmitBtn').style.display !== 'none',
+      replanShown: el('commitReplan').style.display !== 'none',
       boxShown: el('commitPasswordRow').style.display !== 'none',
       summary: el('commitSummary').textContent,
       open: VHIR_SIGN.isOpen(), delta: delta.items.map(e => [e.id, e.staged_by || null]) };
