@@ -70,7 +70,8 @@ const document = {
 document.body.tagName = 'BODY';
 const store = () => { const m = {}; return { getItem: k => m[k] ?? null, setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; } }; };
 const window = globalThis;
-window.location = { hash: '#token=' + process.env.TOKEN, pathname: '/portal/', search: '' };
+window.location = { hash: '#token=' + process.env.TOKEN, pathname: '/portal/', search: '',
+                    reload() { out.reloads = (out.reloads || 0) + 1; } };
 window.history = { replaceState() {} };
 window.isSecureContext = true;
 window.matchMedia = () => ({ matches: false, addEventListener() {} });
@@ -113,6 +114,7 @@ async function test() {
       globalThis.beforeCommit = async () => { if (n++ < s.times) await _fetch(ORIGIN + '/test/' + s.what, { method: 'POST' }); };
     }
     if (s.do === 'reload') { await loadAll(); await ready(); }
+    if (s.do === 'approve') { doApprove(); clearTimeout(saveTimer); await saveDelta(); }
     if (s.do === 'replan') { globalThis.typedReason = s.reason; await el('commitReplan').onclick(); }
     if (s.do === 'sign') { el('commitPassword').value = process.env.PASSWORD; await VHIR_SIGN.submit(); }
     if (s.do === 'move_and_reopen_before_commit') {
@@ -142,7 +144,7 @@ async function test() {
       await VHIR_SIGN.open();
       await first;
     }
-    if (s.do === 'snap') out[s.as] = { findings: findings.map(f => [f.id, f.observation, f.status]),
+    if (s.do === 'snap') out[s.as] = { selected: selectedId, caseId: caseMeta.case_id, findings: findings.map(f => [f.id, f.observation, f.status]),
       list: el('commitList').innerHTML, error: el('commitError').textContent,
       signButton: el('commitSubmitBtn').textContent, signDisabled: el('commitSubmitBtn').disabled,
       signShown: el('commitSubmitBtn').style.display !== 'none',
@@ -210,12 +212,22 @@ def live(portal, monkeypatch, tmp_path):
         portal.write("findings.json", findings)
         return JSONResponse({})
 
+    def switch(request):
+        """The active case is now another one, with its own F-steve-001."""
+        (portal.dir / "CASE.yaml").write_text("case_id: C-2\n")
+        portal.write(
+            "findings.json", [finding("F-steve-001", observation="the other case's")]
+        )
+        portal.write("pending-reviews.json", {"case_id": "C-2", "items": []})
+        return JSONResponse({})
+
     keys_ = {TOKEN: {"examiner": "steve", "role": "examiner"}}
     app = Starlette(
         routes=[
             Route("/test/move", move, methods=["POST"]),
             Route("/test/change", change, methods=["POST"]),
             Route("/test/uncite", uncite, methods=["POST"]),
+            Route("/test/switch", switch, methods=["POST"]),
             Mount("/portal", app=create_dashboard_v2_app()),
         ]
     )
@@ -225,7 +237,8 @@ def live(portal, monkeypatch, tmp_path):
     monkeypatch.setattr(
         auth,
         "_PUBLIC_PATHS",
-        auth._PUBLIC_PATHS | {"/test/move", "/test/change", "/test/uncite"},
+        auth._PUBLIC_PATHS
+        | {"/test/move", "/test/change", "/test/uncite", "/test/switch"},
     )
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -283,6 +296,27 @@ def test_a_load_while_the_dialog_is_open_changes_nothing(case, live):
     assert ["F-steve-001", "obs", "DRAFT"] in out["s"][
         "findings"
     ]  # still the frozen copy
+
+
+def test_a_case_switch_reloads_the_page_and_stages_nothing_in_the_new_case(case, live):
+    """The new case has a finding with the id of the one on screen."""
+    portal = case
+    portal.stage()
+    out = live([{"do": "snap", "as": "before"}, {"do": "server", "what": "switch"},
+                {"do": "reload"}, {"do": "snap", "as": "after"},
+                {"do": "approve"}])  # fmt: skip
+    assert out["before"]["selected"] == "F-steve-001"
+    assert portal.read("pending-reviews.json") == {"case_id": "C-2", "items": []}
+    assert out["reloads"] == 1
+    assert out["after"]["caseId"] == "C-1"  # nothing of the new case is taken in
+    assert ["F-steve-001", "obs", "DRAFT"] in out["after"]["findings"]
+
+
+def test_a_refresh_in_the_same_case_doesnt_reload_the_page(case, live):
+    out = live([{"do": "server", "what": "change"}, {"do": "reload"},
+                {"do": "snap", "as": "s"}])  # fmt: skip
+    assert "reloads" not in out
+    assert out["s"]["findings"][0][1] == "changed while the dialog was open"
 
 
 def test_a_moved_ledger_is_retried_once_with_no_second_passphrase(case, live):

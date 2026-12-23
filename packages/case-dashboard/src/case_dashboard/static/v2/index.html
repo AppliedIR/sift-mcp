@@ -1023,6 +1023,13 @@ async function loadAll() {
     ]);
     // The commit dialog signs a frozen copy: a load in flight changes nothing
     if (VHIR_SIGN.isOpen()) return;
+    // The active case changed: start again on the new one. The finding on
+    // screen is the old case's, and the new case can have one with the same
+    // id: a decision or an edit made here must never land on that one.
+    if (caseMeta.case_id && c && c.case_id && c.case_id !== caseMeta.case_id) {
+      window.location.reload();
+      return;
+    }
     if (sm) summaryData = sm;
     renderWithdrawnLine();
     renderNoTerminalLine();
