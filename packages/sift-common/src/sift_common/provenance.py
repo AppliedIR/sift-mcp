@@ -1492,7 +1492,7 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
         return _broken("search-incomplete", f"{aid} {left}: a 0 from part of the indices "
                        "isn't 'nothing found'", "open the closed index, or narrow index= to "
                        "open indices, then search again and cite that")  # fmt: skip
-    reply = _saved_reply(relocated(case, e, resp.get("path")), resp.get("sha256"))
+    reply = _saved_json(relocated(case, e, resp.get("path")), resp.get("sha256"))
     said = _REPLY_TOTALS.get(e.get("tool", ""))
     if (
         not said
@@ -1669,13 +1669,13 @@ def _searched_ingests(case: Case, e: dict, s: dict) -> list[dict] | None:
     beside its reply (`ingests_file`), with the hash and count its entry
     recorded; None when it isn't that file."""
     f = s.get("ingests_file") if isinstance(s.get("ingests_file"), dict) else {}
-    rows = _saved_reply(relocated(case, e, f.get("path")), f.get("sha256"))
+    rows = _saved_json(relocated(case, e, f.get("path")), f.get("sha256"))
     if not isinstance(rows, list) or len(rows) != _n(f.get("count")):
         return None
     return rows if all(isinstance(i, dict) for i in rows) else None
 
 
-def _saved_reply(path, sha256):
+def _saved_json(path, sha256):
     """A saved reply decoded, when it still has its recorded SHA-256; else None."""
     try:
         if os.path.getsize(path) > _QUOTE_FILE_CAP:
