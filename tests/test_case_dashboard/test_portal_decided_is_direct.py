@@ -184,7 +184,8 @@ def test_an_entry_whose_id_is_a_list_never_makes_a_commit_fail(case):
 
 def test_the_dialog_forgets_the_reason_of_an_entry_already_decided():
     """A reason was typed for F-steve-001, which the next plan says is already
-    decided: the plan after it names only entries it sends."""
+    decided: that list and its text go, and both the button that was there and a
+    ticked entry plan again with reasons only for the entries they send."""
 
     def e(item_id, by):
         return {"id": item_id, "type": "finding", "action": "approve", "staged_by": by}
@@ -195,20 +196,26 @@ def test_the_dialog_forgets_the_reason_of_an_entry_already_decided():
             {"id": i, "checks": {"items": []}, "failed_sha256": "0"} for i in (FID, "F-steve-002")]}},
         {"status": 409, "data": {"code": "ALREADY_DECIDED", "error": "gone",
                                  "items": [{"id": FID, "staged_by": "steve"}]}},
-        {"status": 500, "data": {"error": "stop"}},
+        *[{"status": 500, "data": {"error": "stop"}}] * 2,
     ]  # fmt: skip
     drive = DIALOG.replace(".entries.map(e => e.id)", "").replace(
         "  for (const i of input.ticks)",
-        "  el('commitList').querySelectorAll = () => ['F-steve-001', 'F-steve-002'].map("
-        "id => ({value: 'typed', dataset: {reason: id}}));\n"
-        "  await el('commitReplan').onclick();\n  for (const i of input.ticks)",
+        "  const again = async () => { await el('commitReplan').onclick(); "
+        "seen.push([el('commitList').innerHTML, el('commitSummary').textContent]); };\n"
+        "  el('commitList').querySelectorAll = () => [...el('commitList').innerHTML"
+        '.matchAll(/data-reason="([^"]+)"/g)].map(m => ({value: \'typed\', dataset: {reason: m[1]}}));\n'
+        "  await again(); await again();\n  for (const i of input.ticks)",
     )
     script = ("var API_BASE = ''; function apiHeaders() { return {}; }\n"
               "function escapeRaw(s) { return String(s); }\n" + block() + drive)  # fmt: skip
     r = subprocess.run([_node(), "-e", script], capture_output=True, text=True, timeout=60,
                        input=json.dumps({"items": items, "replies": replies, "ticks": [0]}))  # fmt: skip
     assert r.returncode == 0, r.stderr
-    _, typed, after = json.loads(r.stdout)["posted"]
+    out = json.loads(r.stdout)
+    _, typed, pressed, after = out["posted"]
+    assert out["seen"][1] == ["", ""]  # once F-steve-001 was said to be decided
+    assert [x["id"] for x in pressed["entries"]] == ["F-steve-002"]
+    assert list(pressed["approval_override_reasons"]) == ["F-steve-002"]
     assert sorted(typed["approval_override_reasons"]) == [FID, "F-steve-002"]
     assert [x["id"] for x in after["entries"]] == ["F-steve-002", "F-ana-001"]
     assert list(after["approval_override_reasons"]) == ["F-steve-002"]

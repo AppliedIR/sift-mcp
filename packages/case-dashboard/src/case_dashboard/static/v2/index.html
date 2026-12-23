@@ -2647,7 +2647,7 @@ var VHIR_SIGN = (function() {
       s.frozen.items = withoutDecided(s.frozen.items, r.data.items, s.frozen.examiner);
       s.include = {};
       (r.data.items || []).forEach(function(x) { delete s.reasons[x.id]; });
-      el('commitOthers').innerHTML = '';
+      el('commitList').innerHTML = el('commitOthers').innerHTML = el('commitSummary').textContent = '';
       renderOthers();
       updateCommitButton();
       say('ALREADY_DECIDED: ' + (r.data.error || 'Already decided.'));
