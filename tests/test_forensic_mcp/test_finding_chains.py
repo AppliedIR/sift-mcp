@@ -2441,3 +2441,240 @@ def test_a_window_that_doesnt_record_records_with_no_event_time_isnt_full(c):
     aid = _found_nothing(c, window=WINDOW)  # indices with no untimed count
     res, st = c.find([{"content": QUOTE["idx_search"], "audit_id": aid}])
     assert g(res, st)[:2] == ("BROKEN", "search-incomplete"), g(res, st)
+
+
+# --- a run over a query's saved reply (extractions/<audit id>/response.json) ---
+
+RUN = "sift-tester-20261009-101"
+LATER = "2026-10-09T00:01:00Z"
+
+
+def _reply(c, docs=None, text=None, n=1, **kw):
+    """A registered file, its ingest, and a search returning `n` records from
+    it (or `docs`): the search's audit id and its saved reply's path."""
+    f = c.file("evidence/WKS05-Autorunsc.csv", "single autoruns csv")
+    c.register(f)
+    _ingest(c, "opensearch-ingest-7-20261009-020", f)
+    docs = docs or [_doc(f"k{i}", "opensearch-ingest-7-20261009-020",
+                         **{"process.name": "evil.exe", "vhir.original": sha(f)})
+                    for i in range(1, n + 1)]  # fmt: skip
+    aid = _search(c, docs, text=text(docs) if text else None, **kw)
+    return aid, str(c.d / "extractions" / aid / "response.json")
+
+
+def _jq(c, resp, out="evil.exe\n"):
+    c.run(RUN, ["jq", "-r", ".results[]", resp], [resp], out, ts=LATER)
+    return c.find([{"content": out.strip(), "audit_id": RUN}])
+
+
+def test_a_run_over_a_searchs_saved_reply_traces_through_the_search(c):
+    aid, resp = _reply(c)
+    res, st = _jq(c, resp)
+    assert g(res, st)[0] == "FULL", g(res, st)
+    ok, links = _methods_ok(st)
+    assert ok, links
+    to_query = [k for k in links if k.get("audit_id") == aid]
+    assert {k["method"] for k in to_query} == {"hash+place", "recorded-id"}, links
+
+
+def test_a_planted_response_json_no_entry_records_breaks(c):
+    _reply(c)
+    fake = c.file("extractions/opensearch-tester-20261009-077/response.json",
+                  json.dumps({"results": [{"process.name": "evil.exe"}]}))  # fmt: skip
+    res, st = _jq(c, fake)
+    assert g(res, st)[:2] == ("BROKEN", "no-recorded-origin"), g(res, st)
+
+
+@pytest.mark.parametrize("cut", [
+    {"total": 3000}, {"too_large": "this reply is 90,000 bytes"},
+    {"not_returned": [{"_index": "case-x-vol", "_id": "k2"}]}, {"truncated": True},
+    {"page_note": "1 of 2 fit the 32,000-byte reply limit"}, {"next_offset": 1},
+    {"partial": True}, {"total_capped": True},
+])  # fmt: skip
+def test_a_run_over_a_cut_reply_is_never_better_than_ambiguous(c, cut):
+    aid, resp = _reply(c, text=lambda docs: json.dumps(
+        {"total": 1, "results": docs, **cut, "audit_id": "x"}))  # fmt: skip
+    res, st = _jq(c, resp)
+    assert g(res, st)[:2] == ("AMBIGUOUS", "reply-cut"), g(res, st)
+    brk = st["artifacts"][0]["provenance_break"]
+    assert aid in brk["detail"] and "narrow the query" in brk["fix"], brk
+
+
+def test_a_whole_reply_counting_what_it_lists_is_not_cut(c):
+    _aid, resp = _reply(
+        c, text=lambda docs: json.dumps({"total": 1, "returned": 1, "results": docs})
+    )
+    res, st = _jq(c, resp)
+    assert g(res, st)[0] == "FULL", g(res, st)
+
+
+def test_a_filtered_reply_is_as_broken_as_its_worst_record(c):
+    _unregistered_ingest(c, "opensearch-mcp-20261009-030")
+    f = c.file("evidence/WKS05-Autorunsc.csv", "single autoruns csv")
+    c.register(f)
+    _ingest(c, "opensearch-ingest-7-20261009-020", f)
+    docs = [_doc("k1", "opensearch-ingest-7-20261009-020",
+                 **{"process.name": "evil.exe", "vhir.original": sha(f)}),
+            _doc("o1", "opensearch-mcp-20261009-030", **{"process.name": "other.exe"})]  # fmt: skip
+    aid = _search(c, docs)
+    res, st = _jq(
+        c, str(c.d / "extractions" / aid / "response.json")
+    )  # quotes k1's only
+    assert g(res, st)[:2] == ("BROKEN", "no-recorded-origin"), g(res, st)
+
+
+def _count_reply(c, body=None, tool="idx_count", **params):
+    f = c.file("evidence/WKS05-Autorunsc.csv", "single autoruns csv")
+    c.register(f)
+    _ingest(c, "opensearch-ingest-7-20261009-020", f)
+    aid = "opensearch-tester-20261009-040"
+    resp = c.file(f"extractions/{aid}/response.json", json.dumps(body or {"count": 7}))
+    c.op("opensearch-mcp", aid, tool=tool, result_summary="7",
+         params={"query": "*", "result_ingests": ["opensearch-ingest-7-20261009-020"], **params},
+         response={"path": resp, "sha256": sha(resp)})  # fmt: skip
+    return _jq(c, resp, "7\n")
+
+
+def test_a_filtered_summary_reply_follows_every_ingest_it_counted(c):
+    res, st = _count_reply(c)
+    assert g(res, st)[0] == "FULL", g(res, st)
+
+
+def test_a_filtered_summary_reply_with_unrecorded_ingests_breaks(c):
+    res, st = _count_reply(c, result_ingests_missing=3)
+    assert g(res, st)[:2] == ("BROKEN", "ingests-unrecorded"), g(res, st)
+
+
+def test_a_filtered_status_reply_records_no_results(c):
+    aid = _search(c, [], with_results=False, tool="idx_status")
+    res, st = _jq(c, str(c.d / "extractions" / aid / "response.json"))
+    assert g(res, st)[:2] == ("BROKEN", "no-results-recorded"), g(res, st)
+
+
+def test_a_reply_changed_after_the_run_read_it_cant_be_checked_for_cuts(c):
+    aid, resp = _reply(c)
+    c.run(RUN, ["jq", "-r", ".results[]", resp], [resp], "evil.exe\n", ts=LATER)
+    Path(resp).write_text("{}")  # after the read: the recorded hashes still link
+    res, st = c.find([{"content": "evil.exe", "audit_id": RUN}])
+    assert g(res, st)[:2] == ("AMBIGUOUS", "reply-cut"), g(res, st)
+    assert "changed since" in st["artifacts"][0]["provenance_break"]["detail"]
+
+
+def test_a_threat_intel_reply_filtered_stays_broken_for_now(c):
+    resp = c.file("extractions/opencti-1.json", '{"ioc": "evil.example.com"}')
+    c.op("opencti-mcp", "opencti-tester-20261009-001", tool="lookup_ioc",
+         params={"ioc": "evil.example.com"}, result_summary="found",
+         reference={"source": "opencti", "source_version": "6.4",
+                    "response": {"path": resp, "sha256": sha(resp)}})  # fmt: skip
+    res, st = _jq(c, resp, "evil.example.com\n")
+    assert g(res, st)[:2] == ("BROKEN", "no-recorded-origin"), g(res, st)
+
+
+def test_a_query_traced_as_an_operation_follows_its_records(c):
+    aid, _resp = _reply(c)
+    assert pv.trace_op(pv.load_case(c.d), aid).grade == "FULL"
+
+
+def test_a_reply_changed_before_the_run_read_it_breaks_naming_it(c):
+    aid, resp = _reply(c)
+    Path(resp).write_text(json.dumps({"results": [{"process.name": "evil.exe"}]}))
+    res, st = _jq(c, resp)
+    assert g(res, st)[:2] == ("BROKEN", "saved-reply-changed"), g(res, st)
+    brk = st["artifacts"][0]["provenance_break"]
+    assert aid in brk["detail"] and "run the query again" in brk["fix"], brk
+    t = pv.trace_file(pv.load_case(c.d), resp, sha(resp))
+    assert t.reason != pv.NO_ORIGIN, t  # the ingest gate's "still hashing" check
+
+
+def test_a_filtered_reply_links_each_records_enrichment_step(c):
+    """A filter can keep a record's enrichment fields: each step that wrote
+    them is linked as reference data, as when the record is quoted."""
+    z, _s1, _s2 = _ingested_samples(c)
+    _enrich(c)
+    docs, groups = _triaged("opensearch-tester-20261009-050")
+    aid = _search(c, docs, groups=groups)
+    res, st = _jq(c, str(c.d / "extractions" / aid / "response.json"), "SUSPICIOUS\n")
+    assert g(res, st) == ("FULL", None, z), g(res, st)
+    a = st["artifacts"][0]
+    assert any(k.get("method") == "reference" and k.get("audit_id")
+               == "opensearch-tester-20261009-050" for k in a["provenance_chain"])  # fmt: skip
+
+
+def test_a_filtered_reply_whose_enrichment_step_isnt_recorded_breaks(c):
+    _ingested_samples(c)
+    docs, groups = _triaged("opensearch-tester-20261009-051")  # never logged
+    aid = _search(c, docs, groups=groups)
+    res, st = _jq(c, str(c.d / "extractions" / aid / "response.json"), "SUSPICIOUS\n")
+    assert g(res, st)[:2] == ("BROKEN", "reference-not-recorded"), g(res, st)
+    assert "opensearch-tester-20261009-051" in st["artifacts"][0]["provenance_reason"]
+
+
+def test_a_filtered_reply_showing_enrichment_no_step_names_breaks(c):
+    """The reply shows a record's triage fields, but the query recorded no
+    step for them: the filter may have kept them, so they need one."""
+    _ingested_samples(c)
+    docs, _groups = _triaged("opensearch-tester-20261009-050")
+    aid = _search(c, docs)
+    res, st = _jq(c, str(c.d / "extractions" / aid / "response.json"), "evil.exe\n")
+    assert g(res, st)[:2] == ("BROKEN", "reference-not-recorded"), g(res, st)
+
+
+def test_a_detections_reply_is_cut_by_its_findings_not_its_documents(c):
+    """A detection's recorded documents are its related ones: 1 of 2 findings
+    returned, with 3 documents, is still a cut reply."""
+    aid, resp = _reply(c, n=3, tool="idx_list_detections", text=lambda docs: json.dumps(
+        {"findings": [{"id": "f1"}], "total": 2, "returned": 1, "offset": 0}))  # fmt: skip
+    res, st = _jq(c, resp, "f1\n")
+    assert g(res, st)[:2] == ("AMBIGUOUS", "reply-cut"), g(res, st)
+    assert (
+        "counted 2 records and listed 1"
+        in st["artifacts"][0]["provenance_break"]["detail"]
+    )
+
+
+def test_a_filtered_top_n_summary_is_not_cut(c):
+    """A summary's counted ingests come from the whole query, so a top-N cut
+    of its buckets leaves nothing untraced."""
+    res, st = _count_reply(c, {"buckets": [{"key": "evil.exe", "count": 7}],
+                               "truncated": True}, tool="idx_aggregate")  # fmt: skip
+    assert g(res, st)[0] == "FULL", g(res, st)
+
+
+def test_a_filtered_event_paged_by_its_fields_is_not_cut(c):
+    """One event's reply is that record: a page of its fields is traced whole."""
+    _aid, resp = _reply(c, tool="idx_get_event", text=lambda docs: json.dumps(
+        {**docs[0], "page_note": "fields 1 to 40 of 90 fit", "next_offset": 40}))  # fmt: skip
+    res, st = _jq(c, resp)
+    assert g(res, st)[0] == "FULL", g(res, st)
+
+
+def test_a_reply_recorded_by_two_queries_is_ambiguous(c):
+    aid, resp = _reply(c)
+    c.op("opensearch-mcp", "opensearch-tester-20261009-004", tool="idx_search",
+         params={"query": "x", "result_ingests": []}, result_summary="1",
+         response={"path": resp, "sha256": sha(resp)})  # fmt: skip
+    res, st = _jq(c, resp)
+    assert g(res, st)[0] == "AMBIGUOUS", g(res, st)
+
+
+def test_a_query_recorded_after_the_run_doesnt_explain_its_input(c):
+    _aid, resp = _reply(c)
+    c.run(RUN, ["jq", "-r", ".results[]", resp], [resp], "evil.exe\n",
+          ts="2026-10-08T23:59:00Z")  # fmt: skip
+    res, st = c.find([{"content": "evil.exe", "audit_id": RUN}])
+    assert g(res, st)[0] == "BROKEN", g(res, st)
+
+
+def test_a_query_whose_records_came_from_its_own_filtered_reply_is_a_cycle(c):
+    """A tampered trail: the query names an ingest of a file filtered from its
+    own reply. The trace ends at the loop instead of recursing."""
+    ingest = "opensearch-ingest-7-20261009-090"
+    aid = _search(c, [_doc("k1", ingest, **{"process.name": "evil.exe"})])
+    resp = str(c.d / "extractions" / aid / "response.json")
+    c.run(RUN, ["jq", "-r", ".results[]", resp], [resp], "evil.exe\n", ts=LATER)
+    out = str(c.d / "extractions" / f"{RUN}.txt")
+    c.op("opensearch-ingest-7", ingest, tool="ingest_delimited", params={"run_id": "r"},
+         input_files=[out], input_sha256s=[sha(out)], input_detection_method="parsed",
+         ts="2026-10-09T00:02:00Z")  # fmt: skip
+    res, st = c.find([{"content": "evil.exe", "audit_id": RUN}])
+    assert g(res, st)[:2] == ("BROKEN", "cycle"), g(res, st)
