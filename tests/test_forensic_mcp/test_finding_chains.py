@@ -643,10 +643,18 @@ def _found_nothing(c, tool="idx_search", aid="opensearch-tester-20261009-080", b
         _outcome(c, I12, 3, 2)
     resp = c.file(f"extractions/{aid}/response.json",
                   json.dumps({**(body or ZERO[tool]), "audit_id": aid}))  # fmt: skip
+    searched = _searched(**change)
+    rows = searched.pop("ingests")  # the ingests, in a file beside the reply
+    listed = c.file(f"extractions/{aid}/searched.json", json.dumps(rows))
+    searched["ingests_file"] = {
+        "path": listed,
+        "sha256": sha(listed),
+        "count": len(rows),
+    }
     c.op("opensearch-mcp", aid, tool=tool,
          params={"query": "evil.exe", "index": "", "scope": "case-x-*", "result_ingests": [],
                  **({"result_docs": []} if tool == "idx_search" else {}),
-                 **(window or {}), "searched": _searched(**change)},
+                 **(window or {}), "searched": searched},
          result_summary="0 total", response={"path": resp, "sha256": sha(resp)})  # fmt: skip
     return aid
 
@@ -708,6 +716,23 @@ def test_a_search_that_found_nothing_is_never_full_unless_all_it_searched_traces
     aid = _found_nothing(c, **change)
     res, st = c.find([{"content": '"total": 0', "audit_id": aid}])
     assert g(res, st)[:2] == ("BROKEN", kind), g(res, st)
+
+
+@pytest.mark.parametrize("what", ["missing", "changed", "a row short"])
+def test_the_list_of_ingests_searched_must_be_the_one_recorded(c, what):
+    _ingested_samples(c)
+    aid = _found_nothing(c)
+    listed = c.d / "extractions" / aid / "searched.json"
+    if what == "missing":
+        listed.unlink()
+    elif what == "changed":
+        listed.write_text(listed.read_text().replace("012", "011"))
+    else:  # the file holds its hash, but not as many as the entry counted
+        log = c.d / "audit" / "opensearch-mcp.jsonl"
+        log.write_text(log.read_text().replace('"count": 2', '"count": 3'))
+    res, st = c.find([{"content": '"total": 0', "audit_id": aid}])
+    assert g(res, st)[:2] == ("BROKEN", "ingests-unrecorded"), g(res, st)
+    assert "searched.json" in st["artifacts"][0]["provenance_reason"]
 
 
 @pytest.mark.parametrize(

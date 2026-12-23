@@ -1503,7 +1503,11 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
         return _broken("search-incomplete", f"{aid}'s saved reply doesn't say 0 from every "
                        "shard", "search again and cite that")  # fmt: skip
     indices = [i for i in s.get("indices") or [] if isinstance(i, dict)]
-    ingests = [i for i in s.get("ingests") or [] if isinstance(i, dict)]
+    ingests = _searched_ingests(case, e, s)
+    if ingests is None:
+        return _broken("ingests-unrecorded", f"{aid}'s list of the ingests it searched "
+                       "(searched.json) is missing or changed since the search", "search "
+                       "again and cite that")  # fmt: skip
     records = _n(s.get("records"))
     counts = [_n(i.get("records")) for i in indices + ingests]
     ids = [i.get("id") for i in ingests]
@@ -1657,6 +1661,17 @@ def _replaced(case: Case, every: dict, ingest: str, entry: dict, into: set) -> b
         and case.order.get(id(later), ()) > at
         for other, said in every.items() for later, o in said
     )  # fmt: skip
+
+
+def _searched_ingests(case: Case, e: dict, s: dict) -> list[dict] | None:
+    """The ingests a search that found nothing searched, from the file saved
+    beside its reply (`ingests_file`), with the hash and count its entry
+    recorded; None when it isn't that file."""
+    f = s.get("ingests_file") if isinstance(s.get("ingests_file"), dict) else {}
+    rows = _saved_reply(relocated(case, e, f.get("path")), f.get("sha256"))
+    if not isinstance(rows, list) or len(rows) != _n(f.get("count")):
+        return None
+    return rows if all(isinstance(i, dict) for i in rows) else None
 
 
 def _saved_reply(path, sha256):
