@@ -182,40 +182,122 @@ def test_an_entry_whose_id_is_a_list_never_makes_a_commit_fail(case):
     assert verify_case(case.dir).exit_code == 0
 
 
+def _e(item_id, by):
+    return {"id": item_id, "type": "finding", "action": "approve", "staged_by": by}
+
+
+def _failed(*ids):
+    return {"status": 409, "data": {"code": "CHECKS_FAILED", "error": "x", "items": [
+        {"id": i, "checks": {"items": []}, "failed_sha256": "0"} for i in ids]}}  # fmt: skip
+
+
+def _gone(*entries):
+    return {"status": 409, "data": {"code": "ALREADY_DECIDED", "error": "gone", "items": [
+        {"id": e["id"], "staged_by": e["staged_by"]} for e in entries]}}  # fmt: skip
+
+
+STOP = {"status": 500, "data": {"error": "stop"}}
+
+
+def _dialog(steps, items, replies, findings=()):
+    """The page's own dialog, opened on `items`, then `steps`: `tick(n, on)`, or
+    `again()`, which types a reason in each box shown and presses the button.
+    Returns {posted: the plan requests, seen: the dialog after each step}."""
+    drive = DIALOG.replace(".entries.map(e => e.id)", "")
+    drive = drive[: drive.index("  await VHIR_SIGN.open(); look();")] + """
+  const shown = () => seen.push({list: el('commitList').innerHTML, text: el('commitSummary').textContent,
+    said: el('commitError').textContent, sign: !el('commitSubmitBtn').disabled});
+  el('commitList').querySelectorAll = () => [...el('commitList').innerHTML
+    .matchAll(/data-reason="([^"]+)"/g)].map(m => ({value: 'typed', dataset: {reason: m[1]}}));
+  const again = async () => { await el('commitReplan').onclick(); shown(); };
+  const tick = async (n, on) => { boxes[n].checked = on; await boxes[n].onchange(); shown(); };
+  findings = input.findings;
+  await VHIR_SIGN.open(); shown();
+""" + steps + """
+  process.stdout.write(JSON.stringify({posted, seen}));
+})().catch(e => { process.stderr.write(String(e.stack || e)); process.exit(1); });
+"""  # fmt: skip
+    script = ("var API_BASE = ''; function apiHeaders() { return {}; }\n"
+              "function escapeRaw(s) { return String(s); }\n" + block() + drive)  # fmt: skip
+    r = subprocess.run([_node(), "-e", script], capture_output=True, text=True, timeout=60,
+                       input=json.dumps({"items": items, "replies": replies,
+                                         "findings": list(findings)}))  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def _sent(post):
+    """The ids a plan request sends, and those it sends a reason for."""
+    reasons = post.get("approval_override_reasons", {})
+    return [e["id"] for e in post["entries"]], sorted(reasons)
+
+
 def test_the_dialog_forgets_the_reason_of_an_entry_already_decided():
     """A reason was typed for F-steve-001, which the next plan says is already
     decided: that list and its text go, and both the button that was there and a
     ticked entry plan again with reasons only for the entries they send."""
+    s1, s2, a1 = _e(FID, "steve"), _e("F-steve-002", "steve"), _e("F-ana-001", "ana")
+    out = _dialog("await again(); await again(); await tick(0, true);", [s1, s2, a1],
+                  [_failed(FID, "F-steve-002"), _gone(s1), STOP, STOP])  # fmt: skip
+    assert (out["seen"][1]["list"], out["seen"][1]["text"]) == ("", "")
+    assert [_sent(p) for p in out["posted"][1:]] == [
+        ([FID, "F-steve-002"], [FID, "F-steve-002"]),
+        (["F-steve-002"], ["F-steve-002"]),
+        (["F-steve-002", "F-ana-001"], ["F-steve-002"]),
+    ]
 
-    def e(item_id, by):
-        return {"id": item_id, "type": "finding", "action": "approve", "staged_by": by}
 
-    items = [e(FID, "steve"), e("F-steve-002", "steve"), e("F-ana-001", "ana")]
-    replies = [
-        {"status": 409, "data": {"code": "CHECKS_FAILED", "error": "x", "items": [
-            {"id": i, "checks": {"items": []}, "failed_sha256": "0"} for i in (FID, "F-steve-002")]}},
-        {"status": 409, "data": {"code": "ALREADY_DECIDED", "error": "gone",
-                                 "items": [{"id": FID, "staged_by": "steve"}]}},
-        *[{"status": 500, "data": {"error": "stop"}}] * 2,
-    ]  # fmt: skip
-    drive = DIALOG.replace(".entries.map(e => e.id)", "").replace(
-        "  for (const i of input.ticks)",
-        "  const again = async () => { await el('commitReplan').onclick(); "
-        "seen.push([el('commitList').innerHTML, el('commitSummary').textContent]); };\n"
-        "  el('commitList').querySelectorAll = () => [...el('commitList').innerHTML"
-        '.matchAll(/data-reason="([^"]+)"/g)].map(m => ({value: \'typed\', dataset: {reason: m[1]}}));\n'
-        "  await again(); await again();\n  for (const i of input.ticks)",
-    )
-    script = ("var API_BASE = ''; function apiHeaders() { return {}; }\n"
-              "function escapeRaw(s) { return String(s); }\n" + block() + drive)  # fmt: skip
-    r = subprocess.run([_node(), "-e", script], capture_output=True, text=True, timeout=60,
-                       input=json.dumps({"items": items, "replies": replies, "ticks": [0]}))  # fmt: skip
-    assert r.returncode == 0, r.stderr
-    out = json.loads(r.stdout)
-    _, typed, pressed, after = out["posted"]
-    assert out["seen"][1] == ["", ""]  # once F-steve-001 was said to be decided
-    assert [x["id"] for x in pressed["entries"]] == ["F-steve-002"]
-    assert list(pressed["approval_override_reasons"]) == ["F-steve-002"]
-    assert sorted(typed["approval_override_reasons"]) == [FID, "F-steve-002"]
-    assert [x["id"] for x in after["entries"]] == ["F-steve-002", "F-ana-001"]
-    assert list(after["approval_override_reasons"]) == ["F-steve-002"]
+def test_a_reason_goes_only_with_its_own_ticked_entry():
+    """Reasons typed for two of ana's entries; one was already decided, which
+    clears the ticks. Another ticked alone sends neither reason, and the first
+    ticked again sends its own, still as typed."""
+    s1, a1, a2, a3 = _e(FID, "steve"), *(_e(f"F-ana-00{n}", "ana") for n in (1, 2, 3))
+    out = _dialog("await tick(0, true); await tick(1, true); await again();"
+                  "await tick(1, true); await tick(0, true);", [s1, a1, a2, a3],
+                  [STOP, STOP, _failed("F-ana-001", "F-ana-002"), _gone(a1), STOP, STOP])  # fmt: skip
+    assert [_sent(p) for p in out["posted"][3:]] == [
+        ([FID, "F-ana-001", "F-ana-002"], ["F-ana-001", "F-ana-002"]),
+        ([FID, "F-ana-003"], []),
+        ([FID, "F-ana-002", "F-ana-003"], ["F-ana-002"]),
+    ]
+
+
+def test_a_reason_typed_for_an_entry_then_unticked_isnt_sent():
+    s1, a1 = _e(FID, "steve"), _e("F-ana-001", "ana")
+    out = _dialog("await tick(0, true); await again(); await tick(0, false);",
+                  [s1, a1], [STOP, _failed("F-ana-001"), STOP, STOP])  # fmt: skip
+    assert _sent(out["posted"][-1]) == ([FID], [])
+
+
+def test_an_entry_decided_while_signing_leaves_nothing_to_sign(case):
+    """The plan expired, so Sign plans again, and the entry was decided meanwhile:
+    the Sign button stays off and "Show all signed fields" shows nothing."""
+    e = _mine(case, "F-steve-002")
+    case.stage(e)
+    plan = dict(case.plan([e]).json(), expires_in=0)
+    out = _dialog("el('commitPassword').value = 'x'; await VHIR_SIGN.submit(); shown();"
+                  "VHIR_SIGN.toggleAll(); shown();", [e],
+                  [{"status": 200, "data": plan}, _gone(e)], case.read("findings.json"))  # fmt: skip
+    first, after, every = out["seen"]
+    assert first["sign"] and "F-steve-002" in first["list"], first[
+        "said"
+    ]  # it could be signed
+    assert out["posted"][1]["retry_of"] == plan["challenge_id"]
+    assert (after["sign"], after["list"], every["list"]) == (False, "", "")
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_an_indicator_decided_at_the_terminal_is_removed_here_too(case, action):
+    """Staged here with its hash, then decided directly: that decision marks the
+    indicator as reviewed by hand, which its hash covers."""
+    ioc = {"id": "IOC-steve-001", "value": "10.0.0.7", "type": "ipv4", "status": "DRAFT",
+           "manually_reviewed": False, "source_findings": []}  # fmt: skip
+    case.write("iocs.json", [ioc])
+    extra = {"rejection_reason": "noise"} if action == "reject" else {}
+    leftover = _mine(case, "IOC-steve-001", action, **extra)
+    assert _sign(case, [leftover]).status_code == 200
+    assert case.read("iocs.json")[0]["manually_reviewed"] is True
+    case.stage(leftover)
+    r = case.plan([leftover])
+    assert (r.status_code, r.json()["code"]) == (409, "ALREADY_DECIDED"), r.text
+    assert _pending(case) == []

@@ -2629,8 +2629,10 @@ var VHIR_SIGN = (function() {
     if (!selected.length) { say('Nothing of yours is staged to sign.'); return false; }
     var body = { entries: selected, include_others: selected.filter(function(e) { return !own(e); }).map(function(e) { return e.id; }) };
     if (retryOf) body.retry_of = retryOf;
-    // a reason goes only with a plan the examiner asked for: never reused by a retry
-    if (!retryOf && Object.keys(s.reasons).length) body.approval_override_reasons = s.reasons;
+    // a reason goes only with its own entry, in a plan the examiner asked for: never reused by a retry
+    var reasons = {};
+    selected.forEach(function(e) { if (s.reasons[e.id]) reasons[e.id] = s.reasons[e.id]; });
+    if (!retryOf && Object.keys(reasons).length) body.approval_override_reasons = reasons;
     var r = await signFetch('/api/commit/plan', body);
     if (state !== s) return false;
     if (r.status === 409 && r.data.code === 'CHECKS_FAILED') {
@@ -2646,7 +2648,7 @@ var VHIR_SIGN = (function() {
       delta.items = withoutDecided(delta.items, r.data.items, s.frozen.examiner);
       s.frozen.items = withoutDecided(s.frozen.items, r.data.items, s.frozen.examiner);
       s.include = {};
-      (r.data.items || []).forEach(function(x) { delete s.reasons[x.id]; });
+      s.plan = s.shown = null;
       el('commitList').innerHTML = el('commitOthers').innerHTML = el('commitSummary').textContent = '';
       renderOthers();
       updateCommitButton();
