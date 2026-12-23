@@ -100,7 +100,7 @@ def test_a_clean_approval_is_planned_with_its_checks_in_a_v4_body(case):
     assert r.status_code == 200, r.text
     (b,) = bodies(r)
     assert (b["v"], b["view"], b["checks"]["result"]) == (4, 2, "ok")
-    assert {i["check"] for i in b["checks"]["items"]} == {"ENTRY", "ROOT"}
+    assert {i["check"] for i in b["checks"]["items"]} == {"ENTRY", "GRADE", "ROOT"}
     assert "approval_override_reason" not in b
 
 
@@ -260,6 +260,106 @@ def test_the_reason_is_never_an_entry_field(case):
 # --- The page ------------------------------------------------------------------
 
 
+# --- A BROKEN grade is a failed check -----------------------------------------
+
+UNLOGGED = "no recorded origin: made outside recorded tools"
+
+
+def broken(case) -> dict:
+    """F-steve-001 as the chain resolver stores a BROKEN chain: no root."""
+    fs = json.loads((case.dir / "findings.json").read_text())
+    f = fs[0]
+    f["provenance_grade"] = "BROKEN"
+    f["artifacts"][0].update(provenance_grade="BROKEN", provenance_reason=UNLOGGED,
+                             provenance_root=None,
+                             provenance_break={"kind": "no-recorded-origin"})  # fmt: skip
+    f["content_hash"] = compute_content_hash(f)
+    case.write("findings.json", fs)
+    return f
+
+
+def failed_codes(checks: dict) -> list[str]:
+    return [i["code"] for i in checks["items"] if i["status"] == "failed"]
+
+
+def test_a_broken_finding_without_a_reason_is_refused(case):
+    broken(case)
+    r = plan(case, [reviewed(case, "F-steve-001")])
+    assert r.status_code == 409 and r.json()["code"] == "CHECKS_FAILED"
+    (item,) = r.json()["items"]
+    assert failed_codes(item["checks"]) == ["GRADE_BROKEN"]
+    (g,) = [i for i in item["checks"]["items"] if i["check"] == "GRADE"]
+    assert (g["subject"], g["detail"]) == ("artifact 1 (sift-steve-001)", UNLOGGED)
+    lists, _ = signing._read_lists(case.dir)
+    p = signing.make_plan(case.dir, "C-1", [reviewed(case, "F-steve-001")], lists,
+                          "steve", public_key(), "2026-10-09T01:00:00+00:00", None)  # fmt: skip
+    assert [x["reason"] for x in p.refused] == ["CHECKS_FAILED"] and p.bodies == []
+
+
+def test_a_cited_unverified_finding_without_a_reason_is_refused(case):
+    fs = json.loads((case.dir / "findings.json").read_text())
+    f = fs[0]
+    f["provenance_grade"] = "CITED-UNVERIFIED"
+    f["artifacts"][0].update(provenance_grade="CITED-UNVERIFIED",
+                             provenance_reason="the quote isn't in the cited output",
+                             provenance_root=None)  # fmt: skip
+    f["content_hash"] = compute_content_hash(f)
+    case.write("findings.json", fs)
+    r = plan(case, [reviewed(case, "F-steve-001")])
+    assert r.status_code == 409 and r.json()["code"] == "CHECKS_FAILED"
+    assert failed_codes(r.json()["items"][0]["checks"]) == ["GRADE_CITED_UNVERIFIED"]
+    assert plan(case, [reviewed(case, "F-steve-001")], given(case)).status_code == 200
+
+
+def test_a_broken_finding_is_signed_with_its_reason_and_verifies(case):
+    broken(case)
+    entries = [reviewed(case, "F-steve-001")]
+    r = plan(case, entries, given(case))
+    assert r.status_code == 200, r.text
+    p = r.json()
+    c = case.commit(p, case.sign(p, case.login(p).json()))
+    assert c.status_code == 200, c.text
+    (line,) = case.chain()
+    assert line["approval_override_reason"] == REASON
+    assert failed_codes(line["checks"]) == ["GRADE_BROKEN"]
+    assert verify_case(case.dir).exit_code == 0
+    assert case.item("F-steve-001")["status"] == "APPROVED"
+
+
+def test_a_commit_can_t_drop_the_reason_for_a_broken_finding(case):
+    broken(case)
+    r = plan(case, [reviewed(case, "F-steve-001")], given(case))
+    p = r.json()
+    sigs = case.sign(p, case.login(p).json())
+    signing._challenges[p["challenge_id"]]["approval_override_reasons"] = {}
+    c = case.commit(p, sigs)
+    assert c.status_code == 409 and c.json()["code"] == "CHECKS_FAILED"
+    assert case.chain() == [] and case.item("F-steve-001")["status"] == "DRAFT"
+
+
+def test_the_dialog_shows_a_broken_grade_as_a_failed_check_hashed_as_the_server_does(
+    case,
+):
+    from vhir_cli import approval_checks
+
+    item = broken(case)
+    r = plan(case, [reviewed(case, "F-steve-001")])
+    (got,) = r.json()["items"]
+    node = shutil.which("node") or pytest.skip("node isn't installed")
+    script = ("var API_BASE = ''; function apiHeaders() { return {}; }\n" + block()
+              + "\nconst I = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+              "VHIR_SIGN._test.failedSha256(I.checks).then(h => process.stdout.write("
+              "JSON.stringify([h, VHIR_SIGN._test.provenanceLines(I.item, I.checks)])));")  # fmt: skip
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60,
+                         input=json.dumps({"item": item, "checks": got["checks"]}))  # fmt: skip
+    h, lines = json.loads(out.stdout)
+    assert h == got["failed_sha256"] == approval_checks.failed_sha256(got["checks"])
+    assert [
+        "check-failed",
+        f"check failed: GRADE_BROKEN artifact 1 (sift-steve-001): {UNLOGGED}",
+    ] in lines
+
+
 def frozen(case) -> dict:
     return {"items": [], "findings": case.get("/api/findings").json(),
             "timelineEvents": case.get("/api/timeline").json(),
@@ -375,6 +475,49 @@ def test_the_dialog_shows_the_root_grade_and_failed_checks(case):
     assert "provenance: DECLARED" in lines
     assert "  DECLARED: named by the AI, not in the command" in lines
     assert any(t.startswith("check failed: ROOT_CHANGED") for t in lines)
+
+
+def test_the_dialog_reads_grades_as_the_finding_page_does():
+    """A query from before 0.6.4 beside a lookup reads LEGACY, never BROKEN;
+    a search refused later but stored as older reads BROKEN, not older."""
+    import shutil
+    import subprocess
+
+    pre = "recorded before 0.6.4"
+    refused = "opensearch-steve-20261010-01m4jqrv8a3pvvm7vnfq1t2g0c"
+
+    def art(aid, grade, kind, reason, detail=""):
+        return {"audit_id": aid, "provenance_grade": grade, "provenance_reason": reason,
+                "provenance_break": {"kind": kind, "detail": detail}}  # fmt: skip
+
+    old = {"title": "t", "provenance_schema": 2, "provenance_grade": "BROKEN", "artifacts": [
+        art("opensearch-steve-009", "BROKEN", "recorded-before-0.6.4",
+            f"{pre}: opensearch-steve-009 records no results to follow",
+            f"opensearch-steve-009 was {pre}: it records no results to follow"),
+        art("opencti-steve-001", "BROKEN", "reference", "reference data, not evidence")]}  # fmt: skip
+    new = {"title": "t", "provenance_schema": 2, "provenance_grade": "BROKEN", "artifacts": [
+        art(refused, "BROKEN", "recorded-before-0.6.4",
+            f"{pre}: {refused} records no results to follow",
+            f"{refused} was {pre}: it records no results to follow")]}  # fmt: skip
+    node = shutil.which("node") or pytest.skip("node isn't installed")
+    script = ("var API_BASE = ''; function apiHeaders() { return {}; }\n" + block()
+              + "\nconst I = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+              "process.stdout.write(JSON.stringify(I.map(i => "
+              "VHIR_SIGN._test.provenanceLines(i, {}).map(l => l[1]))));")  # fmt: skip
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60,
+                         input=json.dumps([old, new]))  # fmt: skip
+    assert out.returncode == 0, out.stderr[-2000:]
+    old_lines, new_lines = json.loads(out.stdout)
+    assert f"provenance: {pre}" in old_lines
+    assert f"  {pre}: opensearch-steve-009 records no results to follow" in old_lines
+    # the lookup keeps its own grade, as on the finding page; the finding doesn't
+    assert "provenance: BROKEN" not in old_lines
+    assert "  BROKEN: reference data, not evidence" in old_lines
+    assert "provenance: BROKEN" in new_lines
+    assert (
+        f"  BROKEN: {refused} records no results to follow (stored as {pre}, "
+        "but its audit id is from a later release)"
+    ) in new_lines
 
 
 def test_the_dialog_plans_again_with_the_reasons_not_as_a_retry():

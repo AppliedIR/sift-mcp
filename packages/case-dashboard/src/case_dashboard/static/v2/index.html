@@ -1480,8 +1480,19 @@ function selectFinding(id) {
    before it, read "recorded before 0.6.4", never a grade; an import names
    the case its chain lives in. vhir's provenance_view has the same rules. */
 var PROV_LEGACY = 'recorded before 0.6.4';
+/* Stored as recorded before 0.6.4, and truly so. A query that records no
+   results was once stored this way whatever its age, so a search refused
+   from 0.6.4 on (its own audit id ends in no counter) is not. */
+var PROV_COUNTER_ID = /-[0-9]{3,}$/;
+var PROV_NOT_OLDER = ' (stored as ' + PROV_LEGACY + ', but its audit id is from a later release)';
 function provBefore064(a) {
-  return !!(a && a.provenance_break && a.provenance_break.kind === 'recorded-before-0.6.4');
+  if (!(a && a.provenance_break && a.provenance_break.kind === 'recorded-before-0.6.4')) return false;
+  var aid = String(a.audit_id || '');
+  var queryForm = String(a.provenance_break.detail || '').indexOf(aid + ' was ' + PROV_LEGACY) === 0;
+  return !(queryForm && !PROV_COUNTER_ID.test(aid));
+}
+function provKind(a) {
+  return a && a.provenance_break && typeof a.provenance_break === 'object' ? String(a.provenance_break.kind || '') : '';
 }
 function provGrade(f, a) {
   var imp = f && f.imported_from, src = a || f || {};
@@ -1496,12 +1507,19 @@ function provGrade(f, a) {
       return {text: PROV_LEGACY, color: 'var(--text-muted)',
         reason: why.indexOf(PROV_LEGACY + ': ') === 0 ? why.slice(PROV_LEGACY.length + 2) : why};
     }
+    if (provKind(a) === 'recorded-before-0.6.4') {  // stored as older, but it isn't
+      why = (why.indexOf(PROV_LEGACY + ': ') === 0 ? why.slice(PROV_LEGACY.length + 2) : why) + PROV_NOT_OLDER;
+    }
     var ag = a.provenance_grade || '?';
     return {text: ag, color: ag === 'FULL' ? 'var(--green)' : 'var(--amber)', reason: why};
   }
   var arts = (f.artifacts || []).filter(function(x) { return x && typeof x === 'object'; });
   var g = f.provenance_grade || '?';
-  var broken = arts.filter(function(x) { return x.provenance_grade === 'BROKEN'; });
+  /* evidence as the finding's grade picks it: reference data left out unless
+     the finding cites nothing else */
+  var evidence = arts.filter(function(x) { return provKind(x) !== 'reference'; });
+  if (!evidence.length) evidence = arts;
+  var broken = evidence.filter(function(x) { return x.provenance_grade === 'BROKEN'; });
   var text = g === 'BROKEN' && broken.length && broken.every(provBefore064) ? PROV_LEGACY : g;
   var reasons = [];
   arts.forEach(function(x) {
@@ -2674,6 +2692,38 @@ var VHIR_SIGN = (function() {
     if (r.kind === 'folder') return 'folder (' + (r.file_count || '?') + ' files)';
     return evRootLabel(r);
   }
+  // [grade, reason] of a chain-graded finding, or of one of its artifacts,
+  // by the rules of provGrade outside this block and vhir's provenance_view:
+  // a query or record from before 0.6.4 reads LEGACY, a search refused later
+  // but stored as older reads its grade, and reference data beside evidence
+  // doesn't make a finding BROKEN. Kept here so the block runs on its own.
+  var LEGACY = 'recorded before 0.6.4';
+  function breakKind(a) {
+    return a && a.provenance_break && typeof a.provenance_break === 'object' ? String(a.provenance_break.kind || '') : '';
+  }
+  function before064(a) {
+    if (breakKind(a) !== 'recorded-before-0.6.4') return false;
+    var aid = String(a.audit_id || '');
+    var queryForm = String(a.provenance_break.detail || '').indexOf(aid + ' was ' + LEGACY) === 0;
+    return !(queryForm && !/-[0-9]{3,}$/.test(aid));
+  }
+  function gradeOf(item, a) {
+    if (a) {
+      var why = String(a.provenance_reason || '');
+      var bare = why.indexOf(LEGACY + ': ') === 0 ? why.slice(LEGACY.length + 2) : why;
+      if (before064(a)) return [LEGACY, bare];
+      if (breakKind(a) === 'recorded-before-0.6.4') {
+        why = bare + ' (stored as ' + LEGACY + ', but its audit id is from a later release)';
+      }
+      return [String(a.provenance_grade || '?'), why];
+    }
+    var arts = (item.artifacts || []).filter(function(x) { return x && typeof x === 'object'; });
+    var evidence = arts.filter(function(x) { return breakKind(x) !== 'reference'; });
+    if (!evidence.length) evidence = arts;
+    var broken = evidence.filter(function(x) { return x.provenance_grade === 'BROKEN'; });
+    var g = String(item.provenance_grade || '?');
+    return [g === 'BROKEN' && broken.length && broken.every(before064) ? LEGACY : g, ''];
+  }
   // A finding's roots, its grade (with its reason when it isn't FULL) and its
   // failed checks, as display lines; `item` is the signed snapshot or the
   // frozen item
@@ -2691,10 +2741,12 @@ var VHIR_SIGN = (function() {
             lines.push(['', 'root: ' + r.path + ' ' + String(r.sha256 || '').slice(0, 16) + '… (' + rootLabel(r) + ')']);
           });
         });
-        if (item.provenance_grade) lines.push(['', 'provenance: ' + item.provenance_grade]);
+        // read as the finding page reads them (provGrade), never raw
+        if (item.provenance_grade) lines.push(['', 'provenance: ' + gradeOf(item)[0]]);
         (item.artifacts || []).forEach(function(a) {
-          if (a && a.provenance_grade && a.provenance_grade !== 'FULL') {
-            lines.push(['', '  ' + a.provenance_grade + ': ' + (a.provenance_reason || '')]);
+          if (a && typeof a === 'object' && a.provenance_grade && a.provenance_grade !== 'FULL') {
+            var g = gradeOf(item, a);
+            lines.push(['', '  ' + g[0] + ': ' + g[1]]);
           }
         });
       }
