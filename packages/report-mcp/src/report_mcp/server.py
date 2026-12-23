@@ -116,7 +116,9 @@ _WRITING_GUIDANCE = """Report Writing Guidance (forensic-specific):
 
 6. AUDIENCE: Executive summary uses business impact language, no technical
    jargon. Technical sections use forensic precision. Adjust vocabulary
-   per section, not per report.
+   per section, not per report. For executive profile, report_data holds
+   every approved finding: lead with the ones that matter most, and say how
+   many approved findings there are and how many the report leaves out.
 
 7. CONTEXT FIELD: When a finding includes a 'context' field with examiner
    notes, incorporate that context into the narrative. These are
@@ -1133,8 +1135,6 @@ def _generate(
     findings_mode = profile.get("findings_mode", "all")
     if findings_mode == "all":
         report_findings = approved_findings
-    elif findings_mode == "top_5":
-        report_findings = approved_findings[:5]
     elif findings_mode == "count":
         report_findings = []
     elif findings_mode == "referenced":
