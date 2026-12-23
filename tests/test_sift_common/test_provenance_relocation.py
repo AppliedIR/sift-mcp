@@ -103,6 +103,38 @@ def test_a_run_recorded_before_the_restore_traces_full_at_the_new_folder(m):
     assert _mapper(case, _entry(case, AID), m.at_old(m.out)) == m.out
 
 
+@pytest.mark.parametrize("moved", [True, False], ids=["restored", "no record of it"])
+def test_the_ingests_an_empty_search_listed_are_read_at_the_new_folder(m, moved):
+    """`searched.json`, as the saved reply beside it: the search was run at the
+    old folder, so its entry names the file there."""
+    disk, ing = m.at_old(m.disk), "opensearch-ingest-7-20261009-011"
+    m.op("opensearch-ingest-7", ing, tool="ingest_json", params={"run_id": "r"},
+         input_files=[disk], input_sha256s=[sha(m.disk)], input_realpaths=[disk],
+         input_detection_method="parsed")  # fmt: skip
+    m.op("opensearch-ingest-7", "opensearch-ingest-7-20261009-012", tool="ingest_json",
+         about=ing, params={"outcome": {
+             "v": 1, "sent": 5, "stored": 5, "lost": 0, "bulk_failed": 0, "unreadable": 0,
+             "incomplete": [], "indices": ["case-x-a"], "failed": ""}})  # fmt: skip
+    aid = "opensearch-tester-20261009-080"
+    reply = m.file(f"extractions/{aid}/response.json", '{"total": 0, "results": []}')
+    listed = m.file(
+        f"extractions/{aid}/searched.json", f'[{{"id": "{ing}", "records": 5}}]'
+    )
+    m.op("opensearch-mcp", aid, tool="idx_search",
+         response={"path": m.at_old(reply), "sha256": sha(reply)},
+         params={"query": "evil.exe", "result_docs": [], "result_ingests": [], "searched": {
+             "v": 1, "hits": 0, "hits_relation": "eq", "timed_out": False, "records": 5,
+             "shards": {"total": 1, "successful": 1, "skipped": 0, "failed": 0},
+             "indices": [{"index": "case-x-a", "records": 5}], "indices_overflow": 0,
+             "ingests_overflow": 0, "ingests_missing": 0, "closed": [], "cap": 10_000,
+             "ingests_file": {"path": m.at_old(listed), "sha256": sha(listed), "count": 1},
+         }})  # fmt: skip
+    if moved:
+        m.relocate(m.old)
+    t = pv.trace_artifact(pv.load_case(m.d), aid, '"total": 0')
+    assert t.grade == ("FULL" if moved else "CITED-UNVERIFIED"), t
+
+
 def test_a_saved_stdout_over_the_size_cap_is_still_read_at_the_new_folder(
     m, monkeypatch
 ):

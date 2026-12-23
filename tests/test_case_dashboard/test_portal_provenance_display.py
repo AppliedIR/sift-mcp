@@ -276,6 +276,40 @@ def test_the_mount_route_shows_the_mount_and_an_examiner_registered_root(shown):
     assert "disk.E01 (examiner-registered)" in text(s["card"])
 
 
+def test_a_search_that_found_nothing_says_what_it_searched():
+    node = shutil.which("node") or pytest.skip("node isn't installed")
+    marker = {"hits": 0, "indices": [{"index": "case-x-a", "records": 5},
+                                     {"index": "case-x-<b>", "records": 4}]}  # fmt: skip
+    found = chained("F-steve-001", "FULL", art("FULL", chain=[*RUN, link(
+        "recorded-id", "opensearch-steve-080", "", "", "", "", searched=marker)]))  # fmt: skip
+    r = subprocess.run([node, "-e", DRIVER], capture_output=True, text=True, timeout=120,
+                       input=json.dumps({"page": str(PAGE), "findings": [found], "audit": [
+                           {"audit_id": "x-1", "tool": "run_command", "_backend": "sift-mcp",
+                            "params": {"command": "vol -f mem2.raw windows.pslist"}}]}))  # fmt: skip
+    panel = json.loads(r.stdout)["F-steve-001"]["panel"]
+    assert (
+        "searched 2 indices, 0 results: case-x-a (5 records), case-x-&lt;b&gt;" in panel
+    )
+
+
+def test_a_search_that_found_nothing_names_its_query_escaped():
+    node = shutil.which("node") or pytest.skip("node isn't installed")
+    marker = {"hits": 0, "query": "<i>evil</i>.exe",
+              "indices": [{"index": "case-x-a", "records": 5}]}  # fmt: skip
+    found = chained("F-steve-001", "FULL", art("FULL", chain=[*RUN, link(
+        "recorded-id", "opensearch-steve-080", "", "", "", "", searched=marker)]))  # fmt: skip
+    r = subprocess.run([node, "-e", DRIVER], capture_output=True, text=True, timeout=120,
+                       input=json.dumps({"page": str(PAGE), "findings": [found], "audit": [
+                           {"audit_id": "x-1", "tool": "run_command", "_backend": "sift-mcp",
+                            "params": {"command": "vol -f mem2.raw windows.pslist"}}]}))  # fmt: skip
+    panel = json.loads(r.stdout)["F-steve-001"]["panel"]
+    assert (
+        "searched 1 indices for \u201c&lt;i&gt;evil&lt;/i&gt;.exe\u201d, 0 results"
+        in panel
+    )
+    assert "<i>evil" not in panel
+
+
 def test_case_text_in_the_chain_is_escaped():
     node = shutil.which("node") or pytest.skip("node isn't installed")
     evil = chained("F-steve-001", "FULL", art(
