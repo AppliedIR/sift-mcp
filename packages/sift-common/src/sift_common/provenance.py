@@ -1548,9 +1548,11 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
                            f"@timestamp, so it never looked at them: {', '.join(out[:5])}",
                            "search those indices without time_from and time_to, by their "
                            "own time field, then cite that")  # fmt: skip
-    if lost := _ingests_whole(case, e, aid, ingests, {i["index"] for i in indices}):
-        return lost
-    t = _follow(case, e, line, [(i, None) for i in dict.fromkeys(ids)])
+    again = _ingests_whole(case, e, aid, ingests, {i["index"] for i in indices})
+    if isinstance(again, Trace):
+        return again
+    # an ingest run again is traced beside the one it stands for
+    t = _follow(case, e, line, [(i, None) for i in dict.fromkeys(ids + again)])
     marker = {"hits": 0, "indices": [{"index": i["index"], "records": i["records"]}
                                      for i in indices]}  # fmt: skip
     if isinstance(params.get("query"), str):
@@ -1568,6 +1570,10 @@ def _searched_empty(case: Case, e: dict, line: bytes, params: dict) -> Trace:
 _WHOLE_FIX = (
     "let the ingest finish, or ingest again the file whose records it lost, then search "
     "again and cite that"
+)
+_NO_OUTCOME_FIX = (
+    "if it is still running, let it finish; if not, ingest the same file again, or its "
+    "evidence in a new case when that doesn't change this; then search again and cite that"
 )
 
 
@@ -1600,31 +1606,85 @@ def _whole(o: dict) -> str:
     return ""
 
 
-def _input_of(case: Case, step: str) -> tuple:
-    """The step's input hashes, from its own entry: what a later ingest of the
-    same file reads too."""
+# a mounted image's own folder, new on every run: the path in the image follows it
+_INGEST_MOUNT = re.compile(r"^.*/tmp/ingest-[^/]+/[^/]+/")
+
+
+def _asked(case: Case, step: str) -> tuple | None:
+    """What the step was asked to do, from its own entry: its tool, its input
+    hashes and its params (host, index, file, options), all but the run and the
+    folder an image was mounted at. An ingest run again asks the same; one of a
+    file with the same bytes from another host or folder doesn't. None when it
+    recorded no input hash."""
     for e, _line in case.by_id.get(step, []):
-        return tuple(sorted(str(h) for h in e.get("input_sha256s") or []))
-    return ()
+        source = tuple(sorted(str(h) for h in e.get("input_sha256s") or []))
+        params = e.get("params") if isinstance(e.get("params"), dict) else {}
+        said = {k: _INGEST_MOUNT.sub("", v) if k == "file" and isinstance(v, str) else v
+                for k, v in params.items() if k != "run_id"}  # fmt: skip
+        return (
+            (e.get("tool"), source, json.dumps(said, sort_keys=True))
+            if source
+            else None
+        )
+    return None
+
+
+def _by_ask(case: Case, every: dict) -> dict[tuple, list[str]]:
+    """The ingests that recorded an outcome, by what they were asked to do."""
+    out: dict[tuple, list[str]] = {}
+    for step in every:
+        if (ask := _asked(case, step)) is not None:
+            out.setdefault(ask, []).append(step)
+    return out
+
+
+def _ran_again(case: Case, e: dict, every: dict, asks: dict, ingest: str, n: int | None,
+               searched: set) -> str | None:  # fmt: skip
+    """The later ingest that says what became of the records of one that lost
+    some, or recorded no outcome (0.6.6.3 and before). A record already stored
+    keeps the ingest that stored it first, so running it again adds nothing to
+    that one's count; the later one's outcome speaks for the same records. It
+    was asked for the same, ended whole before the search, only into indices
+    the search looked in, and sent at least as many records as the search
+    counted for the first."""
+    own = [case.order.get(id(x), ()) for x, _line in case.by_id.get(ingest, [])]
+    own += [case.order.get(id(x), ()) for x, _o in every.get(ingest, [])]
+    end = case.order.get(id(e), ())
+    for other in asks.get(_asked(case, ingest), []):
+        said = every[other]
+        if (other != ingest and n is not None and own
+                and all(not _whole(o) and o.get("indices")
+                        and {str(i) for i in o["indices"]} <= searched
+                        and max(own) < case.order.get(id(x), ()) < end for x, o in said)
+                and sum(_n(o.get("sent")) or 0 for _x, o in said) >= n):  # fmt: skip
+            return other
+    return None
 
 
 def _ingests_whole(
     case: Case, e: dict, aid: str, ingests: list, searched: set
-) -> Trace | None:
-    """None when every ingest whose records the search counted finished, lost
+) -> Trace | list[str]:
+    """The later ingests that stand for one the search counted (`_ran_again`),
+    none as a rule, when every ingest whose records the search counted finished, lost
     none, and stores exactly as many as it counted, and no other ingest into
     the indices it searched lost records or stores some it didn't count; else
     BROKEN search-incomplete naming the ingest. An ingest's first entry is
-    written before its records, so only its outcome can say. A failed or lossy
-    ingest that a later clean ingest of the same file into the same index
-    replaced is passed over."""
+    written before its records, so only its outcome can say. One that failed,
+    lost records or recorded no outcome is passed over when the same ingest was
+    run again and ended whole."""
     every = _outcomes(case)
+    asks, again = _by_ask(case, every), []
     counted = {i["id"]: _n(i["records"]) for i in ingests}
     for ingest, n in counted.items():
         said = every.get(ingest, [])
+        if not said or any(_whole(o) for _entry, o in said):
+            if later := _ran_again(case, e, every, asks, ingest, n, searched):
+                again.append(later)
+                continue
         if not said:
             return _broken("search-incomplete", f"{aid} searched ingest {ingest}, which "
-                           "records no outcome: it may still have been indexing", _WHOLE_FIX)  # fmt: skip
+                           "records no outcome: it was still indexing, or ran on Valhuntir "
+                           "0.6.6.3 or before, which didn't record one", _NO_OUTCOME_FIX)  # fmt: skip
         for _entry, o in said:
             if why := _whole(o):
                 return _broken("search-incomplete", f"{aid} searched ingest {ingest}, which "
@@ -1643,24 +1703,24 @@ def _ingests_whole(
             why = _whole(o)
             if not why and _n(o.get("stored")):
                 why = f"stores {o.get('stored')} records there that the search didn't count"
-            if not why or _replaced(case, every, ingest, entry, into):
+            if not why or _replaced(case, every, asks, ingest, entry, into):
                 continue
             return _broken("search-incomplete", f"{aid} searched {', '.join(sorted(into))}, "
                            f"into which ingest {ingest} {why}", _WHOLE_FIX)  # fmt: skip
-    return None
+    return again
 
 
-def _replaced(case: Case, every: dict, ingest: str, entry: dict, into: set) -> bool:
-    """Whether a later ingest of the same input into the same indices ended
-    whole: an ingest run again over a file it failed on."""
-    source, at = _input_of(case, ingest), case.order.get(id(entry), ())
-    if not source:
-        return False
+def _replaced(
+    case: Case, every: dict, asks: dict, ingest: str, entry: dict, into: set
+) -> bool:
+    """Whether the same ingest, run again later into the same indices, ended
+    whole: one run again over a file it failed on."""
+    at = case.order.get(id(entry), ())
     return any(
-        other != ingest and _input_of(case, other) == source and not _whole(o)
+        other != ingest and not _whole(o)
         and into <= {str(i) for i in o.get("indices") or []}
         and case.order.get(id(later), ()) > at
-        for other, said in every.items() for later, o in said
+        for other in asks.get(_asked(case, ingest), []) for later, o in every[other]
     )  # fmt: skip
 
 
