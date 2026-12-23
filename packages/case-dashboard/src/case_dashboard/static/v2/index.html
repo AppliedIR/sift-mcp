@@ -2704,6 +2704,7 @@ var VHIR_SIGN = (function() {
       s.include = {};
       s.plan = s.shown = null;
       el('commitList').innerHTML = el('commitOthers').innerHTML = el('commitSummary').textContent = '';
+      el('commitReplan').style.display = 'none';  // it was for the list just cleared
       renderOthers();
       updateCommitButton();
       say('ALREADY_DECIDED: ' + (r.data.error || 'Already decided.'));

@@ -247,6 +247,16 @@ def test_the_dialog_forgets_the_reason_of_an_entry_already_decided():
     ]
 
 
+def test_the_reasons_button_goes_with_the_list_it_was_for():
+    """It is beside Cancel, outside the list: clearing the list doesn't take it."""
+    out = _dialog("const look = () => { seen[seen.length - 1].again = el('commitReplan').style.display; };"
+                  "look(); await again(); look();", [_e(FID, "steve"), _e("F-steve-002", "steve")],
+                  [_failed(FID, "F-steve-002"), _gone(_e(FID, "steve"))])  # fmt: skip
+    asked, decided = out["seen"]
+    assert "data-reason" in asked["list"] and asked["again"] == ""
+    assert (decided["list"], decided["again"]) == ("", "none")
+
+
 def test_a_reason_goes_only_with_its_own_ticked_entry():
     """Reasons typed for two of ana's entries; one was already decided, which
     clears the ticks. Another ticked alone sends neither reason, and the first
