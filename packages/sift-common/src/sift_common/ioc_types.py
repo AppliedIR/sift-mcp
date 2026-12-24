@@ -49,7 +49,7 @@ IDS = {
     "cryptocurrency-wallet": (
         "network",
         "Crypto wallet",
-        "bitcoin-address btc xmr crypto-wallet wallet",
+        "bitcoin-address btc xmr xno crypto-wallet wallet",
     ),
     "file:hash:sha256": ("host", "SHA256", "sha256"),
     "file:hash:sha1": ("host", "SHA1", "sha1"),
