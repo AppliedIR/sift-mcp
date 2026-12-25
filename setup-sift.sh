@@ -37,6 +37,7 @@ INSTALL_OPENSEARCH_FLAG=false
 EXAMINER_NAME=""
 CLIENT=""
 TORCH_FLAG=""  # cpu or gpu: the PyTorch build, given on the command line
+FROM_MAIN=false  # --from-main: the repos' main branches, not the latest release
 INSTALL_EZ=true  # Eric Zimmerman's tools that sift-mcp calls (--no-ez-tools: none)
 SETUP_ARGS=("$@")  # the lock-held text's re-run
 
@@ -51,6 +52,7 @@ for arg in "$@"; do
         --uninstall)       UNINSTALL_MODE=true ;;
         --opensearch)      INSTALL_OPENSEARCH_FLAG=true ;;
         --no-ez-tools)     INSTALL_EZ=false ;;
+        --from-main)       FROM_MAIN=true ;;
         --cpu|--gpu)
             if [[ -n "$TORCH_FLAG" && "$TORCH_FLAG" != "${arg#--}" ]]; then
                 echo "Use only one of --cpu and --gpu"
@@ -83,6 +85,7 @@ for arg in "$@"; do
             echo "  --cpu, --gpu      PyTorch build for knowledge search (default: asked, or the"
             echo "                    installed build; CPU on a new install). Not used on macOS."
             echo "  --no-ez-tools     Don't install Eric Zimmerman's tools that are missing"
+            echo "  --from-main       Development: install the main branches, not the latest release"
             echo "  --uninstall       Uninstall Valhuntir forensic controls (delegates to vhir setup client)"
             echo "  --manual-start    Skip auto-start/systemd"
             echo "  -y, --yes         Accept all defaults (non-interactive)"
@@ -1000,55 +1003,149 @@ fi
 
 header "Source Repository"
 
-REPO_URL="https://github.com/AppliedIR/sift-mcp.git"
 INSTALL_DIR=$(realpath -m "$INSTALL_DIR")
 mkdir -p "$(dirname "$INSTALL_DIR")"
-
-if [[ -d "$INSTALL_DIR/.git" ]]; then
-    info "Repository exists at $INSTALL_DIR. Pulling latest..."
-    if (cd "$INSTALL_DIR" && git pull --quiet); then
-        ok "Repository updated"
-    else
-        warn "Could not update repository. Continuing with existing code."
-    fi
-elif [[ -d "$INSTALL_DIR" ]] && [[ ! -d "$INSTALL_DIR/.git" ]]; then
-    err "$INSTALL_DIR exists but is not a git repository"
-    echo "  Remove it or choose a different --install-dir"
-    exit 1
-else
-    info "Cloning sift-mcp monorepo..."
-    if ! git clone --quiet "$REPO_URL" "$INSTALL_DIR"; then
-        err "Failed to clone sift-mcp repository"
-        echo "  Check network access and try again"
-        exit 1
-    fi
-    ok "Repository cloned to $INSTALL_DIR"
-fi
-
-# Clone vhir (for vhir-cli — required before case-mcp/report-mcp)
 VHIR_DIR="$(dirname "$INSTALL_DIR")/vhir"
-VHIR_REPO_URL="https://github.com/AppliedIR/Valhuntir.git"
-
-if [[ -d "$VHIR_DIR/.git" ]]; then
-    info "vhir repository exists at $VHIR_DIR. Pulling latest..."
-    if (cd "$VHIR_DIR" && git pull --quiet); then
-        ok "vhir repository updated"
-    else
-        warn "Could not update vhir repository. Continuing with existing code."
-    fi
-elif [[ -d "$VHIR_DIR" ]] && [[ ! -d "$VHIR_DIR/.git" ]]; then
-    err "$VHIR_DIR exists but is not a git repository"
-    echo "  Remove it or choose a different --install-dir"
-    exit 1
-else
-    info "Cloning vhir..."
-    if ! git clone --quiet "$VHIR_REPO_URL" "$VHIR_DIR"; then
-        err "Failed to clone vhir repository"
-        echo "  Check network access and try again"
-        exit 1
-    fi
-    ok "vhir repository cloned to $VHIR_DIR"
+OPENSEARCH_MCP_DIR="$INSTALL_DIR/../opensearch-mcp"
+if [ ! -d "$OPENSEARCH_MCP_DIR" ] && [ -d "$HOME/.vhir/src/opensearch-mcp" ]; then
+    OPENSEARCH_MCP_DIR="$HOME/.vhir/src/opensearch-mcp"
 fi
+
+# --- The latest release's code ---
+# All the repos are settled here, before anything is installed from them: at the commits
+# of one release (release.json in the vhir repo, read by its src/vhir_cli/release.py, as
+# `vhir update` does), or not moved at all. A checkout with a commit checked out (no
+# branch) is a developer's choice of code: then nothing is moved to a release.
+SOURCES=()       # NAME, DIR and new or kept, one after another
+SOURCES_STALE="" # an existing checkout that couldn't be fetched
+
+get_source() {  # NAME DIR REPO
+    local how=kept
+    if [[ -d "$2/.git" ]]; then
+        if ! git -C "$2" symbolic-ref --quiet HEAD >/dev/null; then
+            info "$1: using the commit checked out in $2"
+            FROM_MAIN=true
+        elif git -C "$2" fetch --quiet origin; then
+            ok "$1 checked for updates ($2)"
+        else
+            SOURCES_STALE="$1"
+        fi
+    elif [[ -d "$2" ]]; then
+        err "$2 exists but is not a git repository"
+        echo "  Remove it or choose a different --install-dir"
+        exit 1
+    else
+        info "Cloning $1..."
+        # vhir.unplaced: cloned, and not yet at a release (a run that stopped here)
+        if ! git clone --quiet -c vhir.unplaced=true "https://github.com/AppliedIR/$3.git" "$2"; then
+            err "Failed to clone $1"
+            echo "  Check network access and try again"
+            exit 1
+        fi
+        ok "$1 cloned to $2"
+    fi
+    [[ "$(git -C "$2" config --get vhir.unplaced || true)" != true ]] || how=new
+    SOURCES+=("$1" "$2" "$how")
+}
+
+# The release can't be used. A new install stops; one that has code keeps it.
+no_release() {
+    local i
+    for ((i = 2; i < ${#SOURCES[@]}; i += 3)); do
+        [[ "${SOURCES[i]}" == new ]] || continue
+        err "$1"
+        echo "  Nothing was installed. Run the installer again later."
+        exit 1
+    done
+    warn "$1"
+    warn "Could not update the code. Continuing with existing code."
+}
+
+# Prints "release VERSION", then "NAME STATE COMMIT" for each repo; on a problem says it
+# and exits 1.
+read_release() {
+    local reader
+    reader=$(git -C "$VHIR_DIR" show origin/main:src/vhir_cli/release.py 2>/dev/null) || {
+        echo "No numbered release is published yet"
+        return 1
+    }
+    VHIR_RELEASE_READER="$reader" python3 -I - "${SOURCES[@]}" <<'READ_RELEASE'
+import os, re, subprocess, sys, types
+from pathlib import Path
+
+release = types.ModuleType("release")
+sys.modules["release"] = release
+exec(compile(os.environ["VHIR_RELEASE_READER"], "release.py", "exec"), release.__dict__)
+args = sys.argv[1:]
+repos = [(name, Path(where)) for name, where in zip(args[::3], args[1::3])]
+kept = subprocess.run(
+    ["git", "-C", str(dict(repos)["vhir"]), "show", "HEAD:pyproject.toml"],
+    capture_output=True, text=True,
+).stdout
+version = re.search(r'^version = "([^"]+)"', kept, re.M)
+try:
+    plan = release.plan(repos, version[1] if version else "0")
+    changes = release.local_changes(plan.behind)
+except release.ReleaseError as e:
+    sys.exit(print(f"The release can't be used: {e}") or 1)
+if changes:
+    sys.exit(print("There are local changes in " + ", ".join(changes)) or 1)
+if plan.release is None and "new" in args[2::3]:
+    sys.exit(print("No numbered release is published yet") or 1)
+print("release", plan.release.version if plan.release else "none")
+for step in plan.steps:
+    print(step.name, step.state, step.target)
+READ_RELEASE
+}
+
+place_sources() {
+    local i name dir how said word state commit
+    if $FROM_MAIN; then
+        for ((i = 0; i < ${#SOURCES[@]}; i += 3)); do
+            name=${SOURCES[i]} dir=${SOURCES[i + 1]} how=${SOURCES[i + 2]}
+            git -C "$dir" symbolic-ref --quiet HEAD >/dev/null || continue
+            if [[ "$how" == kept ]] && ! git -C "$dir" merge --quiet --ff-only origin/main; then
+                warn "Could not update $name. Continuing with existing code."
+            fi
+            git -C "$dir" config --unset-all vhir.unplaced || true
+        done
+        warn "This is development code, not a numbered release."
+        return 0
+    fi
+    if [[ -n "$SOURCES_STALE" ]]; then
+        no_release "Could not fetch $SOURCES_STALE"
+        return 0
+    fi
+    if ! said=$(read_release); then
+        no_release "${said:-Could not read the release}"
+        return 0
+    fi
+    while read -r word state commit; do
+        if [[ "$word" == release ]]; then
+            [[ "$state" == none ]] || ok "Valhuntir $state is the latest release"
+            continue
+        fi
+        for ((i = 0; i < ${#SOURCES[@]}; i += 3)); do
+            [[ "${SOURCES[i]}" == "$word" ]] || continue
+            dir=${SOURCES[i + 1]} how=${SOURCES[i + 2]}
+            if [[ "$how" == new ]]; then
+                git -C "$dir" reset --quiet --hard "$commit"
+                git -C "$dir" config --unset-all vhir.unplaced
+            elif [[ "$state" == behind ]]; then
+                git -C "$dir" merge --quiet --ff-only "$commit"
+            elif [[ "$state" == ahead ]]; then
+                warn "$word is newer than the latest release. Continuing with existing code."
+            fi
+        done
+    done <<<"$said"
+}
+
+get_source sift-mcp "$INSTALL_DIR" sift-mcp
+get_source vhir "$VHIR_DIR" Valhuntir  # vhir-cli: case-mcp and report-mcp need it
+if $INSTALL_OPENSEARCH_FLAG || [ -d "$OPENSEARCH_MCP_DIR/.git" ]; then
+    get_source opensearch-mcp "$OPENSEARCH_MCP_DIR" opensearch-mcp
+fi
+place_sources
 
 # =============================================================================
 # Phase 4: Virtual Environment + Package Installation
@@ -1319,26 +1416,6 @@ opensearch_setup_failed() {
         OPENSEARCH_SETUP_FAILED="$SETUP_OS_SCRIPT"
     fi
 }
-OPENSEARCH_MCP_DIR="$INSTALL_DIR/../opensearch-mcp"
-if [ ! -d "$OPENSEARCH_MCP_DIR" ]; then
-    OPENSEARCH_MCP_DIR="$HOME/.vhir/src/opensearch-mcp"
-fi
-
-# Clone or update opensearch-mcp
-if $INSTALL_OPENSEARCH_FLAG && [ ! -d "$OPENSEARCH_MCP_DIR" ]; then
-    OPENSEARCH_MCP_DIR="$INSTALL_DIR/../opensearch-mcp"
-    info "Cloning opensearch-mcp..."
-    if git clone --quiet https://github.com/AppliedIR/opensearch-mcp.git "$OPENSEARCH_MCP_DIR"; then
-        ok "opensearch-mcp cloned to $OPENSEARCH_MCP_DIR"
-    else
-        warn "opensearch-mcp clone failed. OpenSearch features unavailable."
-        OPENSEARCH_MCP_DIR=""
-    fi
-elif [ -d "$OPENSEARCH_MCP_DIR" ] && [ -d "$OPENSEARCH_MCP_DIR/.git" ]; then
-    info "Updating opensearch-mcp..."
-    git -C "$OPENSEARCH_MCP_DIR" pull --ff-only --quiet 2>/dev/null && ok "opensearch-mcp updated" || true
-fi
-
 INSTALL_OPENSEARCH=false
 if [ -d "$OPENSEARCH_MCP_DIR" ]; then
     info "Installing opensearch-mcp from $OPENSEARCH_MCP_DIR..."
@@ -2229,6 +2306,7 @@ pkg_list = [
     ("forensic-mcp", "forensic_mcp"),
     ("sift-mcp", "sift_mcp"),
     ("case-mcp", "case_mcp"),
+    ("case-dashboard", "case_dashboard"),
     ("report-mcp", "report_mcp"),
     ("sift-gateway", "sift_gateway"),
     ("vhir-cli", "vhir_cli"),

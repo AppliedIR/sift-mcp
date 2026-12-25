@@ -188,6 +188,8 @@ git clone https://github.com/AppliedIR/sift-mcp.git && cd sift-mcp
 ./setup-sift.sh
 ```
 
+The installer installs the latest numbered release: the same version of sift-mcp, vhir and, with `--opensearch`, opensearch-mcp. `--from-main` installs the `main` branches instead, for development.
+
 **Adding OpenSearch** — Add `--opensearch` to any install command to include evidence indexing. The installer clones the repo, installs the package, and sets up the OpenSearch Docker container automatically. Requires Docker.
 
 ```
