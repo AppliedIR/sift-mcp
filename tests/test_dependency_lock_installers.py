@@ -120,7 +120,7 @@ def test_setup_sift_installs_everything_from_the_lock_opencti_too(
             STUBS,
             # `uv pip show opencti-mcp` answers whether it's already installed.
             f'uv(){{ echo "$*" >> "{log}"; [ "$2" != show ] || {str(installed).lower()}; }}',
-            f'INSTALL_DIR="{install_dir}"; VHIR_DIR="{tmp_path}/vhir"; VENV_DIR="{venv}"',
+            f'INSTALL_DIR="{install_dir}"; VHIR_DIR="{tmp_path}/vhir"; OPENSEARCH_MCP_DIR="{os_dir}"; VENV_DIR="{venv}"',
             f'VENV_PYTHON="{_python(tmp_path, log)}"',
             f'HOME="{tmp_path}"; USER=x',
             # setup-sift sources it before these slices; the second ends with pc_finish

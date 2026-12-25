@@ -65,7 +65,7 @@ def _install(
             # the SIFT tools check, the summary's one timeout: it finds nothing
             # (a stub to keep the test hermetic and fast, not product behaviour)
             "timeout(){ return 1; }",
-            f'HOME="{tmp_path}"; INSTALL_DIR="{tmp_path}/sift-mcp"; VENV_PYTHON=python3',
+            f'HOME="{tmp_path}"; INSTALL_DIR="{tmp_path}/sift-mcp"; OPENSEARCH_MCP_DIR="$INSTALL_DIR/../opensearch-mcp"; VENV_PYTHON=python3',
             "USER=examiner; INSTALL_OPENSEARCH_FLAG=true; INSTALL_ERRORS=0; LOCKED=()",
             "REMOTE_MODE=false; GW_SERVICE_ENABLED=true; TIER_DISPLAY=x; EXAMINER_NAME=x",
             "CASE_DIR=x; GATEWAY_PORT=4508; GATEWAY_CONFIG=x; EZ_FAILED=",

@@ -1,85 +1,75 @@
 #!/usr/bin/env bash
 #
-# bump-version.sh — Update version across all packages
+# bump-version.sh — Set one version in every package of every repo
 #
 # Usage:
-#   ./scripts/bump-version.sh 0.5.1
+#   ./scripts/bump-version.sh VERSION [REPO...]
 #
-# Updates pyproject.toml and __init__.py version strings in the
-# sift-mcp monorepo, vhir, wintools-mcp, and opensearch-mcp
-# (if present at ../vhir, ../wintools-mcp, ../opensearch-mcp).
+#   VERSION  0.6.7 for a release, 0.6.8.dev0 for development after it, 0.7.0rc1
+#   REPO     checkouts to update as well as this one: Valhuntir, wintools-mcp and
+#            opensearch-mcp. Without any: ../vhir, ../wintools-mcp and
+#            ../opensearch-mcp, where they exist.
+#
+# Updates the version in pyproject.toml and __init__.py. It commits nothing.
 #
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-    echo "Usage: $0 <version>"
-    echo "Example: $0 0.5.1"
+if [[ $# -lt 1 ]]; then
+    echo "Usage: $0 VERSION [REPO...]"
+    echo "Example: $0 0.6.7 ../valhuntir ../wintools-mcp ../opensearch-mcp"
     exit 1
 fi
 
 VERSION="$1"
+shift
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VHIR_DIR="$REPO_ROOT/../vhir"
-WINTOOLS_DIR="$REPO_ROOT/../wintools-mcp"
-OPENSEARCH_DIR="$REPO_ROOT/../opensearch-mcp"
 
-# Validate version format
-if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "Error: Version must be in X.Y.Z format (got: $VERSION)"
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+|rc[0-9]+)?$ ]]; then
+    echo "Error: Version must be X.Y.Z, X.Y.Z.devN or X.Y.ZrcN (got: $VERSION)"
     exit 1
 fi
 
-echo "Bumping to $VERSION"
+REPOS=("$REPO_ROOT")
+if [[ $# -gt 0 ]]; then
+    for repo in "$@"; do
+        if [[ ! -f "$repo/pyproject.toml" ]]; then
+            echo "Error: $repo has no pyproject.toml"
+            exit 1
+        fi
+        REPOS+=("$repo")
+    done
+else
+    for name in vhir wintools-mcp opensearch-mcp; do
+        [[ -f "$REPO_ROOT/../$name/pyproject.toml" ]] && REPOS+=("$REPO_ROOT/../$name")
+    done
+fi
+
+echo "Setting $VERSION"
 echo ""
 
 count=0
-
-# Update all pyproject.toml in sift-mcp
-while IFS= read -r file; do
-    if grep -q '^version = "' "$file"; then
-        sed -i "s/^version = \"[^\"]*\"/version = \"${VERSION}\"/" "$file"
-        echo "  Updated: ${file#$REPO_ROOT/}"
-        count=$((count + 1))
-    fi
-done < <(find "$REPO_ROOT" -name pyproject.toml -not -path "*/.*")
-
-# Update __version__ in __init__.py files in sift-mcp
-while IFS= read -r file; do
-    if grep -q '^__version__ = "' "$file"; then
-        sed -i "s/^__version__ = \"[^\"]*\"/__version__ = \"${VERSION}\"/" "$file"
-        echo "  Updated: ${file#$REPO_ROOT/}"
-        count=$((count + 1))
-    fi
-done < <(find "$REPO_ROOT" -name "__init__.py" -not -path "*/.*")
-
-# Update vhir (Valhuntir CLI) if present
-if [[ -f "$VHIR_DIR/pyproject.toml" ]]; then
-    sed -i "s/^version = \"[^\"]*\"/version = \"${VERSION}\"/" "$VHIR_DIR/pyproject.toml"
-    echo "  Updated: ../vhir/pyproject.toml"
+set_version() {  # FILE KEY
+    grep -q "^$2 = \"" "$1" || return 0
+    sed -i.bump "s/^$2 = \"[^\"]*\"/$2 = \"${VERSION}\"/" "$1"  # -i.bump: GNU and macOS sed
+    rm -f "$1.bump"
+    echo "  Updated: $1"
     count=$((count + 1))
-fi
+}
 
-# Update wintools-mcp if present
-if [[ -f "$WINTOOLS_DIR/pyproject.toml" ]]; then
-    sed -i "s/^version = \"[^\"]*\"/version = \"${VERSION}\"/" "$WINTOOLS_DIR/pyproject.toml"
-    echo "  Updated: ../wintools-mcp/pyproject.toml"
-    count=$((count + 1))
-fi
-
-# Update opensearch-mcp if present
-if [[ -f "$OPENSEARCH_DIR/pyproject.toml" ]]; then
-    sed -i "s/^version = \"[^\"]*\"/version = \"${VERSION}\"/" "$OPENSEARCH_DIR/pyproject.toml"
-    echo "  Updated: ../opensearch-mcp/pyproject.toml"
-    count=$((count + 1))
-fi
+for repo in "${REPOS[@]}"; do
+    while IFS= read -r file; do
+        set_version "$file" version
+    done < <(git -C "$repo" ls-files --cached -- 'pyproject.toml' '*/pyproject.toml' | sed "s|^|$repo/|")
+    while IFS= read -r file; do
+        set_version "$file" __version__
+    done < <(git -C "$repo" ls-files --cached -- '*__init__.py' | sed "s|^|$repo/|")
+done
 
 echo ""
-echo "$count files updated to $VERSION"
-echo ""
-echo "Next steps (repeat for each repo: sift-mcp, vhir, wintools-mcp, opensearch-mcp):"
-echo "  1. Review:  git diff"
-echo "  2. Commit:  git commit -am 'bump version to $VERSION'"
-echo "  3. Tag:     git tag v$VERSION"
-echo "  4. Push:    git push && git push --tags"
-echo "  5. Release: gh release create v$VERSION --title 'v$VERSION' --generate-notes --latest"
+echo "$count files set to $VERSION"
+if [[ "$VERSION" =~ ^[0-9.]+$ ]]; then
+    echo ""
+    echo "A release also needs release.json in Valhuntir, written once the other repos'"
+    echo "version commits are final: scripts/release_manifest.py there says how."
+fi
