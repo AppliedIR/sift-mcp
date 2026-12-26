@@ -1,6 +1,6 @@
 [project]
 name = "sift-mcp-workspace"
-version = "0.6.6.3"
+version = "0.6.7"
 description = "Valhuntir forensic investigation platform — SIFT workstation monorepo"
 requires-python = ">=3.11"
 
